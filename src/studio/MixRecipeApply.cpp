@@ -3,6 +3,7 @@
 #include "MixRecipeApply.h"
 
 #include <cstring>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -46,6 +47,49 @@ namespace rrs::mixrecipe
             return a.getSize() == b.getSize()
                    && (a.getSize() == 0
                        || std::memcmp (a.getData(), b.getData(), a.getSize()) == 0);
+        }
+
+        /** v4 (P2-1c): converts recipe curve points to the Session/engine point form
+            (parameter units: dB for Volume, native pan -1..+1 for Pan). */
+        std::vector<Session::AutomationPoint> toVolumeCurve (
+            const std::vector<AutomationPoint>& points)
+        {
+            std::vector<Session::AutomationPoint> out;
+            out.reserve (points.size());
+
+            for (auto& point : points)
+                out.push_back ({ point.timeSeconds, (float) point.gainDb, (float) point.curve });
+
+            return out;
+        }
+
+        std::vector<Session::AutomationPoint> toPanCurve (
+            const std::vector<PanAutomationPoint>& points)
+        {
+            std::vector<Session::AutomationPoint> out;
+            out.reserve (points.size());
+
+            for (auto& point : points)
+                out.push_back ({ point.timeSeconds, (float) point.pan, (float) point.curve });
+
+            return out;
+        }
+
+        /** Curve equality used for exact-snapshot idempotency and no-op clears: the
+            same tolerances as the legacy volume automation comparison. */
+        bool sameCurve (const std::vector<Session::AutomationPoint>& current,
+                        const std::vector<Session::AutomationPoint>& wanted)
+        {
+            if (current.size() != wanted.size())
+                return false;
+
+            for (size_t i = 0; i < current.size(); ++i)
+                if (std::abs (current[i].timeSeconds - wanted[i].timeSeconds) > 1.0e-9
+                    || std::abs (current[i].value - wanted[i].value) > 1.0e-4f
+                    || std::abs (current[i].curve - wanted[i].curve) > 1.0e-4f)
+                    return false;
+
+            return true;
         }
     }
 
@@ -1188,6 +1232,157 @@ namespace rrs::mixrecipe
 
             if (problem.isNotEmpty())
                 outcome.errors.add ("error: automation[" + juce::String (i) + "]: " + problem);
+        }
+
+        // --- v4 (P2-1c): panAutomation / masterAutomation / pairAutomation ---------
+        // Validated BEFORE the first mutation exactly like plugins/tracks/clipEdits.
+        // Linked-pair rules (FR-AUT-1, one curve per pair):
+        //   * a `panAutomation[]` entry for a link-group member is ALWAYS refused (no
+        //     legacy per-member pan path exists; the pair owns pan via pairAutomation);
+        //   * an `automation[]` volume entry for a member whose pair has a
+        //     `pairAutomation[].volume` curve is a conflict (two curves, one pair);
+        //     without a pair volume curve it stays the legacy per-member path;
+        //   * `pairAutomation[].pairId` resolves against `Session::getLinkGroups()`
+        //     (trimmed exact id): unknown pair = warning + skip when `optional`, else
+        //     error before mutations;
+        //   * duplicate entries (automation[]/panAutomation[] trackIndex,
+        //     pairAutomation[] pairId) are refused.
+        const auto linkGroups = session.getLinkGroups();
+        std::map<int, int> groupIndexByTrack;
+
+        for (int g = 0; g < (int) linkGroups.size(); ++g)
+            for (int trackIndex : linkGroups[(size_t) g].trackIndices)
+                groupIndexByTrack[trackIndex] = g;
+
+        struct PairAutomationPlan
+        {
+            int entryIndex = 0;
+            int groupIndex = 0;
+        };
+
+        std::vector<PairAutomationPlan> pairAutomationPlans;
+
+        for (int i = 0; i < (int) recipe.panAutomation.size(); ++i)
+        {
+            const auto& entry = recipe.panAutomation[(size_t) i];
+            const auto where = "panAutomation[" + juce::String (i) + "]";
+            const auto problem = panAutomationEntryError (entry, numTracks);
+
+            if (problem.isNotEmpty())
+                outcome.errors.add ("error: " + where + ": " + problem);
+
+            const auto trackIndex = entry.trackIndex - 1;
+
+            if (trackIndex >= 0 && trackIndex < numTracks)
+                if (const auto found = groupIndexByTrack.find (trackIndex);
+                    found != groupIndexByTrack.end())
+                    outcome.errors.add (
+                        "error: " + where + ": track " + juce::String (entry.trackIndex)
+                        + " belongs to linked pair \""
+                        + linkGroups[(size_t) found->second].id
+                        + "\"; use pairAutomation[] (FR-AUT-1: one curve per pair)");
+        }
+
+        {
+            std::set<int> seenPanTracks;
+
+            for (int i = 0; i < (int) recipe.panAutomation.size(); ++i)
+                if (! seenPanTracks.insert (recipe.panAutomation[(size_t) i].trackIndex).second)
+                    outcome.errors.add ("error: panAutomation[" + juce::String (i)
+                                        + "]: duplicate trackIndex "
+                                        + juce::String (
+                                            recipe.panAutomation[(size_t) i].trackIndex));
+        }
+
+        if (recipe.masterAutomation.hasAnyCurve())
+        {
+            const auto problem = masterAutomationError (recipe.masterAutomation);
+
+            if (problem.isNotEmpty())
+                outcome.errors.add ("error: masterAutomation: " + problem);
+        }
+
+        {
+            std::set<juce::String> seenPairs;
+
+            for (int i = 0; i < (int) recipe.pairAutomation.size(); ++i)
+            {
+                const auto& entry = recipe.pairAutomation[(size_t) i];
+                const auto where = "pairAutomation[" + juce::String (i) + "]";
+                const auto pairId = entry.pairId.trim();
+
+                if (pairId.isEmpty())
+                {
+                    outcome.errors.add ("error: " + where + ": pairId: missing or empty");
+                    continue;
+                }
+
+                if (! seenPairs.insert (pairId).second)
+                    outcome.errors.add ("error: " + where + ": duplicate pairId \"" + pairId
+                                        + "\"");
+
+                const auto problem = pairAutomationEntryError (entry);
+
+                if (problem.isNotEmpty())
+                    outcome.errors.add ("error: " + where + ": " + problem);
+
+                int groupIndex = -1;
+
+                for (int g = 0; g < (int) linkGroups.size(); ++g)
+                    if (linkGroups[(size_t) g].id.trim() == pairId)
+                    {
+                        groupIndex = g;
+                        break;
+                    }
+
+                if (groupIndex < 0)
+                {
+                    if (entry.optional)
+                        outcome.warnings.add ("warning: " + where + ": unknown pair \"" + pairId
+                                              + "\" (skipped)");
+                    else
+                        outcome.errors.add ("error: " + where + ": unknown pair \"" + pairId
+                                            + "\"");
+                    continue;
+                }
+
+                pairAutomationPlans.push_back ({ i, groupIndex });
+            }
+        }
+
+        {
+            std::set<int> pairVolumeGroups;
+
+            for (auto& plan : pairAutomationPlans)
+                if (recipe.pairAutomation[(size_t) plan.entryIndex].volume.has_value())
+                    pairVolumeGroups.insert (plan.groupIndex);
+
+            std::set<int> seenAutomationTracks;
+
+            for (int i = 0; i < (int) recipe.automation.size(); ++i)
+            {
+                const auto& entry = recipe.automation[(size_t) i];
+                const auto where = "automation[" + juce::String (i) + "]";
+
+                if (! seenAutomationTracks.insert (entry.trackIndex).second)
+                    outcome.errors.add ("error: " + where + ": duplicate trackIndex "
+                                        + juce::String (entry.trackIndex));
+
+                const auto trackIndex = entry.trackIndex - 1;
+
+                if (trackIndex < 0 || trackIndex >= numTracks)
+                    continue;
+
+                if (const auto found = groupIndexByTrack.find (trackIndex);
+                    found != groupIndexByTrack.end()
+                    && pairVolumeGroups.count (found->second) > 0)
+                    outcome.errors.add (
+                        "error: " + where + ": track " + juce::String (entry.trackIndex)
+                        + " belongs to linked pair \""
+                        + linkGroups[(size_t) found->second].id
+                        + "\" which has a pairAutomation[] volume curve (FR-AUT-1: "
+                          "one curve per pair)");
+            }
         }
 
         if (! outcome.errors.isEmpty())
@@ -2859,6 +3054,197 @@ namespace rrs::mixrecipe
             ++outcome.automation;
         }
 
+        // --- v4 pan / master / pair automation (after the volume curves) ----------
+        // Same contract as the volume automation block above: `persist = false` (the
+        // ONE save belongs to `apply`), an empty `points` list clears (and clearing an
+        // already-empty curve is a no-op), an exact (`pluginsExact`) apply whose curve
+        // already matches is skipped, and a real change marks `automationChanged` so
+        // an exact snapshot is written once.
+        for (int i = 0; i < (int) recipe.panAutomation.size(); ++i)
+        {
+            const auto& entry = recipe.panAutomation[(size_t) i];
+            const auto where = "panAutomation[" + juce::String (i) + "]";
+            const auto trackIndex = entry.trackIndex - 1;
+            const auto wanted = toPanCurve (entry.points);
+            const auto current = session.getTrackAutomation (trackIndex,
+                                                             Session::AutomationParameter::Pan);
+            const bool same = sameCurve (current, wanted);
+
+            if (recipe.pluginsExact && same)
+                continue;
+
+            if (! same)
+                automationChanged = true;
+
+            if (wanted.empty() && current.empty())
+            {
+                ++outcome.panAutomation;
+                continue;
+            }
+
+            juce::String error;
+            const auto applied =
+                wanted.empty()
+                    ? session.clearTrackAutomation (trackIndex, Session::AutomationParameter::Pan,
+                                                    error, /*persist*/ false)
+                    : session.setTrackAutomation (trackIndex, Session::AutomationParameter::Pan,
+                                                  wanted, error, /*persist*/ false);
+
+            if (! applied)
+            {
+                outcome.errors.add ("error: " + where + ": " + error);
+                continue;
+            }
+
+            ++outcome.panAutomation;
+        }
+
+        if (recipe.masterAutomation.volume.has_value())
+        {
+            const auto where = juce::String ("masterAutomation.volume");
+            const auto wanted = toVolumeCurve (*recipe.masterAutomation.volume);
+            const auto current = session.getMasterAutomation (Session::AutomationParameter::Volume);
+            const bool same = sameCurve (current, wanted);
+
+            if (! (recipe.pluginsExact && same))
+            {
+                if (! same)
+                    automationChanged = true;
+
+                if (wanted.empty() && current.empty())
+                {
+                    ++outcome.masterAutomation;
+                }
+                else
+                {
+                    juce::String error;
+                    const auto applied =
+                        wanted.empty()
+                            ? session.clearMasterAutomation (
+                                  Session::AutomationParameter::Volume, error, /*persist*/ false)
+                            : session.setMasterAutomation (Session::AutomationParameter::Volume,
+                                                           wanted, error, /*persist*/ false);
+
+                    if (! applied)
+                        outcome.errors.add ("error: " + where + ": " + error);
+                    else
+                        ++outcome.masterAutomation;
+                }
+            }
+        }
+
+        if (recipe.masterAutomation.pan.has_value())
+        {
+            const auto where = juce::String ("masterAutomation.pan");
+            const auto wanted = toPanCurve (*recipe.masterAutomation.pan);
+            const auto current = session.getMasterAutomation (Session::AutomationParameter::Pan);
+            const bool same = sameCurve (current, wanted);
+
+            if (! (recipe.pluginsExact && same))
+            {
+                if (! same)
+                    automationChanged = true;
+
+                if (wanted.empty() && current.empty())
+                {
+                    ++outcome.masterAutomation;
+                }
+                else
+                {
+                    juce::String error;
+                    const auto applied =
+                        wanted.empty()
+                            ? session.clearMasterAutomation (Session::AutomationParameter::Pan,
+                                                             error, /*persist*/ false)
+                            : session.setMasterAutomation (Session::AutomationParameter::Pan,
+                                                           wanted, error, /*persist*/ false);
+
+                    if (! applied)
+                        outcome.errors.add ("error: " + where + ": " + error);
+                    else
+                        ++outcome.masterAutomation;
+                }
+            }
+        }
+
+        for (auto& plan : pairAutomationPlans)
+        {
+            const auto& entry = recipe.pairAutomation[(size_t) plan.entryIndex];
+            const auto where = "pairAutomation[" + juce::String (plan.entryIndex) + "]";
+
+            if (entry.volume.has_value())
+            {
+                const auto wanted = toVolumeCurve (*entry.volume);
+                const auto current = session.getPairAutomation (
+                    plan.groupIndex, Session::AutomationParameter::Volume);
+                const bool same = sameCurve (current, wanted);
+
+                if (! (recipe.pluginsExact && same))
+                {
+                    if (! same)
+                        automationChanged = true;
+
+                    if (wanted.empty() && current.empty())
+                    {
+                        ++outcome.pairAutomation;
+                    }
+                    else
+                    {
+                        juce::String error;
+                        const auto applied =
+                            wanted.empty()
+                                ? session.clearPairAutomation (
+                                      plan.groupIndex, Session::AutomationParameter::Volume,
+                                      error, /*persist*/ false)
+                                : session.setPairAutomation (
+                                      plan.groupIndex, Session::AutomationParameter::Volume,
+                                      wanted, error, /*persist*/ false);
+
+                        if (! applied)
+                            outcome.errors.add ("error: " + where + ".volume: " + error);
+                        else
+                            ++outcome.pairAutomation;
+                    }
+                }
+            }
+
+            if (entry.pan.has_value())
+            {
+                const auto wanted = toPanCurve (*entry.pan);
+                const auto current = session.getPairAutomation (
+                    plan.groupIndex, Session::AutomationParameter::Pan);
+                const bool same = sameCurve (current, wanted);
+
+                if (! (recipe.pluginsExact && same))
+                {
+                    if (! same)
+                        automationChanged = true;
+
+                    if (wanted.empty() && current.empty())
+                    {
+                        ++outcome.pairAutomation;
+                    }
+                    else
+                    {
+                        juce::String error;
+                        const auto applied =
+                            wanted.empty()
+                                ? session.clearPairAutomation (
+                                      plan.groupIndex, Session::AutomationParameter::Pan,
+                                      error, /*persist*/ false)
+                                : session.setPairAutomation (
+                                      plan.groupIndex, Session::AutomationParameter::Pan,
+                                      wanted, error, /*persist*/ false);
+
+                        if (! applied)
+                            outcome.errors.add ("error: " + where + ".pan: " + error);
+                        else
+                            ++outcome.pairAutomation;
+                    }
+                }
+            }
+        }
+
         outcome.ok = outcome.errors.isEmpty();
 
         // End the write-suppression scope BEFORE the single final save (or the
@@ -2900,7 +3286,10 @@ namespace rrs::mixrecipe
                     bool onlyExternalRecipe = ! recipe.masterGainDb.has_value()
                                               && recipe.tracks.empty()
                                               && recipe.sends.empty()
-                                              && recipe.automation.empty();
+                                              && recipe.automation.empty()
+                                              && recipe.panAutomation.empty()
+                                              && ! recipe.masterAutomation.hasAnyCurve()
+                                              && recipe.pairAutomation.empty();
 
                     if (onlyExternalRecipe)
                     {

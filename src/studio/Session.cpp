@@ -7061,6 +7061,82 @@ namespace rrs
             if (const auto info = getCueMix (cue); info.returnTrackIndex >= 0)
                 cueReturnTracks.push_back (info.returnTrackIndex);
 
+        // v4 (P2-1c; FR-AUT-1/7): a linked pair owns its curves. A pair's volume/pan
+        // curve is captured ONCE into `pairAutomation[]` by `LinkedTrackGroup::id`,
+        // and its members are NOT duplicated into the per-member `automation[]` /
+        // `panAutomation[]` arrays (two curves for one parameter is a conflict the
+        // apply validation refuses). Legacy per-member volume curves of a member whose
+        // pair has NO volume curve stay in `automation[]` (v1-v3 compatibility).
+        // Canonical read: `getPairAutomation` reads the curve from the lead member.
+        const auto linkGroups = getLinkGroups();
+        std::vector<int> groupOfTrack (static_cast<size_t> (numTracks), -1);
+        std::vector<bool> groupHasVolumeCurve (linkGroups.size(), false);
+
+        for (int g = 0; g < (int) linkGroups.size(); ++g)
+            for (int trackIndex : linkGroups[(size_t) g].trackIndices)
+                if (trackIndex >= 0 && trackIndex < numTracks)
+                    groupOfTrack[(size_t) trackIndex] = g;
+
+        for (int g = 0; g < (int) linkGroups.size(); ++g)
+        {
+            const auto volume = getPairAutomation (g, AutomationParameter::Volume);
+            const auto pan = getPairAutomation (g, AutomationParameter::Pan);
+
+            if (volume.empty() && pan.empty())
+                continue;
+
+            const auto pairId = linkGroups[(size_t) g].id.trim();
+
+            if (pairId.isEmpty())
+            {
+                noteWarning ("warning: skipped automation of a link group with an empty id");
+                continue;
+            }
+
+            mixrecipe::PairAutomationEntry entry;
+            entry.pairId = pairId;
+            // A captured snapshot stays applicable outside this concert session (the
+            // pair is missing there): unknown pair = warning + skip, like clips.
+            entry.optional = true;
+
+            if (! volume.empty())
+            {
+                std::vector<mixrecipe::AutomationPoint> points;
+                points.reserve (volume.size());
+
+                for (auto& point : volume)
+                    points.push_back (
+                        { point.timeSeconds,
+                          juce::jlimit (mixrecipe::minAutomationDb,
+                                        mixrecipe::maxAutomationDb, (double) point.value),
+                          juce::jlimit (mixrecipe::minAutomationCurve,
+                                        mixrecipe::maxAutomationCurve,
+                                        (double) point.curve) });
+
+                entry.volume = std::move (points);
+                groupHasVolumeCurve[(size_t) g] = true;
+            }
+
+            if (! pan.empty())
+            {
+                std::vector<mixrecipe::PanAutomationPoint> points;
+                points.reserve (pan.size());
+
+                for (auto& point : pan)
+                    points.push_back (
+                        { point.timeSeconds,
+                          juce::jlimit (mixrecipe::minPan, mixrecipe::maxPan,
+                                        (double) point.value),
+                          juce::jlimit (mixrecipe::minAutomationCurve,
+                                        mixrecipe::maxAutomationCurve,
+                                        (double) point.curve) });
+
+                entry.pan = std::move (points);
+            }
+
+            recipe.pairAutomation.push_back (std::move (entry));
+        }
+
         for (int i = 0; i < numTracks; ++i)
         {
             if (std::find (cueReturnTracks.begin(), cueReturnTracks.end(), i) != cueReturnTracks.end())
@@ -7106,22 +7182,56 @@ namespace rrs
                     recipe.plugins.push_back ({ i + 1, std::move (reference) });
             }
 
-            const auto curve = getTrackVolumeAutomation (i);
+            // A pair's volume curve was captured into `pairAutomation[]`; only a
+            // pair member whose pair has NO volume curve keeps the legacy per-member
+            // `automation[]` entry (and a non-pair track as before).
+            const auto groupIndex = groupOfTrack[(size_t) i];
 
-            if (! curve.empty())
+            if (groupIndex < 0
+                || (groupIndex < (int) groupHasVolumeCurve.size()
+                    && ! groupHasVolumeCurve[(size_t) groupIndex]))
             {
-                mixrecipe::AutomationEntry entry;
-                entry.trackIndex = i + 1;
+                const auto curve = getTrackVolumeAutomation (i);
 
-                for (auto& point : curve)
-                    entry.points.push_back (
-                        { point.timeSeconds,
-                          juce::jlimit (mixrecipe::minAutomationDb,
-                                        mixrecipe::maxAutomationDb, (double) point.gainDb),
-                          juce::jlimit (mixrecipe::minAutomationCurve,
-                                        mixrecipe::maxAutomationCurve, (double) point.curve) });
+                if (! curve.empty())
+                {
+                    mixrecipe::AutomationEntry entry;
+                    entry.trackIndex = i + 1;
 
-                recipe.automation.push_back (std::move (entry));
+                    for (auto& point : curve)
+                        entry.points.push_back (
+                            { point.timeSeconds,
+                              juce::jlimit (mixrecipe::minAutomationDb,
+                                            mixrecipe::maxAutomationDb, (double) point.gainDb),
+                              juce::jlimit (mixrecipe::minAutomationCurve,
+                                            mixrecipe::maxAutomationCurve, (double) point.curve) });
+
+                    recipe.automation.push_back (std::move (entry));
+                }
+            }
+
+            // v4: per-track pan curve; linked-pair members never carry a per-track
+            // pan curve (the pair owns it in `pairAutomation[].pan`).
+            if (groupIndex < 0)
+            {
+                const auto panCurve = getTrackAutomation (i, AutomationParameter::Pan);
+
+                if (! panCurve.empty())
+                {
+                    mixrecipe::PanAutomationEntry entry;
+                    entry.trackIndex = i + 1;
+
+                    for (auto& point : panCurve)
+                        entry.points.push_back (
+                            { point.timeSeconds,
+                              juce::jlimit (mixrecipe::minPan, mixrecipe::maxPan,
+                                            (double) point.value),
+                              juce::jlimit (mixrecipe::minAutomationCurve,
+                                            mixrecipe::maxAutomationCurve,
+                                            (double) point.curve) });
+
+                    recipe.panAutomation.push_back (std::move (entry));
+                }
             }
         }
 
@@ -7293,6 +7403,46 @@ namespace rrs
                         recipe.clipPlugins.push_back (
                             { trackIndex + 1, clipId, std::move (reference) });
                 }
+            }
+        }
+
+        // v4: master volume / pan curves (only non-empty ones; both come from the
+        // engine's master parameters, the same source the recipe applies back).
+        {
+            const auto masterVolume = getMasterAutomation (AutomationParameter::Volume);
+
+            if (! masterVolume.empty())
+            {
+                std::vector<mixrecipe::AutomationPoint> points;
+                points.reserve (masterVolume.size());
+
+                for (auto& point : masterVolume)
+                    points.push_back (
+                        { point.timeSeconds,
+                          juce::jlimit (mixrecipe::minAutomationDb,
+                                        mixrecipe::maxAutomationDb, (double) point.value),
+                          juce::jlimit (mixrecipe::minAutomationCurve,
+                                        mixrecipe::maxAutomationCurve, (double) point.curve) });
+
+                recipe.masterAutomation.volume = std::move (points);
+            }
+
+            const auto masterPan = getMasterAutomation (AutomationParameter::Pan);
+
+            if (! masterPan.empty())
+            {
+                std::vector<mixrecipe::PanAutomationPoint> points;
+                points.reserve (masterPan.size());
+
+                for (auto& point : masterPan)
+                    points.push_back (
+                        { point.timeSeconds,
+                          juce::jlimit (mixrecipe::minPan, mixrecipe::maxPan,
+                                        (double) point.value),
+                          juce::jlimit (mixrecipe::minAutomationCurve,
+                                        mixrecipe::maxAutomationCurve, (double) point.curve) });
+
+                recipe.masterAutomation.pan = std::move (points);
             }
         }
 
@@ -10860,6 +11010,24 @@ namespace rrs
 
             return moved;
         }
+
+        /** True when two curves are the same (points/timing/shape) within the same
+            tolerances `MixRecipeApply` uses: a re-apply or an offset that clamps to
+            nothing must be a no-op (no undo step, no save). */
+        bool sameAutomationPoints (const std::vector<AutomationPoint>& a,
+                                   const std::vector<AutomationPoint>& b)
+        {
+            if (a.size() != b.size())
+                return false;
+
+            for (size_t i = 0; i < a.size(); ++i)
+                if (std::abs (a[i].timeSeconds - b[i].timeSeconds) > 1.0e-9
+                    || std::abs (a[i].value - b[i].value) > 1.0e-6f
+                    || std::abs (a[i].curve - b[i].curve) > 1.0e-6f)
+                    return false;
+
+            return true;
+        }
     }
 
     bool Session::isTrackInLinkGroup (int trackIndex) const
@@ -11399,6 +11567,16 @@ namespace rrs
             AutomationPoint moved = point;
             moved.value = automation::clampValue (parameter, point.value + delta);
             shifted.push_back (moved);
+        }
+
+        // Review follow-up (P2-1c): an offset that clamps to the exact same curve (every
+        // point already at its edge) is a NO-OP — no undo transaction, no save, no
+        // change message, no graph restart. Repeating a trim at the limit must not grow
+        // the undo stack.
+        if (sameAutomationPoints (canonical, shifted))
+        {
+            lastError.clear();
+            return true;
         }
 
         auto* um = &edit->getUndoManager();
@@ -18348,6 +18526,21 @@ namespace rrs
     {
         ensureMasterLimiterPlugin();
         ensureMasterLoudnessPlugin();
+
+        // Fail-closed reopen (P2-1a review follow-up): a persisted `idMasterMuted=true`
+        // without the master-chain mute node would claim "muted" while the master audio
+        // still passes (fail-open) — the mute is implemented by zeroing the master
+        // buffer in `MonitorLimiterPlugin`, never by the volume plugin. If the node
+        // could not be created (e.g. the master chain is at its plugin limit) drop the
+        // mute state and report it instead.
+        if (masterMuted && masterLimiterPlugin == nullptr)
+        {
+            masterMuted = false;
+            storeMasterState();
+            addStudioWarning ("warning: master mute could not be restored (the master "
+                              "mute node could not be created); the session is unmuted");
+        }
+
         syncMasterMuteToPlugin();
     }
 
