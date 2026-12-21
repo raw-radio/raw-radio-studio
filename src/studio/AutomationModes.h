@@ -70,14 +70,15 @@ namespace rrs::automation
         return playing && ! isRecording && isValidMode (mode) && mode != Mode::read;
     }
 
-    /** Engine punch-out rules: touch and write punch out on gesture end; latch keeps
-        writing until the transport stops. */
+    // Test-only helpers (kept in this pure header so the unit binary can assert the
+    // documented contract; the engine's AutomationRecordManager performs the actual
+    // punch-out): touch and write punch out on gesture end; latch keeps writing until
+    // the transport stops; write switches the target to latch (`write -> latch`).
     inline bool punchesOutOnGestureEnd (Mode mode) noexcept
     {
         return mode == Mode::touch || mode == Mode::write;
     }
 
-    /** A write pass on gesture end switches the target to latch (`write -> latch`). */
     inline Mode modeAfterGesturePunchOut (Mode mode) noexcept
     {
         return mode == Mode::write ? Mode::latch : mode;

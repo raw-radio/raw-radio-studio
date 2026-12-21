@@ -162,23 +162,53 @@ namespace rrs
 
         if (mode == AutomationDragMode::write)
         {
+            // A transport stop (e.g. latch closed by Stop while dragging, or the
+            // transport stopped during the drag) already sealed the pass: the drag is
+            // over, not an error — never show the red "Could not record" status.
+            if (! session.isAutomationWriteActive())
+                return;
+
             juce::String error;
-            const bool wasActive = session.isAutomationWriteActive();
 
             if (! session.endAutomationWrite (scope, track, param, error))
             {
-                reportAutomationWriteFailed();
+                if (session.isAutomationWriteActive())
+                    reportAutomationWriteFailed();
+
                 return;
             }
 
-            if (successStatus && wasActive && ! session.isAutomationWriteActive()
-                && onStatus != nullptr)
+            if (successStatus && ! session.isAutomationWriteActive() && onStatus != nullptr)
                 onStatus (tr (TextKey::Auto_PassRecorded), false);
         }
         else if (mode == AutomationDragMode::offset)
         {
             session.endAutomationOffsetGesture();
         }
+    }
+
+    void MixerPanel::performSingleAutomationWrite (Session::AutomationScope scope, int trackIndex,
+                                                   Session::AutomationParameter parameter,
+                                                   float value)
+    {
+        juce::String error;
+
+        if (! session.beginAutomationWrite (scope, trackIndex, parameter, error))
+        {
+            reportAutomationWriteFailed();
+            return;
+        }
+
+        const bool updated = session.updateAutomationWrite (scope, trackIndex, parameter,
+                                                            value, error);
+
+        if (session.isAutomationWriteActive()
+            && ! session.endAutomationWrite (scope, trackIndex, parameter, error)
+            && session.isAutomationWriteActive())
+            reportAutomationWriteFailed();
+
+        if (! updated)
+            reportAutomationWriteFailed();
     }
 
     //==============================================================================
@@ -1179,9 +1209,18 @@ namespace rrs
                     pendingWheelDeadlineMs = juce::Time::currentTimeMillis() + wheelFlushDelayMs;
                     repaint();
                 }
-                else if (onStatus != nullptr)
+                else if (! session.isAutomationWriteActive())
                 {
-                    onStatus (tr (TextKey::Auto_WriteFailed), true);
+                    // The pass was closed by a transport stop (or never existed):
+                    // nothing to record, no red status.
+                    wheelWriteGesture = false;
+
+                    if (pendingWheel == PendingWheel::writeGesture)
+                        pendingWheel = PendingWheel::none;
+                }
+                else
+                {
+                    reportAutomationWriteFailed();
                 }
             }
 
@@ -1199,8 +1238,11 @@ namespace rrs
                 if (pendingWheel != PendingWheel::curveGesture && ! wheelCurveGesture)
                 {
                     flushPendingWheel();
-                    wheelCurveGesture = session.beginTrackVolumeAutomationGesture (strip.trackIndex,
-                                                                                   error);
+                    // Generalized offset gesture: refuses a linked-pair member with a
+                    // clear message (a pair curve is trimmed only via the pair API).
+                    wheelCurveGesture = session.beginAutomationOffsetGesture (
+                        Session::AutomationScope::track, strip.trackIndex,
+                        Session::AutomationParameter::Volume, error);
 
                     if (! wheelCurveGesture && onStatus != nullptr && error.isNotEmpty())
                         onStatus (error, true);
@@ -1352,21 +1394,34 @@ namespace rrs
                 wheelOffsetGesture = false;
             }
         }
-        else if (action == PendingWheel::writeGesture)
+        if (action == PendingWheel::writeGesture)
         {
             if (wheelWriteGesture)
             {
-                juce::String error;
                 const bool wasActive = session.isAutomationWriteActive();
-                const bool ok = session.endAutomationWrite (wheelWriteScope, wheelWriteTrack,
-                                                            Session::AutomationParameter::Volume,
-                                                            error);
+                bool ok = true;
+
+                if (wasActive)
+                {
+                    juce::String error;
+                    ok = session.endAutomationWrite (wheelWriteScope, wheelWriteTrack,
+                                                     Session::AutomationParameter::Volume,
+                                                     error);
+                }
+
                 wheelWriteGesture = false;
 
-                if (! ok)
-                    reportAutomationWriteFailed();
-                else if (wasActive && ! session.isAutomationWriteActive() && onStatus != nullptr)
+                // A pass already closed by a transport stop is not an error.
+                if (wasActive && ! ok)
+                {
+                    if (session.isAutomationWriteActive())
+                        reportAutomationWriteFailed();
+                }
+                else if (wasActive && ok && ! session.isAutomationWriteActive()
+                         && onStatus != nullptr)
+                {
                     onStatus (tr (TextKey::Auto_PassRecorded), false);
+                }
             }
         }
         else if (action == PendingWheel::trimSave || action == PendingWheel::gainSave)
@@ -1722,8 +1777,12 @@ namespace rrs
                     faderDragBaseDb = currentDb;
                     juce::String gestureError;
 
-                    if (! session.beginTrackVolumeAutomationGesture (strip.trackIndex,
-                                                                     gestureError))
+                    // Generalized offset gesture: refuses a linked-pair member with a
+                    // clear message (a pair curve is trimmed only via the pair API).
+                    if (! session.beginAutomationOffsetGesture (Session::AutomationScope::track,
+                                                                strip.trackIndex,
+                                                                Session::AutomationParameter::Volume,
+                                                                gestureError))
                     {
                         // No gesture -> no trim: fall back to the plain fader path and
                         // say why (never a silent no-op).
@@ -1896,7 +1955,9 @@ namespace rrs
                                                      automationDragTrack,
                                                      automationDragParam, valueForWrite, error))
                 {
-                    if (! automationDragErrorReported)
+                    if (! session.isAutomationWriteActive())
+                        automationDragMode = AutomationDragMode::none; // closed by Stop
+                    else if (! automationDragErrorReported)
                     {
                         automationDragErrorReported = true;
                         reportAutomationWriteFailed();
@@ -1996,7 +2057,9 @@ namespace rrs
                                                      automationDragTrack,
                                                      automationDragParam, pan, error))
                 {
-                    if (! automationDragErrorReported)
+                    if (! session.isAutomationWriteActive())
+                        automationDragMode = AutomationDragMode::none; // closed by Stop
+                    else if (! automationDragErrorReported)
                     {
                         automationDragErrorReported = true;
                         reportAutomationWriteFailed();
@@ -2202,28 +2265,15 @@ namespace rrs
                                                      stripAutomationMode (strip),
                                                      session.isRecording()))
                 {
-                    juce::String error;
-
-                    if (session.beginAutomationWrite (scope, trackIndex,
-                                                      Session::AutomationParameter::Volume, error))
-                    {
-                        const bool ok = session.updateAutomationWrite (scope, trackIndex,
-                                                                       Session::AutomationParameter::Volume,
-                                                                       0.0f, error);
-                        session.endAutomationWrite (scope, trackIndex,
-                                                    Session::AutomationParameter::Volume, error);
-
-                        if (! ok)
-                            reportAutomationWriteFailed();
-                    }
-                    else
-                    {
-                        reportAutomationWriteFailed();
-                    }
-
+                    performSingleAutomationWrite (scope, trackIndex,
+                                                  Session::AutomationParameter::Volume, 0.0f);
                     repaint();
                     return;
                 }
+
+                if (! session.isPlaying() && ! session.isRecording()
+                    && stripAutomationMode (strip) != Session::AutomationMode::read)
+                    reportNotPlayingHint();
 
                 if (strip.isMaster)
                     session.setMasterGainDb (0.0f);
@@ -2243,28 +2293,15 @@ namespace rrs
                                                      stripAutomationMode (strip),
                                                      session.isRecording()))
                 {
-                    juce::String error;
-
-                    if (session.beginAutomationWrite (scope, trackIndex,
-                                                      Session::AutomationParameter::Pan, error))
-                    {
-                        const bool ok = session.updateAutomationWrite (scope, trackIndex,
-                                                                       Session::AutomationParameter::Pan,
-                                                                       0.0f, error);
-                        session.endAutomationWrite (scope, trackIndex,
-                                                    Session::AutomationParameter::Pan, error);
-
-                        if (! ok)
-                            reportAutomationWriteFailed();
-                    }
-                    else
-                    {
-                        reportAutomationWriteFailed();
-                    }
-
+                    performSingleAutomationWrite (scope, trackIndex,
+                                                  Session::AutomationParameter::Pan, 0.0f);
                     repaint();
                     return;
                 }
+
+                if (! session.isPlaying() && ! session.isRecording()
+                    && stripAutomationMode (strip) != Session::AutomationMode::read)
+                    reportNotPlayingHint();
 
                 if (strip.isMaster)
                     session.setMasterPan (0.0f);

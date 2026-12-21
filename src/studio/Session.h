@@ -1494,8 +1494,10 @@ namespace rrs
         // the master; default `read`; persisted in the Edit when `persist` is true
         // (`persist=false` writes no file); changing the mode never deletes points.
         // A linked pair has no separate engine mode/strip (FR-MX-4): its members keep
-        // their track modes; pair write-on-move is not available yet (the pair curves
-        // and the pair API stay untouched).
+        // their track modes; pair write-on-move and the pair offset gesture are NOT
+        // available yet (FR-MX-4 follow-up) — the mixer refuses a pair member for
+        // write/offset gestures, while the pair curves / pair automation API and the
+        // legacy direct `offsetTrackVolumeAutomation` stay untouched.
         //
         // On open/create the Session forces the engine's automation read AND write
         // flags to true (`AutomationRecordManager::setReadingAutomation(true)` /
@@ -1514,11 +1516,12 @@ namespace rrs
         // writing until the transport stops (Session's 10 Hz timer / stop()/pause()
         // close the pass then: one save). An empty pass (no recorded points / no
         // changes) leaves no undo step and no save. After a pass the Session refreshes
-        // the parameters like after undo/redo (and write `->` latch is read back
-        // from the engine for tracks; mirrored for the master, whose parameter has no
-        // owner track in the engine). While `isRecording()` (a take rolls) automation
-        // is never written: `begin/updateAutomationWrite` refuse and the engine's write
-        // flag is suspended for the take.
+        // the parameters like after undo/redo. Write `->` latch at gesture/take end is
+        // the engine's punch-out for a TRACK; the master parameter has no owner track
+        // in the engine, so the Session mirrors the latch switch for the master ONLY
+        // when the master actually recorded in this pass. While `isRecording()` (a
+        // take rolls) automation is never written: `begin/updateAutomationWrite`
+        // refuse and the engine's write flag is suspended for the take.
         using AutomationMode = automation::Mode;
 
         enum class AutomationScope
@@ -3056,6 +3059,7 @@ namespace rrs
             bool dirty = false;            ///< a value update landed
             bool sawRecording = false;     ///< the engine reported a recording parameter
             bool masterWriteLatch = false; ///< master was in Write at pass start (-> Latch on punch-out)
+            bool masterPunchedIn = false;  ///< the master actually recorded in this pass
             bool pendingMasterAutoGestures = false;
             bool masterAutoPunchInPending[2] { false, false }; ///< [Volume, Pan] curves to punch in
             bool masterAutoGestureOpen[2] { false, false };    ///< gestureBegin called, End owed

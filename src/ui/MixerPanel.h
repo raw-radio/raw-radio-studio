@@ -134,6 +134,8 @@ namespace rrs
         Session::AutomationMode stripAutomationMode (const StripControls&) const;
         float panValueAtX (const StripControls&, int x) const;
         void endAutomationDragGesture (bool successStatus);
+        void performSingleAutomationWrite (Session::AutomationScope, int trackIndex,
+                                           Session::AutomationParameter, float value);
 
         /** The full-width header strip at the top of the panel (always the same
             rectangle whether collapsed or expanded; clicking it toggles). */

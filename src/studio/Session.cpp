@@ -7956,7 +7956,8 @@ namespace rrs
 
             // P2-1b: a Write-mode target with an existing curve is punched in at
             // play start; open the ONE pass transaction before the engine records.
-            beginAutomationPassForPlayStart();
+            if (! isPlaying())
+                beginAutomationPassForPlayStart();
 
             edit->getTransport().play (false);
             armPendingMasterAutoWriteGestures();
@@ -9240,6 +9241,13 @@ namespace rrs
         }
         else if (state.wasPlaying)
         {
+            // P2-1b: if playback was stopped while the offline render tore the
+            // context down, the pass opened before the render belongs to that stop —
+            // seal it first, then open a fresh pass for the resumed roll so the
+            // engine's Write punch-in can never write outside an "Automation pass".
+            if (automationPass.active && ! isPlaying())
+                finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
+
             beginAutomationPassForPlayStart();
             transport.play (false);
             armPendingMasterAutoWriteGestures();
@@ -12127,7 +12135,11 @@ namespace rrs
 
     void Session::beginAutomationPassForPlayStart()
     {
-        if (edit == nullptr || automationPass.active || isPlaying())
+        // NOTE: no `isPlaying()` guard here: `restoreTransportAfterOfflineRender`
+        // calls this to make sure a pass exists before re-asserting `transport.play`
+        // (the transport may still report playing after the render freed the context).
+        // `Session::play()` guards with `! isPlaying()` itself.
+        if (edit == nullptr || automationPass.active)
             return;
 
         bool anyTrackWrite = false;
@@ -12188,6 +12200,7 @@ namespace rrs
 
         // The engine's `punchInWriteParams` only reaches plugins with an owner track,
         // so the master's parameters are punched in here (Write mode + existing curve).
+        // NOTE: the master is only "punched in" once the parameter actually records.
         for (int i = 0; i < 2; ++i)
         {
             if (! automationPass.masterAutoPunchInPending[i]
@@ -12201,6 +12214,9 @@ namespace rrs
             {
                 ap->parameterChangeGestureBegin();
                 automationPass.masterAutoGestureOpen[i] = true;
+
+                if (ap->isCurrentlyRecording())
+                    automationPass.masterPunchedIn = true;
             }
         }
 
@@ -12220,11 +12236,24 @@ namespace rrs
         if (automationPass.scope == AutomationScope::master)
         {
             if (isMasterAutomationRecording (automationPass.parameter))
+            {
                 automationPass.sawRecording = true;
+                automationPass.masterPunchedIn = true;
+            }
         }
         else if (isAutomationRecording (automationPass.trackIndex, automationPass.parameter))
         {
             automationPass.sawRecording = true;
+        }
+
+        // Write punch-in for the master (any parameter) — only recorded targets may
+        // later mirror the write -> latch switch.
+        if (automationPass.masterWriteLatch
+            && (isMasterAutomationRecording (AutomationParameter::Volume)
+                || isMasterAutomationRecording (AutomationParameter::Pan)))
+        {
+            automationPass.sawRecording = true;
+            automationPass.masterPunchedIn = true;
         }
     }
 
@@ -12232,6 +12261,13 @@ namespace rrs
     {
         if (! automationPass.active || edit == nullptr)
             return;
+
+        // Capture whether a master parameter actually recorded BEFORE ending the
+        // gestures/punch-out (a master Write target is only mirrored to Latch when it
+        // really wrote something in this pass).
+        if (isMasterAutomationRecording (AutomationParameter::Volume)
+            || isMasterAutomationRecording (AutomationParameter::Pan))
+            automationPass.masterPunchedIn = true;
 
         if (automationPass.gestureOpen)
         {
@@ -12302,7 +12338,7 @@ namespace rrs
 
         if (scope == AutomationScope::track && isTrackInLinkGroup (trackIndex))
             return setAutomationError (error, lastError,
-                                       "Track belongs to a linked pair; pair write is not available yet.");
+                                       "Track belongs to a linked pair; use the pair automation API.");
 
         const auto mode = automationModeFor (scope, trackIndex);
 
@@ -12346,7 +12382,8 @@ namespace rrs
             automationPass.parameter = parameter;
             automationPass.persist = persist;
             automationPass.gestureOpen = true;
-            automationPass.dirty = false;
+            // Keep `dirty`/`sawRecording` from a previous gesture of the same pass
+            // (latch re-arm): the pass is saved once at its end, never lost here.
 
             // Make sure the master Write play-start punch-in gesture exists before
             // checking whether it is already open (it is armed right after play).
@@ -12362,8 +12399,12 @@ namespace rrs
             if (! engineGestureAlreadyOpen)
                 parameterToWrite->parameterChangeGestureBegin();
 
+            if (scope == AutomationScope::master && parameterToWrite->isCurrentlyRecording())
+                automationPass.masterPunchedIn = true;
+
             auto& manager = edit->getAutomationRecordManager();
-            automationPass.sawRecording = manager.isRecordingAutomation()
+            automationPass.sawRecording = automationPass.sawRecording
+                                          || manager.isRecordingAutomation()
                                           || parameterToWrite->isCurrentlyRecording();
             lastError.clear();
             return true;
@@ -12384,6 +12425,9 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction ("Automation pass");
 
         parameterToWrite->parameterChangeGestureBegin();
+
+        if (scope == AutomationScope::master && parameterToWrite->isCurrentlyRecording())
+            automationPass.masterPunchedIn = true;
 
         auto& manager = edit->getAutomationRecordManager();
         automationPass.sawRecording = manager.isRecordingAutomation()
@@ -12449,6 +12493,11 @@ namespace rrs
                                       || manager.isRecordingAutomation()
                                       || parameterToWrite->isCurrentlyRecording();
 
+        if (scope == AutomationScope::master
+            && (parameterToWrite->isCurrentlyRecording()
+                || manager.isParameterRecording (parameterToWrite)))
+            automationPass.masterPunchedIn = true;
+
         if (parameterToWrite->getCurrentValue() != oldValue)
             automationPass.dirty = true;
 
@@ -12472,6 +12521,9 @@ namespace rrs
 
         if (automationPass.gestureOpen)
         {
+            if (scope == AutomationScope::master && isMasterAutomationRecording (parameter))
+                automationPass.masterPunchedIn = true;
+
             if (auto* ap = resolveAutomationParameter (scope, trackIndex, parameter))
                 ap->parameterChangeGestureEnd();
 
@@ -12487,8 +12539,9 @@ namespace rrs
 
             // The engine's punch-out switches a TRACK's mode write -> latch via its
             // owner track; master parameters have no owner track, so mirror it here
-            // (inside the pass transaction, so undo reverts the mode too).
-            if (automationPass.masterWriteLatch
+            // ONLY when the master actually recorded in this pass (inside the pass
+            // transaction, so undo reverts the mode too).
+            if (automationPass.masterWriteLatch && automationPass.masterPunchedIn
                 && automationModeFor (AutomationScope::master, -1) == AutomationMode::write)
                 if (auto* masterTrack = edit->getMasterTrack())
                     masterTrack->automationMode = te::AutomationMode::latch;
@@ -12526,7 +12579,10 @@ namespace rrs
             if (manager.isRecordingAutomation())
                 dirty = true;
 
-            if (pass.autoPunchIn && um.getUndoDescription() == "Automation pass")
+            // Actual actions performed in the OPEN transaction (not the name of the
+            // last completed one: a previous pass called "Automation pass" must not
+            // make a new empty pass dirty).
+            if (um.getNumActionsInCurrentTransaction() > 0)
                 dirty = true;
 
             // Seal the pass transaction before any further action can join it.
@@ -12566,7 +12622,7 @@ namespace rrs
         endAutomationPassEngineGestures();
         edit->getAutomationRecordManager().punchOut (false);
 
-        if (automationPass.masterWriteLatch
+        if (automationPass.masterWriteLatch && automationPass.masterPunchedIn
             && automationModeFor (AutomationScope::master, -1) == AutomationMode::write)
             if (auto* masterTrack = edit->getMasterTrack())
                 masterTrack->automationMode = te::AutomationMode::latch;
@@ -12598,7 +12654,7 @@ namespace rrs
             endAutomationPassEngineGestures();
             edit->getAutomationRecordManager().punchOut (false);
 
-            if (automationPass.masterWriteLatch
+            if (automationPass.masterWriteLatch && automationPass.masterPunchedIn
                 && automationModeFor (AutomationScope::master, -1) == AutomationMode::write)
                 if (auto* masterTrack = edit->getMasterTrack())
                     masterTrack->automationMode = te::AutomationMode::latch;
