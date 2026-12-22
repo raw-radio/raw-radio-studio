@@ -1,12 +1,18 @@
-// raw-radio-studio — WAV export (Epic 1).
+// raw-radio-studio — WAV export (Epic 1 + P4-1 background render report).
 
 #include "WavExport.h"
 
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
+#include <thread>
 
 #include "AudioEngine.h"
 #include "BuiltinEffects.h"
 #include "LoudnessMeterPlugin.h"
+#include "RenderReport.h"
 
 #ifndef RAW_RADIO_STUDIO_VERSION
  #define RAW_RADIO_STUDIO_VERSION "0.1.3-dev"
@@ -16,6 +22,295 @@ namespace rrs
 {
     namespace te = tracktion;
 
+    namespace
+    {
+       #if RRS_STUDIO_TEST_HOOKS
+        namespace test_hooks
+        {
+            std::mutex& mutex()
+            {
+                static std::mutex m;
+                return m;
+            }
+
+            int& delayMs()
+            {
+                static int value = 0;
+                return value;
+            }
+
+            juce::String& failure()
+            {
+                static juce::String value;
+                return value;
+            }
+
+            int getDelayMs()
+            {
+                const std::lock_guard<std::mutex> lock (mutex());
+                return delayMs();
+            }
+
+            juce::String getFailure()
+            {
+                const std::lock_guard<std::mutex> lock (mutex());
+                return failure();
+            }
+        }
+       #endif
+
+        struct MeasureOutcome
+        {
+            WavExport::Measurements measurements;
+            bool cancelled = false;
+        };
+
+        /** Shared measurement loop (engine `te::LoudnessMeter`, EBU R128/BS.1770)
+            with progress + cooperative cancel. The engine's meter is the ONLY
+            analyser (NG9 / FR-MST-1). */
+        MeasureOutcome measureFileControlled (const juce::File& file,
+                                              const std::function<void (float)>& onProgress,
+                                              const std::function<bool()>& shouldCancel)
+        {
+            MeasureOutcome outcome;
+            auto& result = outcome.measurements;
+
+            if (! file.existsAsFile())
+            {
+                result.error = "File does not exist: " + file.getFullPathName();
+                return outcome;
+            }
+
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> reader (
+                wav.createReaderFor (new juce::FileInputStream (file), true));
+
+            if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+            {
+                result.error = "Could not read the WAV file: " + file.getFullPathName();
+                return outcome;
+            }
+
+            result.sampleRate = reader->sampleRate;
+            result.bitDepth = (int) reader->bitsPerSample;
+            result.numChannels = (int) reader->numChannels;
+            result.durationSeconds = (double) reader->lengthInSamples / reader->sampleRate;
+
+            // The ENGINE's meter (EBU R128 / BS.1770: integrated loudness + 4x-oversampled
+            // true peak), streamed in blocks exactly like the engine's own renderer measures
+            // a rendered file. NG9: no analyser of our own.
+            constexpr int blockSize = 16384;
+            const auto channels = juce::jmax (1, (int) reader->numChannels);
+
+            te::LoudnessMeter meter;
+            meter.prepare (reader->sampleRate, channels, blockSize);
+
+            juce::AudioBuffer<float> buffer (channels, blockSize);
+
+            int totalDelayMs = 0;
+           #if RRS_STUDIO_TEST_HOOKS
+            totalDelayMs = test_hooks::getDelayMs();
+           #endif
+            const auto numBlocks = (reader->lengthInSamples + blockSize - 1) / blockSize;
+            const int perBlockDelayMs =
+                totalDelayMs > 0 && numBlocks > 0
+                    ? juce::jmax (1, (int) (totalDelayMs / juce::jmax ((juce::int64) 1, numBlocks)))
+                    : 0;
+
+            for (juce::int64 position = 0; position < reader->lengthInSamples;)
+            {
+                if (shouldCancel && shouldCancel())
+                {
+                    outcome.cancelled = true;
+                    return outcome;
+                }
+
+                if (perBlockDelayMs > 0)
+                {
+                    // Spread the test delay over the blocks in small slices so a
+                    // cancel is noticed promptly (never a long uninterruptible sleep).
+                    int remaining = perBlockDelayMs;
+
+                    while (remaining > 0)
+                    {
+                        if (shouldCancel && shouldCancel())
+                        {
+                            outcome.cancelled = true;
+                            return outcome;
+                        }
+
+                        const int slice = juce::jmin (5, remaining);
+                        std::this_thread::sleep_for (std::chrono::milliseconds (slice));
+                        remaining -= slice;
+                    }
+                }
+
+                const auto samples = (int) juce::jmin ((juce::int64) blockSize,
+                                                       reader->lengthInSamples - position);
+                reader->read (&buffer, 0, samples, position, true, channels > 1);
+                meter.process (buffer.getArrayOfReadPointers(), channels, samples);
+                position += samples;
+
+                if (onProgress && reader->lengthInSamples > 0)
+                    onProgress ((float) ((double) position / (double) reader->lengthInSamples));
+            }
+
+            if (shouldCancel && shouldCancel())
+            {
+                outcome.cancelled = true;
+                return outcome;
+            }
+
+            meter.flush();
+
+            const auto readings = meter.getReadings();
+
+            result.integratedLufs = readings.integratedLufs;
+            result.truePeakDb = readings.truePeakDb;
+            result.samplePeakDb = readings.samplePeakDb;
+            result.loudnessRangeLu = readings.loudnessRangeLu;
+            result.valid = true;
+            return outcome;
+        }
+    }
+
+    //==============================================================================
+    WavExport::Measurements WavExport::measureFile (const juce::File& file)
+    {
+        return measureFileControlled (file, {}, {}).measurements;
+    }
+
+    //==============================================================================
+    // Handle — owns the renderer handle, the background measurement worker and the
+    // temp-file lifecycle. `State` is shared with the renderer callback and the
+    // worker so neither ever dereferences the Handle itself.
+    struct WavExport::Handle::State
+    {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool renderFinished = false;
+        bool renderSuccess = false;
+        juce::String renderError;
+        std::atomic<RenderStage> stage { RenderStage::rendering };
+        std::atomic<float> reportProgress { 0.0f };
+        std::atomic<bool> cancelRequested { false };
+        std::atomic<bool> alive { true };
+    };
+
+    WavExport::Handle::Handle (std::shared_ptr<te::EditRenderer::Handle> rendererHandle,
+                               std::shared_ptr<State> sharedState,
+                               std::shared_ptr<juce::File> tempWavFile,
+                               std::shared_ptr<juce::File> tempReportFile,
+                               std::function<void()> workerBody)
+        : renderer (std::move (rendererHandle)),
+          state (std::move (sharedState)),
+          tempWav (std::move (tempWavFile)),
+          tempReport (std::move (tempReportFile))
+    {
+        if (workerBody != nullptr && state != nullptr)
+            worker = std::thread (std::move (workerBody));
+    }
+
+    WavExport::Handle::~Handle()
+    {
+        cancelAndWait();
+    }
+
+    void WavExport::Handle::cancel() noexcept
+    {
+        if (state != nullptr)
+        {
+            state->alive.store (false, std::memory_order_release);
+            state->cancelRequested.store (true, std::memory_order_release);
+        }
+
+        if (renderer != nullptr)
+            renderer->cancel();
+
+        if (state != nullptr)
+            state->cv.notify_all();
+    }
+
+    void WavExport::Handle::cancelAndWait()
+    {
+        cancel();
+
+        // Join the render thread FIRST (dropping the renderer handle) so the renderer
+        // can never still be writing/closing a temp file when the worker/cleanup
+        // touches it (POSIX unlink race / Windows delete of an open file).
+        renderer.reset();
+        joinWorker();
+
+        if (state != nullptr)
+        {
+            const auto current = state->stage.load();
+            if (current == RenderStage::rendering || current == RenderStage::measuring)
+                state->stage.store (RenderStage::cancelled);
+        }
+
+        cleanupTemps();
+    }
+
+    void WavExport::Handle::joinWorker()
+    {
+        std::call_once (workerJoinOnce, [this]
+        {
+            if (worker.joinable())
+                worker.join();
+        });
+    }
+
+    void WavExport::Handle::cleanupTemps()
+    {
+        // An aborted/cancelled render/measurement must not leave its `.part-<uuid>`
+        // siblings behind; a successful render already renamed the WAV and report
+        // away (so they no longer exist and this is a no-op).
+        if (tempWav != nullptr && tempWav->existsAsFile())
+            tempWav->deleteFile();
+
+        if (tempReport != nullptr && tempReport->existsAsFile())
+            tempReport->deleteFile();
+    }
+
+    float WavExport::Handle::getProgress() const
+    {
+        return renderer != nullptr ? renderer->getProgress() : 0.0f;
+    }
+
+    WavRenderStage WavExport::Handle::getStage() const noexcept
+    {
+        return state != nullptr ? state->stage.load (std::memory_order_acquire)
+                                : RenderStage::failed;
+    }
+
+    float WavExport::Handle::getReportProgress() const noexcept
+    {
+        return state != nullptr ? state->reportProgress.load (std::memory_order_acquire)
+                                : 0.0f;
+    }
+
+   #if RRS_STUDIO_TEST_HOOKS
+    void WavExport::setMeasureTestDelayMsForTests (int totalDelayMs)
+    {
+        const std::lock_guard<std::mutex> lock (test_hooks::mutex());
+        test_hooks::delayMs() = juce::jmax (0, totalDelayMs);
+    }
+
+    void WavExport::setMeasureTestFailureForTests (const juce::String& error)
+    {
+        const std::lock_guard<std::mutex> lock (test_hooks::mutex());
+        test_hooks::failure() = error;
+    }
+
+    void WavExport::clearMeasureTestHooksForTests()
+    {
+        const std::lock_guard<std::mutex> lock (test_hooks::mutex());
+        test_hooks::delayMs() = 0;
+        test_hooks::failure().clear();
+    }
+   #endif
+
+    //==============================================================================
     juce::File WavExport::defaultDestinationFor (const juce::File& editFile)
     {
         const auto base = editFile != juce::File() ? editFile.getFileNameWithoutExtension()
@@ -31,158 +326,15 @@ namespace rrs
         return wavFile.getSiblingFile (wavFile.getFileNameWithoutExtension() + ".report.json");
     }
 
-    WavExport::Measurements WavExport::measureFile (const juce::File& file)
-    {
-        Measurements result;
-
-        if (! file.existsAsFile())
-        {
-            result.error = "File does not exist: " + file.getFullPathName();
-            return result;
-        }
-
-        juce::WavAudioFormat wav;
-        std::unique_ptr<juce::AudioFormatReader> reader (
-            wav.createReaderFor (new juce::FileInputStream (file), true));
-
-        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
-        {
-            result.error = "Could not read the WAV file: " + file.getFullPathName();
-            return result;
-        }
-
-        result.sampleRate = reader->sampleRate;
-        result.bitDepth = (int) reader->bitsPerSample;
-        result.numChannels = (int) reader->numChannels;
-        result.durationSeconds = (double) reader->lengthInSamples / reader->sampleRate;
-
-        // The ENGINE's meter (EBU R128 / BS.1770: integrated loudness + 4x-oversampled
-        // true peak), streamed in blocks exactly like the engine's own renderer measures
-        // a rendered file. NG9: no analyser of our own.
-        constexpr int blockSize = 16384;
-        const auto channels = juce::jmax (1, (int) reader->numChannels);
-
-        te::LoudnessMeter meter;
-        meter.prepare (reader->sampleRate, channels, blockSize);
-
-        juce::AudioBuffer<float> buffer (channels, blockSize);
-
-        for (juce::int64 position = 0; position < reader->lengthInSamples;)
-        {
-            const auto samples = (int) juce::jmin ((juce::int64) blockSize,
-                                                   reader->lengthInSamples - position);
-            reader->read (&buffer, 0, samples, position, true, channels > 1);
-            meter.process (buffer.getArrayOfReadPointers(), channels, samples);
-            position += samples;
-        }
-
-        meter.flush();
-
-        const auto readings = meter.getReadings();
-
-        result.integratedLufs = readings.integratedLufs;
-        result.truePeakDb = readings.truePeakDb;
-        result.samplePeakDb = readings.samplePeakDb;
-        result.loudnessRangeLu = readings.loudnessRangeLu;
-        result.valid = true;
-        return result;
-    }
-
-    namespace
-    {
-        /** Atomically replaces `destination` with the finished render temp file
-            (same directory -> POSIX rename is atomic; the old destination is never
-            appended to or truncated in place). */
-        bool replaceFileAtomically (const juce::File& source, const juce::File& destination)
-        {
-            if (! source.existsAsFile())
-                return false;
-
-           #if JUCE_MAC || JUCE_LINUX || JUCE_ANDROID
-            return std::rename (source.getFullPathName().toRawUTF8(),
-                                destination.getFullPathName().toRawUTF8())
-                   == 0;
-           #else
-            if (destination.existsAsFile() && ! destination.deleteFile())
-                return false;
-
-            return source.moveFileTo (destination);
-           #endif
-        }
-
-        /** FR-MST-6: the render report next to the WAV. Pure bookkeeping - the numbers
-            are the ENGINE's readings; the chain is what was in the master list. */
-        void writeRenderReport (const juce::File& wavFile, const WavExportRange& range,
-                                const WavExportMastering& mastering,
-                                const juce::Array<juce::var>& masterChain)
-        {
-            const auto measurements = WavExport::measureFile (wavFile);
-
-            if (! measurements.valid)
-                return;
-
-            juce::DynamicObject::Ptr root (new juce::DynamicObject());
-            root->setProperty ("file", wavFile.getFullPathName());
-            root->setProperty ("scope", range.isFullSession() ? "session" : "region");
-
-            if (! range.isFullSession())
-            {
-                juce::DynamicObject::Ptr region (new juce::DynamicObject());
-                region->setProperty ("label", range.label);
-                region->setProperty ("start", range.startSeconds);
-                region->setProperty ("end", range.endSeconds);
-                root->setProperty ("region", juce::var (region.get()));
-            }
-
-            if (range.hasScene)
-            {
-                juce::DynamicObject::Ptr scene (new juce::DynamicObject());
-                scene->setProperty ("id", range.sceneMarkerId);
-                scene->setProperty ("label", range.sceneLabel);
-                root->setProperty ("scene", juce::var (scene.get()));
-            }
-
-            root->setProperty ("sampleRate", measurements.sampleRate);
-            root->setProperty ("bitDepth", measurements.bitDepth);
-            root->setProperty ("durationSeconds", measurements.durationSeconds);
-
-            juce::DynamicObject::Ptr measured (new juce::DynamicObject());
-            measured->setProperty ("integratedLufs", measurements.integratedLufs);
-            measured->setProperty ("truePeakDb", measurements.truePeakDb);
-            measured->setProperty ("samplePeakDb", measurements.samplePeakDb);
-            root->setProperty ("measured", juce::var (measured.get()));
-
-            juce::DynamicObject::Ptr targets (new juce::DynamicObject());
-            targets->setProperty ("normaliseByLUFS", mastering.normaliseByLUFS);
-            targets->setProperty ("normaliseToLevelDb", mastering.normaliseToLevelDb);
-            targets->setProperty ("limitTruePeak", mastering.limitTruePeak);
-            targets->setProperty ("truePeakCeilingDb", mastering.truePeakCeilingDb);
-            targets->setProperty ("dither", mastering.dither);
-            root->setProperty ("targets", juce::var (targets.get()));
-
-            root->setProperty ("masterChain", juce::var (masterChain));
-            root->setProperty ("studioVersion", RAW_RADIO_STUDIO_VERSION);
-
-            // Real UTC ("...Z"): `toISO8601` would format LOCAL time with a UTC label.
-            const auto now = juce::Time::getCurrentTime();
-            const juce::Time shifted (now.toMilliseconds()
-                                      - juce::int64 (now.getUTCOffsetSeconds()) * 1000);
-            root->setProperty ("utcDate", shifted.formatted ("%Y-%m-%dT%H:%M:%SZ"));
-
-            WavExport::reportFileFor (wavFile)
-                .replaceWithText (juce::JSON::toString (juce::var (root.get()), true));
-        }
-    }
-
     std::shared_ptr<WavExport::Handle>
         WavExport::start (te::Edit& edit, const juce::File& destination, CompletionCallback callback,
                           bool suppressMetronome, RenderRange range, Mastering mastering)
     {
-        // Liveness token shared with every deferred completion path. The returned
-        // Handle owns it; cancelling the handle (explicitly or from its destructor)
-        // clears it, so a queued metronome restore can never fire after the owning
+        // Shared control block + liveness token. The returned Handle owns it;
+        // cancelling the handle (explicitly or from its destructor) clears the
+        // token, so a queued metronome restore can never fire after the owning
         // component has been torn down and re-enable/disable the click out of turn.
-        auto alive = std::make_shared<std::atomic<bool>> (true);
+        auto state = std::make_shared<Handle::State>();
 
         // FR-EXP-1: `edit.clickTrackEnabled` is read live by the ClickNode while
         // the render graph plays, so clearing it here (on the message thread,
@@ -201,12 +353,13 @@ namespace rrs
         if (suppressMetronome)
             clickState->setProperty (te::IDs::active, false, nullptr);
 
-        const auto restoreMetronome = [clickState, metronomeWasEnabled, suppressMetronome, alive]
+        const auto restoreMetronome = [clickState, metronomeWasEnabled, suppressMetronome, state]
         {
             // Skip once the export handle is gone: a later teardown pass owns the
             // click state from that point on and must not be overwritten by this
             // stale deferred restore.
-            if (suppressMetronome && alive != nullptr && alive->load (std::memory_order_acquire))
+            if (suppressMetronome && state != nullptr
+                && state->alive.load (std::memory_order_acquire))
                 clickState->setProperty (te::IDs::active, metronomeWasEnabled, nullptr);
         };
 
@@ -215,16 +368,22 @@ namespace rrs
         // O_RDWR at EOF (no O_TRUNC), so rendering directly into a non-empty WAV used
         // to append a SECOND RIFF header. A failed/cancelled render deletes the temp
         // and leaves the previous destination untouched.
-        const juce::File tempDestination =
-            destination.getSiblingFile (destination.getFileName() + ".part-"
-                                        + juce::Uuid().toString());
+        const juce::File tempDestination = render_report::tempSiblingFor (destination);
         auto tempFile = std::make_shared<juce::File> (tempDestination);
+        const juce::File reportFile = reportFileFor (destination);
+        auto tempReportFile = std::make_shared<juce::File> (
+            render_report::tempSiblingFor (reportFile));
 
-        const auto fail = [callback, destination, restoreMetronome, alive, tempFile]
+        const auto fail = [callback, destination, restoreMetronome, state, tempFile, tempReportFile]
                           (const juce::String& message)
         {
             if (tempFile->existsAsFile())
                 tempFile->deleteFile();
+
+            if (tempReportFile->existsAsFile())
+                tempReportFile->deleteFile();
+
+            state->stage.store (RenderStage::failed);
 
             juce::MessageManager::callAsync ([callback, destination, message, restoreMetronome]
                                              {
@@ -236,7 +395,8 @@ namespace rrs
 
             // Still hand back a Handle so the caller can invalidate the queued
             // restore by destroying/cancelling it during teardown.
-            return std::make_shared<Handle> (nullptr, alive, tempFile);
+            return std::shared_ptr<Handle> (new Handle (nullptr, state, tempFile,
+                                                        tempReportFile, nullptr));
         };
 
         if (! destination.getParentDirectory().createDirectory())
@@ -268,10 +428,12 @@ namespace rrs
         params.truePeakCeilingDb     = mastering.truePeakCeilingDb;
         params.ditheringEnabled      = mastering.dither;
 
-        // The master chain as it stands NOW (a deferred completion must not touch the
-        // Edit): the monitor-only limiter and the level meter do not shape audio and
-        // are left out of the report's chain.
-        juce::Array<juce::var> masterChain;
+        // The master chain as it stands NOW (the deferred worker must not touch the
+        // Edit): the monitor-only limiter, loudness meter and level meter do not shape
+        // audio and are left out of the report's chain. FR-MST-6 / P4-1: every entry
+        // carries a version (external plugin `desc.version` or the studio version for
+        // built-ins; "unknown" when a plugin reports none — never empty).
+        std::vector<render_report::MasterChainEntry> masterChain;
 
         for (auto* plugin : edit.getMasterPluginList().getPlugins())
         {
@@ -280,24 +442,27 @@ namespace rrs
 
             const auto type = plugin->getPluginType();
 
-            if (type == "rrsMonitorLimiter" || type == rrs::LoudnessMeterPlugin::xmlTypeName
+            if (type == "rrsMonitorLimiter" || type == LoudnessMeterPlugin::xmlTypeName
                 || type == te::LevelMeterPlugin::xmlTypeName)
                 continue;
 
-            juce::DynamicObject::Ptr entry (new juce::DynamicObject());
-            entry->setProperty ("name", plugin->getName());
-
-            juce::String vendor;
+            render_report::MasterChainEntry entry;
+            entry.name = plugin->getName();
 
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
-                vendor = external->desc.manufacturerName;
-
-            entry->setProperty ("vendor", vendor);
+            {
+                entry.vendor = external->desc.manufacturerName;
+                entry.version = external->desc.version;
+            }
 
             if (rrs::builtin::findByXmlTypeName (type) != nullptr)
-                entry->setProperty ("builtin", true);
+            {
+                entry.builtin = true;
+                entry.version = RAW_RADIO_STUDIO_VERSION;
+            }
 
-            masterChain.add (juce::var (entry.get()));
+            entry.version = render_report::versionOrUnknown (entry.version);
+            masterChain.push_back (entry);
         }
 
         // When no audio device is open (export can be triggered headless or after
@@ -326,60 +491,258 @@ namespace rrs
         params.time = { te::TimePosition::fromSeconds (rangeStart),
                         te::TimePosition::fromSeconds (juce::jmax (rangeStart, rangeEnd)) };
 
+        // P4-1: the renderer callback (render thread) only records the render
+        // outcome and wakes the worker — NO measurement / report / message work on
+        // the render thread or the message thread.
         const auto rendererHandle = te::EditRenderer::render (
             params,
-            [callback, destination, tempDestination, restoreMetronome, range, mastering,
-             masterChain]
-            (tl::expected<juce::File, std::string> result)
+            [state] (tl::expected<juce::File, std::string> result)
             {
-                bool success = result.has_value();
                 juce::String error;
 
-                if (success)
-                {
-                    if (! tempDestination.existsAsFile())
-                    {
-                        success = false;
-                        error = "The render produced no file.";
-                    }
-                    else if (! replaceFileAtomically (tempDestination, destination))
-                    {
-                        success = false;
-                        error = "Could not replace the destination file:\n"
-                                + destination.getFullPathName();
-                    }
-                }
-                else
-                {
+                if (! result.has_value())
                     error = juce::String (result.error());
+
+                {
+                    const std::lock_guard<std::mutex> lock (state->mutex);
+                    state->renderSuccess = result.has_value();
+                    state->renderError = error;
+                    state->renderFinished = true;
                 }
 
-                if (! success && tempDestination.existsAsFile())
-                    tempDestination.deleteFile();
-
-                juce::MessageManager::callAsync ([callback, success, destination, error,
-                                                  restoreMetronome, range, mastering,
-                                                  masterChain]
-                                                 {
-                                                     // Restore before the caller's callback so the
-                                                     // Session/UI sees the click back in its original
-                                                     // state by the time it reacts to the export.
-                                                     restoreMetronome();
-
-                                                     // FR-MST-6: the report belongs to a SUCCESSFUL
-                                                     // render (a failed one has no audio to measure).
-                                                     if (success)
-                                                         writeRenderReport (destination, range,
-                                                                            mastering, masterChain);
-
-                                                     if (callback)
-                                                         callback (success, destination, error);
-                                                 });
+                state->cv.notify_all();
             });
 
         if (rendererHandle == nullptr)
             return fail ("Could not start the render. The session may be empty.");
 
-        return std::make_shared<Handle> (rendererHandle, alive, tempFile);
+        const auto destinationCopy = destination;
+        const auto reportFileCopy = reportFile;
+
+        // Background worker: measures the temp WAV off the message thread, builds
+        // and writes the report atomically, then installs the WAV and the report
+        // with atomic renames. The completion is delivered via callAsync.
+        auto workerBody = [state, destinationCopy, reportFileCopy, tempFile, tempReportFile,
+                           range, mastering, masterChain, callback, restoreMetronome]()
+        {
+            const auto finishOnMessageThread = [destinationCopy, callback, restoreMetronome]
+                                               (bool success, const juce::String& message)
+            {
+                juce::MessageManager::callAsync (
+                    [destinationCopy, callback, restoreMetronome, success, message]
+                    {
+                        // Restore before the caller's callback so the Session/UI sees
+                        // the click back in its original state by the time it reacts
+                        // to the export.
+                        restoreMetronome();
+
+                        if (callback)
+                            callback (success, destinationCopy, message);
+                    });
+            };
+
+            auto deleteTempsNow = [&tempFile, &tempReportFile]
+            {
+                if (tempFile->existsAsFile())
+                    tempFile->deleteFile();
+
+                if (tempReportFile->existsAsFile())
+                    tempReportFile->deleteFile();
+            };
+
+            // Wait for the engine render to finish (the renderer ALWAYS invokes its
+            // finished callback, including after a cancel).
+            bool renderSuccess = false;
+            juce::String renderError;
+
+            {
+                std::unique_lock<std::mutex> lock (state->mutex);
+                state->cv.wait (lock, [&state] { return state->renderFinished; });
+                renderSuccess = state->renderSuccess;
+                renderError = state->renderError;
+            }
+
+            if (! renderSuccess)
+            {
+                const bool wasCancelled =
+                    state->cancelRequested.load (std::memory_order_acquire)
+                    || renderError == "Cancelled";
+
+                state->stage.store (wasCancelled ? RenderStage::cancelled
+                                                 : RenderStage::failed);
+
+                // On a cancelled render the engine still holds the writer inside
+                // the renderer handle; cleanup runs after `renderer.reset()` in
+                // cancelAndWait()/~Handle (safe on platforms that refuse deleting an
+                // open file). A normal failure has already closed its writer.
+                if (! wasCancelled)
+                    deleteTempsNow();
+
+                finishOnMessageThread (false, renderError.isNotEmpty()
+                                                   ? renderError
+                                                   : juce::String ("The offline render failed."));
+                return;
+            }
+
+            if (state->cancelRequested.load (std::memory_order_acquire))
+            {
+                state->stage.store (RenderStage::cancelled);
+                deleteTempsNow();
+                finishOnMessageThread (false, "Cancelled");
+                return;
+            }
+
+            state->stage.store (RenderStage::measuring);
+            state->reportProgress.store (0.0f);
+
+            if (! tempFile->existsAsFile())
+            {
+                state->stage.store (RenderStage::failed);
+                deleteTempsNow();
+                finishOnMessageThread (false, "The render produced no file.");
+                return;
+            }
+
+            Measurements measurements;
+
+           #if RRS_STUDIO_TEST_HOOKS
+            const auto forcedFailure = test_hooks::getFailure();
+
+            if (forcedFailure.isNotEmpty())
+                measurements.error = forcedFailure;
+            else
+           #endif
+            {
+                const auto outcome = measureFileControlled (
+                    *tempFile,
+                    [state] (float progress)
+                    {
+                        state->reportProgress.store (juce::jlimit (0.0f, 1.0f, progress));
+                    },
+                    [state]
+                    {
+                        return state->cancelRequested.load (std::memory_order_acquire);
+                    });
+
+                if (outcome.cancelled)
+                {
+                    state->stage.store (RenderStage::cancelled);
+                    deleteTempsNow();
+                    finishOnMessageThread (false, "Cancelled");
+                    return;
+                }
+
+                measurements = outcome.measurements;
+            }
+
+            if (state->cancelRequested.load (std::memory_order_acquire))
+            {
+                state->stage.store (RenderStage::cancelled);
+                deleteTempsNow();
+                finishOnMessageThread (false, "Cancelled");
+                return;
+            }
+
+            // FR-MST-6 report (built and written off the message thread). A failed
+            // measurement still writes a complete report with ok:false,
+            // measured:null and measureError — never a silently skipped report.
+            render_report::ReportFields fields;
+            fields.file = destinationCopy.getFullPathName();
+            fields.isRegion = ! range.isFullSession();
+
+            if (fields.isRegion)
+            {
+                fields.regionLabel = range.label;
+                fields.regionStart = range.startSeconds;
+                fields.regionEnd = range.endSeconds;
+            }
+
+            fields.hasScene = range.hasScene;
+
+            if (range.hasScene)
+            {
+                fields.sceneId = range.sceneMarkerId;
+                fields.sceneLabel = range.sceneLabel;
+            }
+
+            fields.measuredValid = measurements.valid;
+            fields.sampleRate = measurements.sampleRate;
+            fields.bitDepth = measurements.bitDepth;
+            fields.durationSeconds = measurements.durationSeconds;
+            fields.integratedLufs = measurements.integratedLufs;
+            fields.truePeakDb = measurements.truePeakDb;
+            fields.samplePeakDb = measurements.samplePeakDb;
+            fields.measureError = measurements.error;
+            fields.normaliseByLUFS = mastering.normaliseByLUFS;
+            fields.normaliseToLevelDb = mastering.normaliseToLevelDb;
+            fields.limitTruePeak = mastering.limitTruePeak;
+            fields.truePeakCeilingDb = mastering.truePeakCeilingDb;
+            fields.dither = mastering.dither;
+            fields.masterChain = masterChain;
+            fields.studioVersion = RAW_RADIO_STUDIO_VERSION;
+            fields.utcDate = render_report::currentUtcDate();
+
+            const auto reportText =
+                juce::JSON::toString (render_report::buildRenderReport (fields), true);
+
+            juce::String ioError;
+
+            // Write the report to its temp sibling FIRST (the previous destination
+            // and report are still untouched if anything fails here).
+            if (! render_report::writeTextToTempFile (*tempReportFile, reportText, ioError))
+            {
+                state->stage.store (RenderStage::failed);
+                deleteTempsNow();
+                finishOnMessageThread (false, ioError);
+                return;
+            }
+
+            if (state->cancelRequested.load (std::memory_order_acquire))
+            {
+                state->stage.store (RenderStage::cancelled);
+                deleteTempsNow();
+                finishOnMessageThread (false, "Cancelled");
+                return;
+            }
+
+            // Install the WAV atomically (held back until measurement + report are
+            // ready), then the report atomically.
+            if (! render_report::installAtomically (*tempFile, destinationCopy, ioError))
+            {
+                state->stage.store (RenderStage::failed);
+                deleteTempsNow();
+                finishOnMessageThread (false, ioError);
+                return;
+            }
+
+            if (! render_report::installAtomically (*tempReportFile, reportFileCopy, ioError))
+            {
+                state->stage.store (RenderStage::failed);
+                deleteTempsNow();
+                finishOnMessageThread (false, ioError);
+                return;
+            }
+
+            if (measurements.valid)
+            {
+                state->stage.store (RenderStage::done);
+                state->reportProgress.store (1.0f);
+                finishOnMessageThread (true, {});
+            }
+            else
+            {
+                // Explicit measurement-failure contract: the valid WAV and a report
+                // with ok:false / measured:null / measureError are installed, and the
+                // completion reports the failure instead of silently skipping it.
+                state->stage.store (RenderStage::failed);
+                finishOnMessageThread (
+                    false, measurements.error.isNotEmpty()
+                               ? measurements.error
+                               : juce::String ("Could not measure the rendered file."));
+            }
+        };
+
+        return std::shared_ptr<Handle> (
+            new Handle (rendererHandle, state, tempFile, tempReportFile, std::move (workerBody)));
     }
 }

@@ -1,0 +1,105 @@
+// raw-radio-studio — render report model and atomic file install (FR-MST-6/7).
+//
+// Pure bookkeeping for the sidecar `<name>.report.json` written next to a
+// mastering render (FR-MST-6): the values come from the engine's own meter and
+// the render's parameters; this module owns no DSP and touches no Edit. Kept
+// free of the Tracktion Engine so it is unit-testable without a device/Edit
+// (only JUCE core + the standard library).
+//
+// P4-1 additions: `masterChain[].version` on every entry (external plugin
+// version, or the studio version for built-ins; `"unknown"` when the plugin
+// reports none), an explicit `ok` flag and, when the engine measurement fails,
+// `measured: null` with a non-empty `measureError` — a failed measurement is
+// never silently skipped. Files are written temp-to-sibling + atomic rename so
+// a partial write can never replace the previous report.
+
+#pragma once
+
+#include <juce_core/juce_core.h>
+
+#include <vector>
+
+namespace rrs::render_report
+{
+    /** Stable non-empty version placeholder used when a plugin reports no
+        version (external `PluginDescription::version` is often empty). */
+    inline constexpr const char* unknownVersion = "unknown";
+
+    /** Non-empty trimmed version, or `unknownVersion`. */
+    inline juce::String versionOrUnknown (juce::String version)
+    {
+        version = version.trim();
+        return version.isEmpty() ? juce::String (unknownVersion) : version;
+    }
+
+    /** One entry of the report's `masterChain` (user-visible master-chain
+        plugins only: monitor-only system plugins are excluded before this). */
+    struct MasterChainEntry
+    {
+        juce::String name;
+        juce::String vendor;
+        juce::String version;
+        bool builtin = false;
+    };
+
+    /** Fields of the report. `measuredValid == false` means the engine
+        measurement failed: the report carries `ok:false`, `measured:null` and
+        `measureError` instead of omitting the report. */
+    struct ReportFields
+    {
+        juce::String file;
+        bool isRegion = false;
+        juce::String regionLabel;
+        double regionStart = 0.0;
+        double regionEnd = 0.0;
+        bool hasScene = false;
+        int sceneId = 0;
+        juce::String sceneLabel;
+
+        bool measuredValid = false;
+        double sampleRate = 0.0;
+        int bitDepth = 0;
+        double durationSeconds = 0.0;
+        float integratedLufs = 0.0f;
+        float truePeakDb = 0.0f;
+        float samplePeakDb = 0.0f;
+        juce::String measureError;
+
+        // FR-MST-2/5: the mastering targets as they were actually applied.
+        bool normaliseByLUFS = false;
+        float normaliseToLevelDb = -13.5f;
+        bool limitTruePeak = true;
+        float truePeakCeilingDb = -1.0f;
+        bool dither = false;
+
+        std::vector<MasterChainEntry> masterChain;
+        juce::String studioVersion;
+        juce::String utcDate;
+    };
+
+    /** Builds the report value tree as a `juce::var` (a DynamicObject). */
+    juce::var buildRenderReport (const ReportFields& fields);
+
+    /** Timer-safe UTC stamp `YYYY-MM-DDTHH:MM:SSZ` (never local time with a UTC
+        label). */
+    juce::String currentUtcDate();
+
+    /** Sibling temp path used for atomic replacement of `destination`
+        (`<name>.part-<uuid>`). */
+    juce::File tempSiblingFor (const juce::File& destination);
+
+    /** Writes `text` in full to `tempFile` (creating its directory). Does NOT
+        touch any existing destination. */
+    bool writeTextToTempFile (const juce::File& tempFile, const juce::String& text,
+                              juce::String& error);
+
+    /** Atomically replaces `destination` with `tempFile` (same directory ->
+        POSIX rename). On failure `destination` is left as it was. */
+    bool installAtomically (const juce::File& tempFile, const juce::File& destination,
+                            juce::String& error);
+
+    /** Convenience: temp write + atomic install. The previous report survives
+        any failure before the final rename (never truncated/partially written). */
+    bool writeTextAtomically (const juce::File& destination, const juce::String& text,
+                              juce::String& error);
+}

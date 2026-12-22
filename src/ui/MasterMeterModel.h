@@ -32,6 +32,13 @@ namespace rrs::mastermeter
         return juce::String (value, 1);
     }
 
+    /** Momentary (400 ms) loudness — FR-MST-1 / P4-1. Same validity rule as the
+        other LUFS read-outs: an invalid / not-enough-audio window shows `--.-`. */
+    inline juce::String formatMomentaryLufs (float value, bool valid)
+    {
+        return formatLufs (value, valid);
+    }
+
     /** True peak in dBTP: "-inf" for digital silence, dash while not valid. */
     inline juce::String formatTruePeak (float valueDb, bool valid)
     {

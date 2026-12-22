@@ -42,6 +42,21 @@ namespace rrs::mixer_layout
         faderTravel = inner;
     }
 
+    /** P4-1: the master loudness read-out block (FR-MST-1) has five compact
+        rows — LUFS-I, LUFS-S, LUFS-M, TP, LRA — at the 8 pt mono read-out.
+        45 px = 5 × 9 px; the master fader travel still keeps its usable height
+        at the 220 px mixer panel (`preferredHeight`). */
+    inline constexpr int masterMeterRowCount = 5;
+    inline constexpr int masterMeterRowHeight = 9;
+    inline constexpr int masterMeterBlockHeight = masterMeterRowCount * masterMeterRowHeight;
+
+    /** Row height inside `blockHeight`: 9 px for the 45 px block, never below
+        the 8 px legibility floor. Shared by the master strip painter and tests. */
+    inline int masterMeterLineHeight (int blockHeight) noexcept
+    {
+        return juce::jmax (8, blockHeight / masterMeterRowCount);
+    }
+
     /** Top and bottom Y of a fader's *travel* (the thumb centre's limits). */
     inline void faderTravelExtents (juce::Rectangle<int> fader,
                                     float& top, float& bottom) noexcept

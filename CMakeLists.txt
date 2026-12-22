@@ -217,6 +217,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/MixRecipeApply.cpp
     src/studio/MultitrackExport.cpp
     src/studio/RegionSceneController.cpp
+    src/studio/RenderReport.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
@@ -353,6 +354,7 @@ target_sources(raw_radio_studio_tests PRIVATE
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginPresets.cpp
     src/studio/TimeStretch.cpp
+    src/studio/RenderReport.cpp
     src/studio/WavRepair.cpp
     src/ui/BrandFonts.cpp
     src/ui/IconCache.cpp
@@ -368,7 +370,9 @@ target_compile_features(raw_radio_studio_tests PRIVATE cxx_std_20)
 target_compile_definitions(raw_radio_studio_tests PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
-    JUCE_STANDALONE_APPLICATION=1)
+    JUCE_STANDALONE_APPLICATION=1
+    RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}"
+    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}")
 
 target_link_libraries(raw_radio_studio_tests PRIVATE
     raw_radio_studio_doctest
@@ -417,6 +421,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/MixRecipeApply.cpp
     src/studio/MultitrackExport.cpp
     src/studio/RegionSceneController.cpp
+    src/studio/RenderReport.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
@@ -461,7 +466,8 @@ target_compile_definitions(raw_radio_studio_integration_tests PRIVATE
     # tests only; the shipping binary does not carry them.
     RRS_STUDIO_TEST_HOOKS=1
     # Session::writeStudioNotes stamps the sidecar; keep it in step with the app.
-    RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}")
+    RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}"
+    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}")
 
 if(APPLE)
     target_compile_definitions(raw_radio_studio_integration_tests PRIVATE JUCE_PLUGINHOST_AU=1)

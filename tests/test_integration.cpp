@@ -17197,6 +17197,82 @@ TEST_CASE ("mastering render: LUFS target, true-peak ceiling and the render repo
         CHECK_FALSE (rrs::WavExport::measureFile (dir.getChildFile ("nope.wav")).valid);
     }
 
+    // --- P4-1: the report measurement runs on a background worker (the message
+    //     thread keeps pumping), stage/progress are observable and no `.part-*`
+    //     temp survives a successful render ------------------------------------
+    {
+        auto bgDir = scratchDirectory ("mastering-background-measure");
+        auto bgDest = bgDir.getChildFile ("tone-bg.wav");
+
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (bgDir.getChildFile ("Background.tracktionedit")));
+        REQUIRE (session.importAudioFile (tone));
+
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String message;
+        };
+        const auto st = std::make_shared<State>();
+
+        // Artificial slow-down so the test can observe the measuring stage while
+        // continuously pumping the message loop (a synchronous measureFile in the
+        // completion callback would freeze the loop and never show `measuring`).
+        rrs::WavExport::setMeasureTestDelayMsForTests (600);
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), bgDest,
+            [st] (bool ok, juce::File, juce::String text)
+            {
+                st->ok = ok;
+                st->message = text;
+                st->finished.store (true);
+            },
+            true, {}, rrs::defaultMastering());
+        REQUIRE (handle != nullptr);
+
+        bool sawMeasuring = false;
+        int loopsWhileMeasuring = 0;
+        float maxReportProgress = 0.0f;
+        const auto startedMs = juce::Time::getMillisecondCounterHiRes();
+        const auto deadline = startedMs + 120000.0;
+
+        while (! st->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        {
+            if (handle->getStage() == rrs::WavRenderStage::measuring)
+            {
+                sawMeasuring = true;
+                ++loopsWhileMeasuring;
+            }
+
+            maxReportProgress = juce::jmax (maxReportProgress, handle->getReportProgress());
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        }
+
+        const auto finalStage = handle->getStage();
+        handle.reset();
+        rrs::WavExport::clearMeasureTestHooksForTests();
+
+        REQUIRE (st->finished.load());
+        INFO (st->message.toStdString());
+        REQUIRE (st->ok);
+        CHECK (finalStage == rrs::WavRenderStage::done);
+        CHECK (sawMeasuring);
+        CHECK (loopsWhileMeasuring > 1);   // message thread was not blocked
+        CHECK (maxReportProgress > 0.0f);
+        CHECK (maxReportProgress <= 1.0f);
+        CHECK (rrs::WavExport::reportFileFor (bgDest).existsAsFile());
+
+        juce::Array<juce::File> bgLeftovers;
+        bgDir.findChildFiles (bgLeftovers, juce::File::findFiles, false, "*.part-*");
+        CHECK (bgLeftovers.isEmpty());
+
+        session.close();
+        bgDir.deleteRecursively();
+    }
+
     // --- a peaky burst track: reaching -13.5 LUFS would need a peak ABOVE the ceiling,
     //     so the engine HOLDS THE GAIN BACK (the ceiling wins over the target) --------
     {
@@ -22015,6 +22091,18 @@ namespace
         return desc;
     }
 
+    /** P4-1: same deterministic fake plugin, but its known-plugin description
+        carries a version so the render report's `masterChain[].version` can be
+        asserted for a hosted plugin that reports one. */
+    juce::PluginDescription testVersionedGainDescription()
+    {
+        auto desc = testGainDescription();
+        desc.name = "RRS Test Gain Versioned";
+        desc.fileOrIdentifier = "rrs_test_gain_versioned";
+        desc.version = "1.2.3-test";
+        return desc;
+    }
+
     void installTestGainHost (AudioEngine& audio)
     {
         auto& pm = audio.engine().getPluginManager();
@@ -25122,13 +25210,14 @@ namespace
                                  std::make_unique<FxTestEditorPlugin>())
                            : nullptr;
 
-            if (d.name == "RRS Test Gain")
+            if (d.name == "RRS Test Gain" || d.name == "RRS Test Gain Versioned")
                 return std::make_unique<TestGainPlugin>();
 
             return nullptr;
         };
         pm.knownPluginList.addType (testEditorDescription());
         pm.knownPluginList.addType (testGainDescription());
+        pm.knownPluginList.addType (testVersionedGainDescription());
     }
 
     juce::PluginDescription testMissingEditorDescription()
@@ -28793,6 +28882,281 @@ TEST_CASE ("master loudness: engine meter pass-through readings, reset and prote
         session.close();
     }
 
+    dir.deleteRecursively();
+}
+
+// P4-1 (FR-MST-6): the report's `masterChain[]` carries a version on every entry
+// — the studio version for built-ins, `desc.version` for external plugins, and
+// "unknown" when a plugin reports none. Monitor-only system plugins stay out.
+TEST_CASE ("mastering render: report master chain carries versions for builtin and external plugins (P4-1)")
+{
+    auto dir = scratchDirectory ("mastering-chain-versions");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.6, 0.5f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ChainVersions.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+    installTestEditorHost (audio);
+
+    juce::String error;
+    REQUIRE (session.insertMasterBuiltinPlugin ("reverb", error));
+    INFO (error.toStdString());
+
+    REQUIRE (session.insertMasterPlugin (testVersionedGainDescription(), error));
+    INFO (error.toStdString());
+
+    REQUIRE (session.insertMasterPlugin (testGainDescription(), error));
+    INFO (error.toStdString());
+
+    const auto dest = dir.getChildFile ("chain-versions.wav");
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = false;
+        juce::String message;
+    };
+    const auto state = std::make_shared<State>();
+
+    auto handle = rrs::WavExport::start (
+        *session.getEdit(), dest,
+        [state] (bool ok, juce::File, juce::String text)
+        {
+            state->ok = ok;
+            state->message = text;
+            state->finished.store (true);
+        },
+        true, {}, rrs::defaultMastering());
+    REQUIRE (handle != nullptr);
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 120000.0;
+
+    while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    REQUIRE (state->finished.load());
+    INFO (state->message.toStdString());
+    REQUIRE (state->ok);
+    CHECK (handle->getStage() == rrs::WavRenderStage::done);
+    handle.reset();
+
+    const auto report = juce::JSON::parse (
+        rrs::WavExport::reportFileFor (dest).loadFileAsString());
+    REQUIRE (report.getDynamicObject() != nullptr);
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    const auto studioVersion = prop (report, "studioVersion").toString();
+    REQUIRE (studioVersion.isNotEmpty());
+
+    bool sawBuiltin = false;
+    int sawVersionedExternal = 0;
+    int sawUnknownExternal = 0;
+    const auto chain = prop (report, "masterChain");
+    REQUIRE (chain.isArray());
+
+    for (int i = 0; i < chain.size(); ++i)
+    {
+        const auto entry = chain[i];
+        const auto name = prop (entry, "name").toString();
+        const auto version = prop (entry, "version").toString();
+
+        CHECK (version.isNotEmpty());
+        CHECK (name != "Loudness Meter");
+        CHECK (name != "Monitor Limiter");
+
+        if ((bool) prop (entry, "builtin"))
+        {
+            sawBuiltin = true;
+            CHECK (version == studioVersion);
+        }
+
+        if (name == "RRS Test Gain Versioned")
+        {
+            CHECK (prop (entry, "vendor").toString() == "RAW Radio");
+            CHECK (version == "1.2.3-test");
+            ++sawVersionedExternal;
+        }
+
+        if (name == "RRS Test Gain")
+        {
+            CHECK (prop (entry, "vendor").toString() == "RAW Radio");
+            CHECK (version == "unknown");
+            ++sawUnknownExternal;
+        }
+    }
+
+    CHECK (sawBuiltin);
+    CHECK (sawVersionedExternal == 1);
+    CHECK (sawUnknownExternal == 1);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+// P4-1 (FR-MST-6): a failed engine measurement never skips the report silently —
+// the valid WAV and a complete report with ok:false / measured:null / measureError
+// are installed atomically and the completion reports the failure explicitly.
+TEST_CASE ("mastering render: measurement failure writes an explicit report error, does not silently skip (P4-1)")
+{
+    auto dir = scratchDirectory ("mastering-measure-failure");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.6, 0.5f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MeasureFailure.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    const auto dest = dir.getChildFile ("failure.wav");
+    const auto reportFile = rrs::WavExport::reportFileFor (dest);
+    REQUIRE (dest.replaceWithText ("OLD DESTINATION"));
+    REQUIRE (reportFile.replaceWithText ("OLD REPORT"));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String message;
+    };
+    const auto state = std::make_shared<State>();
+
+    rrs::WavExport::setMeasureTestFailureForTests ("injected measure failure");
+
+    auto handle = rrs::WavExport::start (
+        *session.getEdit(), dest,
+        [state] (bool ok, juce::File, juce::String text)
+        {
+            state->ok = ok;
+            state->message = text;
+            state->finished.store (true);
+        },
+        true, {}, rrs::defaultMastering());
+    REQUIRE (handle != nullptr);
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+    while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    REQUIRE (state->finished.load());
+    CHECK_FALSE (state->ok);
+    CHECK (state->message.contains ("injected measure failure"));
+    CHECK (handle->getStage() == rrs::WavRenderStage::failed);
+    handle.reset();
+
+    rrs::WavExport::clearMeasureTestHooksForTests();
+
+    // The WAV is installed and valid (a full render, never the old text).
+    CHECK (dest.loadFileAsString().startsWith ("RIFF"));
+    const auto measured = rrs::WavExport::measureFile (dest);
+    REQUIRE (measured.valid);
+    CHECK (measured.durationSeconds == doctest::Approx (0.6).epsilon (0.05));
+
+    // The report is complete JSON (not a partial write) with the failure contract.
+    const auto report = juce::JSON::parse (reportFile.loadFileAsString());
+    REQUIRE (report.getDynamicObject() != nullptr);
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    CHECK_FALSE ((bool) prop (report, "ok"));
+    CHECK (prop (report, "measured").isVoid());
+    CHECK (prop (report, "measureError").toString().contains ("injected measure failure"));
+    CHECK (prop (report, "masterChain").isArray());
+
+    juce::Array<juce::File> leftovers;
+    dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+    CHECK (leftovers.isEmpty());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+// P4-1 (FR-MST-4/6): cancelling during the background measurement removes every
+// temp file and leaves the previous destination and report byte-identical.
+TEST_CASE ("mastering render: cancel during measurement removes temp files and preserves previous destination (P4-1)")
+{
+    auto dir = scratchDirectory ("mastering-cancel-measure");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("CancelMeasure.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    const auto dest = dir.getChildFile ("previous-master.wav");
+    const auto reportFile = rrs::WavExport::reportFileFor (dest);
+    const juce::String previousWav = "PREVIOUS MASTER BYTES — KEEP ME";
+    const juce::String previousReport = "PREVIOUS REPORT — KEEP ME";
+    REQUIRE (dest.replaceWithText (previousWav));
+    REQUIRE (reportFile.replaceWithText (previousReport));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String message;
+    };
+    const auto state = std::make_shared<State>();
+
+    // Slow the engine measurement down so the test can cancel inside it.
+    rrs::WavExport::setMeasureTestDelayMsForTests (1500);
+
+    auto handle = rrs::WavExport::start (
+        *session.getEdit(), dest,
+        [state] (bool ok, juce::File, juce::String text)
+        {
+            state->ok = ok;
+            state->message = text;
+            state->finished.store (true);
+        },
+        true, {}, rrs::defaultMastering());
+    REQUIRE (handle != nullptr);
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+    while (handle->getStage() != rrs::WavRenderStage::measuring
+           && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+    REQUIRE (handle->getStage() == rrs::WavRenderStage::measuring);
+
+    // While measuring: the report progress is observable and the previous files
+    // are still untouched (the WAV/report only install after a complete measure).
+    CHECK (handle->getReportProgress() >= 0.0f);
+    CHECK (handle->getReportProgress() <= 1.0f);
+    CHECK (dest.loadFileAsString() == previousWav);
+    CHECK (reportFile.loadFileAsString() == previousReport);
+
+    handle->cancelAndWait();
+    rrs::WavExport::clearMeasureTestHooksForTests();
+
+    CHECK (handle->getStage() == rrs::WavRenderStage::cancelled);
+
+    for (int i = 0; i < 100 && ! state->finished.load(); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+    CHECK (state->finished.load());
+    CHECK_FALSE (state->ok);
+
+    // Previous destination and report are byte-identical; no temp files remain.
+    CHECK (dest.loadFileAsString() == previousWav);
+    CHECK (reportFile.loadFileAsString() == previousReport);
+
+    juce::Array<juce::File> leftovers;
+    dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+    CHECK (leftovers.isEmpty());
+
+    handle.reset();
+
+    session.close();
     dir.deleteRecursively();
 }
 
