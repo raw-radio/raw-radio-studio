@@ -270,18 +270,21 @@ namespace
         return dir;
     }
 
-    /** P4-1 RAII: installs/clears the WavExport background-measurement and
-        report-install test hooks on every exit path (including a failed REQUIRE
-        inside a test), so a broken test can never leak hooks into the next one. */
-    struct RenderTestHooksGuard
+    /** P4-1 cleanup guard (not a value-restoring RAII snapshot: the test hooks
+        have no getters): resets the WavExport background-measurement and
+        report-install test hooks to their defaults on construction AND on every
+        exit path (including a failed REQUIRE inside a test), so a broken test can
+        never leak hooks into the next one. Tests use it as the sole owner of the
+        hook values. */
+    struct RenderTestHooksCleanup
     {
-        RenderTestHooksGuard()
+        RenderTestHooksCleanup()
         {
             rrs::WavExport::clearMeasureTestHooksForTests();
             rrs::render_report::setFailSecondInstallForTests (false);
         }
 
-        ~RenderTestHooksGuard()
+        ~RenderTestHooksCleanup()
         {
             rrs::WavExport::clearMeasureTestHooksForTests();
             rrs::render_report::setFailSecondInstallForTests (false);
@@ -17254,7 +17257,7 @@ TEST_CASE ("mastering render: LUFS target, true-peak ceiling and the render repo
         // Artificial slow-down so the test can observe the measuring stage while
         // continuously pumping the message loop (a synchronous measureFile in the
         // completion callback would freeze the loop and never show `measuring`).
-        RenderTestHooksGuard hooks;
+        RenderTestHooksCleanup hooks;
         hooks.setMeasureDelayMs (600);
 
         auto handle = rrs::WavExport::start (
@@ -29059,7 +29062,7 @@ TEST_CASE ("mastering render: measurement failure writes an explicit report erro
     };
     const auto state = std::make_shared<State>();
 
-    RenderTestHooksGuard hooks;
+    RenderTestHooksCleanup hooks;
     hooks.setMeasureFailure ("injected measure failure");
 
     auto handle = rrs::WavExport::start (
@@ -29140,7 +29143,7 @@ TEST_CASE ("mastering render: cancel during measurement removes temp files and p
     const auto state = std::make_shared<State>();
 
     // Slow the engine measurement down so the test can cancel inside it.
-    RenderTestHooksGuard hooks;
+    RenderTestHooksCleanup hooks;
     hooks.setMeasureDelayMs (1500);
 
     auto handle = rrs::WavExport::start (
@@ -29223,7 +29226,7 @@ TEST_CASE ("mastering render: report install failure rolls back the WAV and pres
     };
     const auto state = std::make_shared<State>();
 
-    RenderTestHooksGuard hooks;
+    RenderTestHooksCleanup hooks;
     hooks.setFailReportInstall (true);
 
     auto handle = rrs::WavExport::start (
@@ -29306,8 +29309,29 @@ TEST_CASE ("mastering render: cancel during engine render removes temps, preserv
         true, {}, rrs::defaultMastering());
     REQUIRE (handle != nullptr);
 
-    // Right after start the engine render is still in flight (30 s of audio).
-    CHECK (handle->getStage() == rrs::WavRenderStage::rendering);
+    // The 30 s engine render must still be in flight; tolerate a loaded machine
+    // where the stage is observed in `measuring` by the time this thread runs,
+    // but never accept an already finished render (the cancel would be a no-op).
+    const auto stageWaitDeadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
+
+    while (juce::Time::getMillisecondCounterHiRes() < stageWaitDeadline)
+    {
+        const auto stage = handle->getStage();
+
+        if (stage == rrs::WavRenderStage::rendering
+            || stage == rrs::WavRenderStage::measuring
+            || stage == rrs::WavRenderStage::done
+            || stage == rrs::WavRenderStage::failed)
+            break;
+
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
+    }
+
+    const auto stageBeforeCancel = handle->getStage();
+    INFO ("stage before cancel: " << (int) stageBeforeCancel);
+    const bool renderInFlight = stageBeforeCancel == rrs::WavRenderStage::rendering
+                                || stageBeforeCancel == rrs::WavRenderStage::measuring;
+    REQUIRE (renderInFlight);
 
     handle->cancel();
     handle->cancelAndWait();

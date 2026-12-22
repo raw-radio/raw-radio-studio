@@ -13554,13 +13554,36 @@ TEST_CASE ("render report: schema, measurement failure contract and atomic write
     CHECK (tempA.existsAsFile());   // caller still cleans its temps
 
     // Destination B is a directory -> preflight fails, both untouched.
+    // Recreate tempB first: the previous success already renamed it away, and
+    // `installPairAtomically` checks missing temps BEFORE destination preflight.
+    REQUIRE (writeTextToTempFile (tempB, "NEW B2", error));
     const auto dirB = dir.getChildFile ("pair-dir");
     REQUIRE (dirB.createDirectory());
     error.clear();
     CHECK_FALSE (installPairAtomically (tempA, destA, tempB, dirB, error));
+    CHECK (error.contains ("not a regular file"));
     CHECK (destA.loadFileAsString() == "OLD A2");
     CHECK (dirB.isDirectory());
     CHECK (tempA.existsAsFile());
+    CHECK (tempB.existsAsFile());
+
+    // Rollback with NO previous files (hadA = hadB = false): A installs, B
+    // fails (an over-long filename makes the rename fail after a passing
+    // preflight) -> the newly installed A is removed again.
+    const auto rollbackA = dir.getChildFile ("rollback-new.wav");
+    const auto rollbackB = dir.getChildFile (juce::String::repeatedString ("x", 300));
+    const auto tempRollbackA = tempSiblingFor (rollbackA);
+    REQUIRE_FALSE (rollbackA.existsAsFile());
+    REQUIRE_FALSE (rollbackB.exists());
+    REQUIRE (writeTextToTempFile (tempRollbackA, "NEW ROLLBACK A", error));
+    REQUIRE (tempB.existsAsFile());
+    error.clear();
+    CHECK_FALSE (installPairAtomically (tempRollbackA, rollbackA, tempB, rollbackB, error));
+    CHECK (error.isNotEmpty());
+    CHECK_FALSE (rollbackA.existsAsFile());
+    CHECK_FALSE (rollbackB.exists());
+    CHECK_FALSE (tempRollbackA.existsAsFile());
+    CHECK (tempB.existsAsFile());   // never installed; caller cleans it
 
     tempA.deleteFile();
     tempB.deleteFile();
