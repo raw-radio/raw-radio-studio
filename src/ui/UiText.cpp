@@ -791,6 +791,7 @@ namespace rrs::detail
             case TextKey::Fx_MoveBlocked: return "Built-in and external plugins keep separate chains in the master list.";
             case TextKey::Master_MeterIntegrated: return "LUFS-I";
             case TextKey::Master_MeterShort: return "LUFS-S";
+            case TextKey::Master_MeterMomentary: return "LUFS-M";
             case TextKey::Master_MeterTruePeak: return "TP";
             case TextKey::Master_MeterRange: return "LRA";
             case TextKey::Master_MeterGr: return "GR";

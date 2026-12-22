@@ -14,6 +14,8 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 namespace rrs
 {
@@ -95,75 +97,97 @@ namespace rrs
         juce::String error;
     };
 
+    /** Lifecycle of one export handle (P4-1). `rendering` is the engine offline
+        render; `measuring` is the background engine-meter measurement + report
+        write (never on the message thread); `done`/`failed`/`cancelled` are
+        terminal. */
+    enum class WavRenderStage
+    {
+        rendering,
+        measuring,
+        done,
+        cancelled,
+        failed
+    };
+
     class WavExport
     {
     public:
         using RenderRange = WavExportRange;
         using Mastering = WavExportMastering;
         using Measurements = WavFileMeasurements;
+        using RenderStage = WavRenderStage;
 
         /** Export bit depth fixed by the spec (FR-EXP-1 / NFR-A-1). */
         static constexpr int bitDepth = 24;
 
         using CompletionCallback = std::function<void (bool success, juce::File file, juce::String error)>;
 
-        /** Handle to an in-flight (or just-finished) export.
+        /** Handle to an in-flight (or just-finished) export (P4-1).
 
-            Owns the Tracktion renderer handle and a liveness token shared with
-            any deferred completion work. Cancelling the handle — including
-            implicitly, from its destructor — invalidates that token, so a
-            metronome restore queued on the message thread becomes a no-op once
-            the owning component has been torn down. Without it, a deferred
-            restore could re-disable the click *after* the component had already
-            restored it (close-during-export). */
+            Owns the Tracktion renderer handle, a worker thread that measures the
+            rendered temp WAV and writes the FR-MST-6 report OFF the message thread,
+            and a liveness token shared with any deferred completion work. The
+            token is cleared only when the Handle is DESTROYED (not on cancel): a
+            metronome restore queued on the message thread becomes a no-op once the
+            owning component has been torn down, so a deferred restore can never
+            re-disable the click *after* the component had already restored it
+            (close-during-export). A mere cancel() while the Handle is alive still
+            delivers the completion and restores the click (FR-EXP-1). */
         class Handle
         {
         public:
-            Handle (std::shared_ptr<tracktion::EditRenderer::Handle> rendererHandle,
-                    std::shared_ptr<std::atomic<bool>> livenessToken,
-                    std::shared_ptr<juce::File> tempFileToClean = nullptr)
-                : renderer (std::move (rendererHandle)),
-                  alive (std::move (livenessToken)),
-                  tempFile (std::move (tempFileToClean))
-            {
-            }
+            ~Handle();
 
-            ~Handle()
-            {
-                cancel();
+            /** Signals cancellation of the render and the background measurement;
+                does NOT join threads and does NOT block. Temp cleanup: the worker
+                deletes the temp WAV/report promptly if it is in the measuring
+                phase; during the engine render phase the temp WAV is removed by
+                `cancelAndWait()` / the destructor after the renderer has joined
+                (the renderer may still hold the writer). The Handle stays alive,
+                so a queued completion still restores the metronome. */
+            void cancel() noexcept;
 
-                // Join the render thread FIRST (dropping the renderer handle) so the
-                // renderer can never still be writing/closing the temp file when it is
-                // deleted below (POSIX unlink race / Windows delete of an open file).
-                renderer.reset();
+            /** Cancels, joins the renderer + measurement worker threads, removes
+                every temporary file (`*.part-*`, `*.bak-*` backups are handled by
+                the install transaction). Safe to call repeatedly and from the
+                message thread (the renderer teardown runs there). The previous
+                destination/report files are never touched. */
+            void cancelAndWait();
 
-                // An aborted/cancelled render must not leave its `.part-<uuid>` sibling
-                // behind; a successful render already renamed it away (so it no longer
-                // exists and this is a no-op).
-                if (tempFile != nullptr && tempFile->existsAsFile())
-                    tempFile->deleteFile();
-            }
+            /** Render progress in [0, 1] (the engine renderer's progress). */
+            float getProgress() const;
 
-            /** Cancels the render and invalidates any pending deferred work. */
-            void cancel() noexcept
-            {
-                if (alive != nullptr)
-                    alive->store (false, std::memory_order_release);
+            /** Lifecycle: rendering -> measuring -> done/failed/cancelled. */
+            RenderStage getStage() const noexcept;
 
-                if (renderer != nullptr)
-                    renderer->cancel();
-            }
+            /** Background measurement progress in [0, 1]: 0 before measuring,
+                measured fraction while measuring, 1.0 after a successful
+                measurement+install; on failure/cancel the last measured value is
+                left as-is (0 if the measurement never started). */
+            float getReportProgress() const noexcept;
 
-            /** Render progress in [0, 1]. */
-            float getProgress() const
-            {
-                return renderer != nullptr ? renderer->getProgress() : 0.0f;
-            }
+            /** Internal shared control block (defined in WavExport.cpp). */
+            struct State;
 
         private:
+            friend class WavExport;
+
+            Handle (std::shared_ptr<tracktion::EditRenderer::Handle> rendererHandle,
+                    std::shared_ptr<State> sharedState,
+                    std::shared_ptr<juce::File> tempWavFile,
+                    std::shared_ptr<juce::File> tempReportFile,
+                    std::function<void()> workerBody);
+
+            void joinWorker();
+            void cleanupTemps();
+
             std::shared_ptr<tracktion::EditRenderer::Handle> renderer;
-            std::shared_ptr<std::atomic<bool>> alive;
-            std::shared_ptr<juce::File> tempFile;
+            std::shared_ptr<State> state;
+            std::shared_ptr<juce::File> tempWav;
+            std::shared_ptr<juce::File> tempReport;
+            std::thread worker;
+            std::once_flag workerJoinOnce;
 
             JUCE_DECLARE_NON_COPYABLE (Handle)
         };
@@ -173,6 +197,16 @@ namespace rrs
             duration of the render; cancelling or destroying it invalidates any
             pending deferred completion work and cancels the render (the callback
             may then be skipped).
+
+            P4-1: the render completes into a sibling `.part-<uuid>` WAV, then a
+            worker thread measures it with the engine meter and writes the report
+            atomically; only after a successful measurement/report is the temp WAV
+            atomically moved onto `destination` (a cancel during measuring leaves
+            the previous destination/report untouched). A failed measurement still
+            installs the valid WAV and a report with `ok:false`, `measured:null`,
+            `measureError` and reports the failure through the completion callback.
+            The callback receives `success=false` on render failure, measurement
+            failure, report failure and cancel.
 
             FR-EXP-1: the built-in metronome/click is a real node in the render
             graph, so an enabled click would be baked into the exported WAV. When
@@ -200,5 +234,15 @@ namespace rrs
             engine's own renderer uses) and returns its readings. Reads the file: call
             it off the audio callback. WAV only. */
         static Measurements measureFile (const juce::File& file);
+
+       #if RRS_STUDIO_TEST_HOOKS
+        /** Test hooks (integration tests only; not compiled into the app):
+            artificially slow the background measurement (spread over the WAV
+            blocks, cancel-responsive) or force its failure with `error` while the
+            rendered WAV stays valid. */
+        static void setMeasureTestDelayMsForTests (int totalDelayMs);
+        static void setMeasureTestFailureForTests (const juce::String& error);
+        static void clearMeasureTestHooksForTests();
+       #endif
     };
 }

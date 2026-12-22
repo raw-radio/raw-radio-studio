@@ -788,6 +788,7 @@
     X(Fx_MoveBlocked) \
     X(Master_MeterIntegrated) \
     X(Master_MeterShort) \
+    X(Master_MeterMomentary) \
     X(Master_MeterTruePeak) \
     X(Master_MeterRange) \
     X(Master_MeterGr) \

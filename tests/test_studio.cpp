@@ -55,6 +55,7 @@
 #include "studio/PluginSettingsTransfer.h"
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
+#include "studio/RenderReport.h"
 #include "studio/TimeStretch.h"
 #include "studio/WavRepair.h"
 #include "ui/BrandFonts.h"
@@ -13362,6 +13363,231 @@ TEST_CASE ("master meter model: LUFS / true-peak / GR formatting never lies (P3-
     const ScopedUiLanguage ru (UiLanguage::Ru);
     CHECK (formatLufs (-14.2f, true) == "-14.2");
     CHECK (line (TextKey::Master_MeterGr, "0.0").contains ("GR"));
+}
+
+// P4-1 (FR-MST-1): the master strip adds a LUFS-M (momentary) row to the
+// existing I/S/TP/LRA read-outs; an invalid window reads `--.-` like the others.
+TEST_CASE ("master meter formatting: LUFS-M formatting and validity (P4-1)")
+{
+    using namespace rrs::mastermeter;
+    using namespace rrs::mixer_layout;
+
+    CHECK (formatMomentaryLufs (-23.47f, true) == "-23.5");
+    CHECK (formatMomentaryLufs (-100.0f, false) == "--.-");
+    CHECK (formatMomentaryLufs (-100.0f, true) == "--.-");
+    CHECK (formatMomentaryLufs (std::numeric_limits<float>::quiet_NaN(), true) == "--.-");
+    CHECK (formatMomentaryLufs (std::numeric_limits<float>::infinity(), true) == "--.-");
+
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (line (TextKey::Master_MeterMomentary, "-23.5") == "LUFS-M -23.5");
+    CHECK (line (TextKey::Master_MeterMomentary, "--.-") == "LUFS-M --.-");
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (line (TextKey::Master_MeterMomentary, "-23.5").contains ("LUFS-M"));
+
+    // Five rows (I / S / M / TP / LRA) share the master read-out block; 45 px = 5*9
+    // keeps the master fader travel usable at the 220 px mixer panel (was 38 px / 4 rows).
+    CHECK (masterMeterRowCount == 5);
+    CHECK (masterMeterRowHeight == 9);
+    CHECK (masterMeterBlockHeight == 45);
+    CHECK (masterMeterLineHeight (masterMeterBlockHeight) == 9);
+    CHECK (masterMeterLineHeight (masterMeterBlockHeight) * masterMeterRowCount
+           <= masterMeterBlockHeight);
+    CHECK (masterMeterLineHeight (0) == 8);
+    CHECK (masterMeterLineHeight (20) == 8);
+
+    // Compact 220 px mixer panel budget for the master strip: the 45 px read-out
+    // still leaves a usable fader travel (strip padding 4+4, name 16, meter 45,
+    // buttons 20, ceiling 14, pan 18, gap 4, auto badge 14, level row 14).
+    const int masterFaderTravel = 220 - 10 * 2 - 22 - 4 * 2 - 16 - masterMeterBlockHeight
+                                  - 20 - 14 - 18 - 4 - 14 - levelReadoutHeight;
+    CHECK (masterFaderTravel == 25);
+    CHECK (masterFaderTravel > 2 * (int) faderEndInset);
+}
+
+// P4-1 (FR-MST-6): the render report model — ok/measured/measureError contract,
+// masterChain versions and atomic (temp + rename) JSON replacement.
+TEST_CASE ("render report: schema, measurement failure contract and atomic write (P4-1)")
+{
+    using namespace rrs::render_report;
+
+    CHECK (versionOrUnknown ("") == "unknown");
+    CHECK (versionOrUnknown ("   ") == "unknown");
+    CHECK (versionOrUnknown (" 1.2.3 ") == "1.2.3");
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    // --- success report: ok:true, measured object, chain versions -------------
+    ReportFields success;
+    success.file = "/tmp/mix.wav";
+    success.isRegion = true;
+    success.regionLabel = "Region A";
+    success.regionStart = 0.1;
+    success.regionEnd = 0.8;
+    success.hasScene = true;
+    success.sceneId = 7;
+    success.sceneLabel = "scene";
+    success.measuredValid = true;
+    success.sampleRate = 48000.0;
+    success.bitDepth = 24;
+    success.durationSeconds = 2.0;
+    success.integratedLufs = -13.5f;
+    success.truePeakDb = -1.1f;
+    success.samplePeakDb = -1.2f;
+    success.normaliseByLUFS = true;
+    success.normaliseToLevelDb = -13.5f;
+    success.limitTruePeak = true;
+    success.truePeakCeilingDb = -1.0f;
+    success.dither = false;
+    success.masterChain.push_back ({ "Mix EQ", "Vendor", "1.2.3", false });
+    success.masterChain.push_back ({ "Reverb", "", "", true });
+    success.studioVersion = "0.1.3";
+    success.utcDate = "2026-12-23T10:00:00Z";
+
+    const auto successText = juce::JSON::toString (buildRenderReport (success), true);
+    const auto successParsed = juce::JSON::parse (successText);
+    REQUIRE (successParsed.getDynamicObject() != nullptr);
+    CHECK ((bool) prop (successParsed, "ok"));
+    CHECK (prop (successParsed, "scope").toString() == "region");
+    CHECK ((double) prop (prop (successParsed, "measured"), "integratedLufs")
+           == doctest::Approx (-13.5));
+    CHECK ((double) prop (prop (successParsed, "measured"), "truePeakDb")
+           == doctest::Approx (-1.1));
+    CHECK (prop (successParsed, "measureError").isVoid());
+
+    const auto chain = prop (successParsed, "masterChain");
+    REQUIRE (chain.isArray());
+    REQUIRE (chain.size() == 2);
+    CHECK (prop (chain[0], "name").toString() == "Mix EQ");
+    CHECK (prop (chain[0], "version").toString() == "1.2.3");
+    CHECK (prop (chain[0], "builtin").isVoid());
+    CHECK ((bool) prop (chain[1], "builtin"));
+    CHECK (prop (chain[1], "version").toString() == "unknown");
+
+    // --- failed measurement: ok:false, measured:null, measureError -----------
+    ReportFields failure = success;
+    failure.measuredValid = false;
+    failure.measureError = "forced measure failure";
+    failure.integratedLufs = 0.0f;
+    failure.truePeakDb = 0.0f;
+    failure.samplePeakDb = 0.0f;
+
+    const auto failureText = juce::JSON::toString (buildRenderReport (failure), true);
+    const auto failureParsed = juce::JSON::parse (failureText);
+    REQUIRE (failureParsed.getDynamicObject() != nullptr);
+    CHECK_FALSE ((bool) prop (failureParsed, "ok"));
+    CHECK (prop (failureParsed, "measured").isVoid());
+    CHECK (prop (failureParsed, "measureError").toString() == "forced measure failure");
+    CHECK (failureText.contains ("\"measured\": null"));
+    CHECK_FALSE (failureText.contains ("\"integratedLufs\""));
+    CHECK_FALSE (successText.contains ("\"measured\": null"));
+
+    // --- atomic write: temp + rename; previous report survives every failure --
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                         .getChildFile ("raw-radio-render-report-" + juce::Uuid().toString());
+    REQUIRE (dir.createDirectory());
+
+    const auto dest = dir.getChildFile ("mix.report.json");
+    REQUIRE (dest.replaceWithText ("OLD REPORT"));
+
+    juce::String error;
+    const auto temp = tempSiblingFor (dest);
+    CHECK (temp.getParentDirectory() == dest.getParentDirectory());
+    CHECK (temp.getFileName().contains (".part-"));
+    CHECK (writeTextToTempFile (temp, "NEW REPORT", error));
+    INFO (error.toStdString());
+    CHECK (dest.loadFileAsString() == "OLD REPORT");   // temp write never touches it
+    CHECK (installAtomically (temp, dest, error));
+    CHECK_FALSE (temp.existsAsFile());
+    CHECK (dest.loadFileAsString() == "NEW REPORT");
+
+    // A temp write failure leaves the previous report byte-identical.
+    const auto blocker = dir.getChildFile ("not-a-directory");
+    REQUIRE (blocker.replaceWithText ("x"));
+    const auto badTemp = blocker.getChildFile ("tmp.part");
+    error.clear();
+    CHECK_FALSE (writeTextToTempFile (badTemp, "BROKEN", error));
+    CHECK (error.isNotEmpty());
+    CHECK (dest.loadFileAsString() == "NEW REPORT");
+
+    // Atomic replace convenience: success replaces, a failed temp keeps the old.
+    error.clear();
+    CHECK (writeTextAtomically (dest, "THIRD REPORT", error));
+    CHECK (dest.loadFileAsString() == "THIRD REPORT");
+    CHECK_FALSE (writeTextAtomically (blocker.getChildFile ("x.json"), "NOPE", error));
+    CHECK (dest.loadFileAsString() == "THIRD REPORT");
+
+    // --- transactional pair install (WAV + report): success swaps both, a
+    //     preflight failure leaves both untouched ------------------------------
+    const auto destA = dir.getChildFile ("pair.wav");
+    const auto destB = dir.getChildFile ("pair.wav.report.json");
+    const auto tempA = tempSiblingFor (destA);
+    const auto tempB = tempSiblingFor (destB);
+    REQUIRE (destA.replaceWithText ("OLD A"));
+    REQUIRE (destB.replaceWithText ("OLD B"));
+    REQUIRE (writeTextToTempFile (tempA, "NEW A", error));
+    REQUIRE (writeTextToTempFile (tempB, "NEW B", error));
+
+    error.clear();
+    REQUIRE (installPairAtomically (tempA, destA, tempB, destB, error));
+    CHECK (destA.loadFileAsString() == "NEW A");
+    CHECK (destB.loadFileAsString() == "NEW B");
+    CHECK_FALSE (tempA.existsAsFile());
+    CHECK_FALSE (tempB.existsAsFile());
+
+    juce::Array<juce::File> pairLeftovers;
+    dir.findChildFiles (pairLeftovers, juce::File::findFiles, false, "*.bak-*");
+    CHECK (pairLeftovers.isEmpty());
+
+    // Missing second temp -> refused before touching either destination.
+    REQUIRE (destA.replaceWithText ("OLD A2"));
+    REQUIRE (destB.replaceWithText ("OLD B2"));
+    REQUIRE (writeTextToTempFile (tempA, "NEW A2", error));
+    error.clear();
+    CHECK_FALSE (installPairAtomically (tempA, destA, tempB, destB, error));
+    CHECK (error.isNotEmpty());
+    CHECK (destA.loadFileAsString() == "OLD A2");
+    CHECK (destB.loadFileAsString() == "OLD B2");
+    CHECK (tempA.existsAsFile());   // caller still cleans its temps
+
+    // Destination B is a directory -> preflight fails, both untouched.
+    // Recreate tempB first: the previous success already renamed it away, and
+    // `installPairAtomically` checks missing temps BEFORE destination preflight.
+    REQUIRE (writeTextToTempFile (tempB, "NEW B2", error));
+    const auto dirB = dir.getChildFile ("pair-dir");
+    REQUIRE (dirB.createDirectory());
+    error.clear();
+    CHECK_FALSE (installPairAtomically (tempA, destA, tempB, dirB, error));
+    CHECK (error.contains ("not a regular file"));
+    CHECK (destA.loadFileAsString() == "OLD A2");
+    CHECK (dirB.isDirectory());
+    CHECK (tempA.existsAsFile());
+    CHECK (tempB.existsAsFile());
+
+    // Rollback with NO previous files (hadA = hadB = false): A installs, B
+    // fails (an over-long filename makes the rename fail after a passing
+    // preflight) -> the newly installed A is removed again.
+    const auto rollbackA = dir.getChildFile ("rollback-new.wav");
+    const auto rollbackB = dir.getChildFile (juce::String::repeatedString ("x", 300));
+    const auto tempRollbackA = tempSiblingFor (rollbackA);
+    REQUIRE_FALSE (rollbackA.existsAsFile());
+    REQUIRE_FALSE (rollbackB.exists());
+    REQUIRE (writeTextToTempFile (tempRollbackA, "NEW ROLLBACK A", error));
+    REQUIRE (tempB.existsAsFile());
+    error.clear();
+    CHECK_FALSE (installPairAtomically (tempRollbackA, rollbackA, tempB, rollbackB, error));
+    CHECK (error.isNotEmpty());
+    CHECK_FALSE (rollbackA.existsAsFile());
+    CHECK_FALSE (rollbackB.exists());
+    CHECK_FALSE (tempRollbackA.existsAsFile());
+    CHECK (tempB.existsAsFile());   // never installed; caller cleans it
+
+    tempA.deleteFile();
+    tempB.deleteFile();
+    dir.deleteRecursively();
 }
 
 TEST_CASE ("mix file model: strict parse errors, json extension and status strings (P3-3)")

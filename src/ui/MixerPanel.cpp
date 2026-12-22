@@ -374,8 +374,10 @@ namespace rrs
                 }
             }
 
+            // P4-1: five-row master loudness read-out (LUFS-I / LUFS-S / LUFS-M
+            // / TP / LRA) — height shared with the painter (MixerLayout.h).
             if (isMaster)
-                c.masterMeterText = inner.removeFromTop (38);
+                c.masterMeterText = inner.removeFromTop (mixer_layout::masterMeterBlockHeight);
 
             c.meter = inner.removeFromRight (12);
             inner.removeFromRight (4);
@@ -820,12 +822,12 @@ namespace rrs
                                         : session.getTrackName (strip.trackIndex);
         auto stripNameArea = strip.name;
 
-        // P3-2: live master loudness block (LUFS-I / LUFS-S / TP / LRA).
+        // P3-2 / P4-1: live master loudness block (LUFS-I / LUFS-S / LUFS-M / TP / LRA).
         if (strip.isMaster && ! strip.masterMeterText.isEmpty())
         {
             const auto& r = masterLoudness;
             auto area = strip.masterMeterText;
-            const auto lineH = juce::jmax (8, area.getHeight() / 4);
+            const auto lineH = mixer_layout::masterMeterLineHeight (area.getHeight());
             g.setFont (brand::monoRegular (8.0f));
 
             auto drawMeterLine = [&] (const juce::String& text)
@@ -844,6 +846,9 @@ namespace rrs
             drawMeterLine (mastermeter::line (TextKey::Master_MeterShort,
                                               mastermeter::formatLufs (r.shortTermLufs,
                                                                        r.shortTermValid)));
+            drawMeterLine (mastermeter::line (TextKey::Master_MeterMomentary,
+                                              mastermeter::formatMomentaryLufs (
+                                                  r.momentaryLufs, r.momentaryValid)));
             drawMeterLine (mastermeter::line (
                 TextKey::Master_MeterTruePeak,
                 mastermeter::formatTruePeak (
