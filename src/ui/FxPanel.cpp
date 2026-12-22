@@ -120,8 +120,10 @@ namespace rrs
             setRawValue (info.currentValue);
 
             const auto tip = buildTooltip();
+            baseTooltip = tip;
             setTooltip (tip);
             slider.setTooltip (tip);
+            setWantsKeyboardFocus (false);
 
             resetButton.setTooltip (tip + tr (TextKey::Fx_ResetToSuffix)
                                         + guidance.format (neutralRaw));
@@ -216,11 +218,99 @@ namespace rrs
         std::function<void()> onGestureStart;
         std::function<void()> onGestureEnd;
 
+        // P2-2d: AUTO/WR badge (UX_AUTOMATION §4.7.1/§4.7.2). The row height stays
+        // 54 px; the badge sits under the label in the 150 px label column.
+        std::function<void()> onAutoClick;
+
+        void setAutomationState (bool hasBadgeToUse, bool armedToUse, bool writingToUse,
+                                 bool busyToUse, bool masterNoWriteToUse)
+        {
+            if (hasBadge == hasBadgeToUse && armed == armedToUse && writing == writingToUse
+                && badgeBusy == busyToUse && masterNoWrite == masterNoWriteToUse)
+                return;
+
+            hasBadge = hasBadgeToUse;
+            armed = armedToUse;
+            writing = writingToUse;
+            badgeBusy = busyToUse;
+            masterNoWrite = masterNoWriteToUse;
+            repaint();
+        }
+
+        bool hasAutomationBadge() const noexcept { return hasBadge; }
+        bool isAutomationArmed() const noexcept { return armed; }
+        bool isAutomationWriting() const noexcept { return writing; }
+        bool isMasterNoWrite() const noexcept { return masterNoWrite; }
+
+        juce::Rectangle<int> autoBadgeRect() const
+        {
+            if (! hasBadge)
+                return {};
+
+            const auto text = tr (writing ? TextKey::Auto_BadgeWrite : TextKey::Auto_Badge);
+            const int width = juce::jlimit (
+                24, 34,
+                juce::GlyphArrangement::getStringWidthInt (brand::uiSemiBold (8.0f), text) + 8);
+            return { labelBounds.getX(), 28, width, 14 };
+        }
+
+        juce::String getTooltip() override
+        {
+            if (hasBadge && autoBadgeRect().contains (getMouseXYRelative()))
+                return tr (writing ? TextKey::Auto_FxRowWriteTip : TextKey::Auto_FxRowAutoTip);
+
+            if (masterNoWrite)
+                return baseTooltip + "\n" + tr (TextKey::Auto_MasterPluginNoWrite);
+
+            return baseTooltip;
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (hasBadge && ! badgeBusy && autoBadgeRect().contains (e.getPosition())
+                && onAutoClick != nullptr)
+                onAutoClick();
+        }
+
         void paint (juce::Graphics& g) override
         {
             g.setColour (brand::textPrimary);
             g.setFont (brand::uiRegular (12.0f));
             g.drawText (displayLabel, labelBounds, juce::Justification::centredLeft, true);
+
+            if (hasBadge)
+            {
+                const auto badgeRect = autoBadgeRect().toFloat().reduced (0.5f);
+                const auto text = tr (writing ? TextKey::Auto_BadgeWrite : TextKey::Auto_Badge);
+
+                if (writing)
+                {
+                    g.setColour (brand::record.withAlpha (0.22f));
+                    g.fillRoundedRectangle (badgeRect, 3.0f);
+                    g.setColour (brand::record);
+                    g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
+                }
+                else if (armed)
+                {
+                    g.setColour (brand::accentMuted);
+                    g.fillRoundedRectangle (badgeRect, 3.0f);
+                    g.setColour (badgeBusy ? brand::border : brand::accent);
+                    g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
+                }
+                else
+                {
+                    g.setColour (brand::bgPanel);
+                    g.fillRoundedRectangle (badgeRect, 3.0f);
+                    g.setColour (brand::border);
+                    g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
+                }
+
+                g.setColour (badgeBusy ? brand::textDisabled
+                                       : (writing ? brand::record
+                                                  : (armed ? brand::accent : brand::textSecondary)));
+                g.setFont (brand::uiSemiBold (8.0f));
+                g.drawText (text, autoBadgeRect(), juce::Justification::centred, true);
+            }
 
             const auto bar = barBounds.toFloat();
 
@@ -264,7 +354,8 @@ namespace rrs
         void resized() override
         {
             auto area = getLocalBounds();
-            labelBounds = area.removeFromLeft (150);
+            auto leftColumn = area.removeFromLeft (150);
+            labelBounds = leftColumn.withTrimmedTop (4).withTrimmedBottom (30);
             resetButton.setBounds (area.removeFromRight (52).withSizeKeepingCentre (52, 22));
             area.removeFromRight (6);
 
@@ -300,17 +391,255 @@ namespace rrs
         fxguide::ParamGuidance guidance;
         juce::String paramKey;
         juce::String displayLabel;
+        juce::String baseTooltip;
         float displayMin = 0.0f;
         float displayMax = 1.0f;
         float neutralRaw = 0.0f;
         bool updating = false;
         bool dragging = false;
+        bool hasBadge = false;
+        bool armed = false;
+        bool writing = false;
+        bool badgeBusy = false;
+        bool masterNoWrite = false;
 
         juce::Rectangle<int> labelBounds;
         juce::Rectangle<int> barBounds;
 
         GuidanceSlider slider;
         BrandButton resetButton { tr (TextKey::Common_Reset) };
+    };
+
+    //==============================================================================
+    /** P2-2d: one normalized plugin parameter row in the external effect's
+        `Automation` view (UX_AUTOMATION §4.7.3): 28 px, [AUTO/WR] + label 150 +
+        normalized 0..1 slider + 88 px readout. Values are normalized; the readout is
+        the cached `Session::formatPluginParameterValue` text (filled off paint). */
+    class ExternalParamRow final : public juce::Component,
+                                   public juce::SettableTooltipClient
+    {
+    public:
+        static constexpr int rowHeight = 28;
+
+        ExternalParamRow (Session::PluginParameterInfo infoToUse,
+                          pluginparam::Target targetToUse)
+            : info (std::move (infoToUse)), target (std::move (targetToUse))
+        {
+            displayLabel = info.name.isNotEmpty() ? info.name : info.paramID;
+
+            slider.setSliderStyle (juce::Slider::LinearHorizontal);
+            slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            slider.setRange (0.0, 1.0, 0.0);
+            slider.setColour (juce::Slider::thumbColourId, brand::accent);
+            slider.setColour (juce::Slider::trackColourId, brand::accent);
+            slider.setColour (juce::Slider::backgroundColourId, brand::meterTrough);
+            slider.onPress = [this]
+            {
+                if (dragging)
+                    return;
+
+                dragging = true;
+
+                if (onGestureStart != nullptr)
+                    onGestureStart();
+            };
+            slider.onRelease = [this]
+            {
+                if (! dragging)
+                    return;
+
+                dragging = false;
+
+                if (onGestureEnd != nullptr)
+                    onGestureEnd();
+            };
+            slider.onValueChange = [this]
+            {
+                if (updating)
+                    return;
+
+                const auto value = (float) slider.getValue();
+
+                if (dragging)
+                {
+                    if (onLiveValue != nullptr)
+                        onLiveValue (value);
+                }
+                else if (onCommitValue != nullptr)
+                {
+                    onCommitValue (value);
+                }
+            };
+
+            setWantsKeyboardFocus (false);
+            slider.setWantsKeyboardFocus (false);
+            addAndMakeVisible (slider);
+        }
+
+        const juce::String& getParamId() const noexcept { return info.paramID; }
+        const juce::String& getDisplayLabel() const noexcept { return displayLabel; }
+        const pluginparam::Target& getTarget() const noexcept { return target; }
+        bool isDragging() const noexcept { return dragging; }
+
+        void setDisplayedValue (float normalised)
+        {
+            const juce::ScopedValueSetter<bool> guard (updating, true);
+            slider.setValue ((double) juce::jlimit (0.0f, 1.0f, normalised),
+                             juce::dontSendNotification);
+        }
+
+        float getDisplayedValue() const noexcept
+        {
+            return (float) slider.getValue();
+        }
+
+        void setDefaultNormalised (float value)
+        {
+            defaultNormalised = juce::jlimit (0.0f, 1.0f, value);
+            slider.setDoubleClickReturnValue (true, (double) defaultNormalised);
+        }
+
+        void setReadout (const juce::String& text)
+        {
+            if (readout == text)
+                return;
+
+            readout = text;
+            repaint (readoutBounds);
+        }
+
+        const juce::String& getReadout() const noexcept { return readout; }
+
+        void setAutomationState (bool hasBadgeToUse, bool armedToUse, bool writingToUse,
+                                 bool busyToUse, bool masterNoWriteToUse)
+        {
+            if (hasBadge == hasBadgeToUse && armed == armedToUse && writing == writingToUse
+                && badgeBusy == busyToUse && masterNoWrite == masterNoWriteToUse)
+                return;
+
+            hasBadge = hasBadgeToUse;
+            armed = armedToUse;
+            writing = writingToUse;
+            badgeBusy = busyToUse;
+            masterNoWrite = masterNoWriteToUse;
+            repaint();
+        }
+
+        bool hasAutomationBadge() const noexcept { return hasBadge; }
+        bool isAutomationArmed() const noexcept { return armed; }
+        bool isAutomationWriting() const noexcept { return writing; }
+
+        std::function<void()> onAutoClick;
+        std::function<void (float normalised)> onLiveValue;
+        std::function<void (float normalised)> onCommitValue;
+        std::function<void()> onGestureStart;
+        std::function<void()> onGestureEnd;
+
+        juce::Rectangle<int> autoBadgeRect() const
+        {
+            if (! hasBadge)
+                return {};
+
+            const auto text = tr (writing ? TextKey::Auto_BadgeWrite : TextKey::Auto_Badge);
+            const int width = juce::jlimit (
+                24, 34,
+                juce::GlyphArrangement::getStringWidthInt (brand::uiSemiBold (8.0f), text) + 8);
+            return { 0, (rowHeight - 14) / 2, width, 14 };
+        }
+
+        juce::String getTooltip() override
+        {
+            if (hasBadge && autoBadgeRect().contains (getMouseXYRelative()))
+                return tr (writing ? TextKey::Auto_FxRowWriteTip : TextKey::Auto_FxRowAutoTip);
+
+            juce::String tip = info.paramID;
+
+            if (masterNoWrite)
+                tip << "\n" << tr (TextKey::Auto_MasterPluginNoWrite);
+
+            return tip;
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            if (hasBadge)
+            {
+                const auto badgeRect = autoBadgeRect().toFloat().reduced (0.5f);
+                const auto text = tr (writing ? TextKey::Auto_BadgeWrite : TextKey::Auto_Badge);
+
+                if (writing)
+                {
+                    g.setColour (brand::record.withAlpha (0.22f));
+                    g.fillRoundedRectangle (badgeRect, 3.0f);
+                    g.setColour (brand::record);
+                    g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
+                }
+                else if (armed)
+                {
+                    g.setColour (brand::accentMuted);
+                    g.fillRoundedRectangle (badgeRect, 3.0f);
+                    g.setColour (badgeBusy ? brand::border : brand::accent);
+                    g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
+                }
+                else
+                {
+                    g.setColour (brand::bgPanel);
+                    g.fillRoundedRectangle (badgeRect, 3.0f);
+                    g.setColour (brand::border);
+                    g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
+                }
+
+                g.setColour (badgeBusy ? brand::textDisabled
+                                       : (writing ? brand::record
+                                                  : (armed ? brand::accent : brand::textSecondary)));
+                g.setFont (brand::uiSemiBold (8.0f));
+                g.drawText (text, autoBadgeRect(), juce::Justification::centred, true);
+            }
+
+            g.setColour (brand::textPrimary);
+            g.setFont (brand::uiRegular (12.0f));
+            g.drawText (displayLabel, labelBounds, juce::Justification::centredLeft, true);
+
+            g.setColour (brand::textSecondary);
+            g.setFont (brand::uiRegular (11.0f));
+            g.drawText (readout, readoutBounds, juce::Justification::centredRight, true);
+        }
+
+        void resized() override
+        {
+            auto area = getLocalBounds();
+            area.removeFromLeft (34);
+            area.removeFromLeft (6);
+            labelBounds = area.removeFromLeft (150);
+            area.removeFromLeft (4);
+            readoutBounds = area.removeFromRight (88);
+            area.removeFromRight (8);
+            slider.setBounds (area.withSizeKeepingCentre (area.getWidth(), 18));
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (hasBadge && ! badgeBusy && autoBadgeRect().contains (e.getPosition())
+                && onAutoClick != nullptr)
+                onAutoClick();
+        }
+
+    private:
+        Session::PluginParameterInfo info;
+        pluginparam::Target target;
+        juce::String displayLabel;
+        juce::String readout;
+        float defaultNormalised = 0.0f;
+        bool updating = false;
+        bool dragging = false;
+        bool hasBadge = false;
+        bool armed = false;
+        bool writing = false;
+        bool badgeBusy = false;
+        bool masterNoWrite = false;
+        juce::Rectangle<int> labelBounds;
+        juce::Rectangle<int> readoutBounds;
+        GuidanceSlider slider;
     };
 
     //==============================================================================
@@ -841,6 +1170,10 @@ namespace rrs
         clipResolved = false;
         releaseEditorNow();
         clearParameterRows();
+        clearExternalParameterRows();
+        externalViewUserChoice = false;
+        externalAutomationView = false;
+        externalViewKey = {};
     }
 
     void FxPanel::openMaster()
@@ -856,6 +1189,10 @@ namespace rrs
         forcedSelectionRow = -2;
         releaseEditorNow();
         clearParameterRows();
+        clearExternalParameterRows();
+        externalViewUserChoice = false;
+        externalAutomationView = false;
+        externalViewKey = {};
         setStatus (juce::String(), false);
         refresh();
     }
@@ -870,6 +1207,10 @@ namespace rrs
         forcedSelectionRow = -2;
         releaseEditorNow();
         clearParameterRows();
+        clearExternalParameterRows();
+        externalViewUserChoice = false;
+        externalAutomationView = false;
+        externalViewKey = {};
         closePicker();
         pickerTarget = {};
         setStatus (juce::String(), false);
@@ -905,6 +1246,8 @@ namespace rrs
 
         if (pollNeedsRefresh())
             refresh();
+
+        refreshAutomationRowStates();
     }
 
     bool FxPanel::pollNeedsRefresh()
@@ -1004,6 +1347,48 @@ namespace rrs
             }
         }
 
+        // P2-2d: external Automation view — the live normalised values and the
+        // catalogue must reach the rows even without a change notification.
+        if (entry != nullptr && ! entry->builtin && selectedExternalSupportsAutomation())
+        {
+            if (showingExternalAutomation())
+            {
+                const auto parameters = source == fxwin::Source::Master
+                                            ? session.getMasterPluginAutomatableParameters (
+                                                  false, entry->index)
+                                            : session.getTrackPluginAutomatableParameters (
+                                                  trackIndex, false, entry->index);
+
+                if (parameters.size() != externalParamRows.size())
+                    return true;
+
+                for (size_t i = 0; i < externalParamRows.size(); ++i)
+                {
+                    if (externalParamRows[i] == nullptr
+                        || externalParamRows[i]->isDragging())
+                        continue;
+
+                    bool found = false;
+
+                    for (const auto& fresh : parameters)
+                        if (fresh.paramID == externalParamRows[i]->getParamId())
+                        {
+                            found = true;
+
+                            if (std::abs (externalParamRows[i]->getDisplayedValue()
+                                          - fresh.normalizedValue)
+                                > 1.0e-4f)
+                                return true;
+
+                            break;
+                        }
+
+                    if (! found)
+                        return true;
+                }
+            }
+        }
+
         return false;
     }
 
@@ -1040,7 +1425,7 @@ namespace rrs
             editorHostFits = fits;
             editorContainer.setEditorFrame (fits ? bounds : juce::Rectangle<int>());
 
-            if (fits)
+            if (fits && ! showingExternalAutomation())
             {
                 component.setVisible (true);
                 editorViewport.setVisible (true);
@@ -1285,7 +1670,8 @@ namespace rrs
             }
 
             for (auto& id : session.getMasterPlugins())
-                externals.push_back ({ id.vendor, id.name, id.format, id.missing, id.enabled });
+                externals.push_back ({ id.vendor, id.name, id.format, id.missing, id.enabled,
+                                       id.isInstrument });
 
             entries = fxwin::buildChain (builtins, externals);
             chainCount = (int) entries.size();
@@ -1304,7 +1690,7 @@ namespace rrs
 
             for (auto& id : session.getTrackPlugins (trackIndex))
                 externals.push_back ({ id.vendor, id.name, id.format, id.missing,
-                                       id.enabled });
+                                       id.enabled, id.isInstrument });
 
             entries = fxwin::buildChain (builtins, externals);
             chainCount = (int) entries.size();
@@ -1323,7 +1709,8 @@ namespace rrs
         }
 
         for (auto& id : session.getClipPlugins (trackIndex, clipIndex))
-            externals.push_back ({ id.vendor, id.name, id.format, id.missing, id.enabled });
+            externals.push_back ({ id.vendor, id.name, id.format, id.missing, id.enabled,
+                                   id.isInstrument });
 
         entries = fxwin::buildChain (builtins, externals);
         chainCount = session.getClipPluginListSize (trackIndex, clipIndex);
@@ -1465,6 +1852,10 @@ namespace rrs
         forcedSelectionRow = -2;
         releaseEditorNow();
         clearParameterRows();
+        clearExternalParameterRows();
+        externalViewUserChoice = false;
+        externalAutomationView = false;
+        externalViewKey = {};
         setStatus (juce::String(), false);
         refresh();
     }
@@ -1482,6 +1873,10 @@ namespace rrs
         forcedSelectionRow = -2;
         releaseEditorNow();
         clearParameterRows();
+        clearExternalParameterRows();
+        externalViewUserChoice = false;
+        externalAutomationView = false;
+        externalViewKey = {};
         setStatus (juce::String(), false);
 
         if (source == fxwin::Source::Clip)
@@ -1508,6 +1903,78 @@ namespace rrs
         paramClipIndex = -1;
         paramBuiltinIndex = -1;
         paramTypeId.clear();
+        builtinAutomatable.clear();
+    }
+
+    void FxPanel::clearExternalParameterRows()
+    {
+        for (auto& row : externalParamRows)
+        {
+            if (row != nullptr)
+                paramContent.removeChildComponent (row.get());
+
+            row.reset();
+        }
+
+        externalParamRows.clear();
+        externalParamKey.clear();
+        externalParamMasterScope = false;
+        externalParamTrackIndex = -1;
+        externalParamPluginIndex = -1;
+    }
+
+    bool FxPanel::builtinAutomationTargetForParam (const juce::String& paramId,
+                                                   pluginparam::Target& out) const
+    {
+        if (paramClipScope || paramBuiltinIndex < 0 || paramId.isEmpty())
+            return false;
+
+        if (paramTypeId.isNotEmpty())
+        {
+            // The cached catalogue is keyed by the builtin index; the target needs
+            // the catalogue type id.
+            out = {};
+            out.master = paramMasterScope;
+            out.trackIndex = paramMasterScope ? -1 : paramTrackIndex;
+            out.builtin = true;
+            out.typeId = paramTypeId;
+            out.pluginIndex = paramBuiltinIndex;
+            out.paramID = paramId;
+            out.clipIndex = -1;
+            return true;
+        }
+
+        return false;
+    }
+
+    bool FxPanel::externalAutomationTargetForParam (const juce::String& paramId,
+                                                    pluginparam::Target& out) const
+    {
+        const auto* entry = selectedEntry();
+
+        if (entry == nullptr || entry->builtin || entry->missing || entry->isInstrument
+            || source == fxwin::Source::Clip || paramId.isEmpty())
+            return false;
+
+        out = {};
+        out.master = source == fxwin::Source::Master;
+        out.trackIndex = out.master ? -1 : trackIndex;
+        out.builtin = false;
+        out.vendor = entry->vendor;
+        out.name = entry->name;
+        out.pluginIndex = entry->index;
+        out.paramID = paramId;
+        out.clipIndex = -1;
+        return true;
+    }
+
+    void FxPanel::openLaneForAutomationTarget (const pluginparam::Target& target)
+    {
+        lastOpenedAutomationTarget = target;
+        openedAutomationTargetValid = true;
+
+        if (onOpenAutomationLane != nullptr)
+            onOpenAutomationLane (target);
     }
 
     void FxPanel::rebuildParameters()
@@ -1544,6 +2011,15 @@ namespace rrs
 
         paramsHint.setVisible (false);
 
+        // P2-2d: only parameters present in the automatable catalogue of a Track /
+        // Master effect get an AUTO/WR badge; clip scope / bypassed -> none.
+        if (! paramClipScope)
+            builtinAutomatable = paramMasterScope
+                                     ? session.getMasterPluginAutomatableParameters (
+                                           true, paramBuiltinIndex)
+                                     : session.getTrackPluginAutomatableParameters (
+                                           trackIndex, true, paramBuiltinIndex);
+
         for (auto& info : parameters)
         {
             const auto guidance = fxguide::resolve (entry->typeId, info.paramID, info.name);
@@ -1551,17 +2027,26 @@ namespace rrs
 
             const auto paramId = row->getParamKey();
 
-            row->onGestureStart = [this] { beginParameterGesture(); };
-            row->onGestureEnd = [this] { endParameterGesture(); };
+            row->onGestureStart = [this, paramId] { beginParameterGesture (paramId); };
+            row->onGestureEnd = [this, paramId] { endParameterGesture (paramId); };
             row->onLiveValue = [this, paramId] (float raw) { applyParameterLive (paramId, raw); };
             row->onCommitValue = [this, paramId] (float raw)
             {
                 applyParameterCommit (paramId, raw);
             };
+            row->onAutoClick = [this, paramId]
+            {
+                pluginparam::Target target;
+
+                if (builtinAutomationTargetForParam (paramId, target))
+                    openLaneForAutomationTarget (target);
+            };
 
             paramContent.addAndMakeVisible (*row);
             paramRows.push_back (std::move (row));
         }
+
+        refreshAutomationRowStates();
     }
 
     void FxPanel::syncParametersForSelection()
@@ -1617,8 +2102,180 @@ namespace rrs
         }
     }
 
+    void FxPanel::reportNotPlayingHint()
+    {
+        const auto now = juce::Time::currentTimeMillis();
+
+        if (now - lastFxNotPlayingHintMs < 2000)
+            return;
+
+        lastFxNotPlayingHintMs = now;
+        setStatus (tr (TextKey::Auto_NotPlayingHint), false);
+    }
+
+    void FxPanel::reportMasterPluginNoWriteHint()
+    {
+        const auto now = juce::Time::currentTimeMillis();
+
+        if (now - lastFxNotPlayingHintMs < 2000)
+            return;
+
+        lastFxNotPlayingHintMs = now;
+        setStatus (tr (TextKey::Auto_MasterPluginNoWrite), false);
+    }
+
+    bool FxPanel::beginRowGestureFor (const juce::String& paramId, bool external,
+                                      const pluginparam::Target& target)
+    {
+        rowGestureActive = true;
+        rowGestureExternal = external;
+        rowGestureTarget = target;
+        rowGestureParamId = paramId;
+        rowGestureWrite = false;
+        rowGestureHintShown = false;
+
+        if (locked)
+            return false;
+
+        if (target.master)
+        {
+            if (session.isPlaying() && ! session.isRecording()
+                && session.getMasterAutomationMode() != Session::AutomationMode::read)
+                reportMasterPluginNoWriteHint();
+
+            return false;
+        }
+
+        if (source == fxwin::Source::Clip)
+            return false;
+
+        if (automation::writesOnValueChange (session.isPlaying(),
+                                             session.getAutomationMode (trackIndex),
+                                             session.isRecording()))
+        {
+            juce::String error;
+
+            if (session.beginPluginAutomationWrite (target, error))
+            {
+                rowGestureWrite = true;
+                return true;
+            }
+
+            setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed), true);
+            return false;
+        }
+
+        if (! session.isPlaying() && ! session.isRecording()
+            && session.getAutomationMode (trackIndex) != Session::AutomationMode::read)
+            reportNotPlayingHint();
+
+        return false;
+    }
+
+    void FxPanel::beginParameterGesture (const juce::String& paramId)
+    {
+        pluginparam::Target target;
+
+        if (builtinAutomationTargetForParam (paramId, target)
+            && beginRowGestureFor (paramId, false, target))
+            return;   // write-on-move pass owns the gesture (no static transaction)
+
+        if (paramClipScope)
+            session.beginClipBuiltinPluginParameterGesture();
+        else
+            session.beginBuiltinParameterGesture();
+    }
+
+    void FxPanel::endParameterGesture (const juce::String& paramId)
+    {
+        if (rowGestureWrite && rowGestureActive && paramId == rowGestureParamId)
+        {
+            juce::String error;
+            const bool ok = session.endPluginAutomationWrite (rowGestureTarget, error);
+            rowGestureWrite = false;
+
+            if (! ok)
+                setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
+                                true);
+            else if (! session.isAutomationWriteActive())
+                setStatus (tr (TextKey::Auto_PassRecorded), false);
+
+            refreshAutomationRowStates();
+            updateExternalParameterValues();
+            return;
+        }
+
+        if (rowGestureExternal)
+        {
+            rowGestureActive = false;
+
+            if (rowGestureWrite)
+            {
+                juce::String error;
+                const bool ok = session.endPluginAutomationWrite (rowGestureTarget, error);
+                rowGestureWrite = false;
+
+                if (! ok)
+                    setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
+                                    true);
+                else if (! session.isAutomationWriteActive())
+                    setStatus (tr (TextKey::Auto_PassRecorded), false);
+            }
+            else
+            {
+                // Static external gesture: ONE setPluginParameterValue (one undo /
+                // save) for the whole drag, applied on release.
+                float value = 0.0f;
+
+                for (auto& row : externalParamRows)
+                    if (row != nullptr && row->getParamId() == paramId)
+                    {
+                        value = row->getDisplayedValue();
+                        break;
+                    }
+
+                juce::String error;
+
+                if (! session.setPluginParameterValue (rowGestureTarget, value, error, true))
+                    setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
+                                    true);
+                else
+                    setStatus (juce::String(), false);
+
+                updateExternalParameterValues();
+            }
+
+            refreshAutomationRowStates();
+            return;
+        }
+
+        if (paramClipScope)
+            session.endClipBuiltinPluginParameterGesture();
+        else
+            session.endBuiltinParameterGesture();
+
+        rowGestureActive = false;
+        refreshAutomationRowStates();
+    }
+
     void FxPanel::applyParameterLive (const juce::String& paramId, float raw)
     {
+        if (rowGestureWrite && rowGestureActive && paramId == rowGestureParamId)
+        {
+            float normalised = 0.0f;
+
+            if (! session.nativeToNormalisedPluginParameter (rowGestureTarget, raw, normalised))
+                return;
+
+            juce::String error;
+
+            if (! session.updatePluginAutomationWrite (rowGestureTarget, normalised, error))
+                setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
+                                true);
+
+            return;
+        }
+
         if (! isSelectedBuiltin())
             return;
 
@@ -1673,26 +2330,344 @@ namespace rrs
         {
             setStatus (juce::String(), false);
         }
+
+        refreshAutomationRowStates();
     }
 
-    void FxPanel::beginParameterGesture()
+    bool FxPanel::selectedExternalSupportsAutomation() const
     {
-        if (paramClipScope)
-            session.beginClipBuiltinPluginParameterGesture();
-        else
-            session.beginBuiltinParameterGesture();
+        const auto* entry = selectedEntry();
+        return entry != nullptr && ! entry->builtin && ! entry->missing
+               && ! entry->isInstrument && source != fxwin::Source::Clip;
     }
 
-    void FxPanel::endParameterGesture()
+    bool FxPanel::showingExternalAutomation() const
     {
-        if (paramClipScope)
-            session.endClipBuiltinPluginParameterGesture();
-        else
-            session.endBuiltinParameterGesture();
+        return selectedExternalSupportsAutomation() && externalAutomationView;
     }
 
-    //==============================================================================
-    // P3-3: in-process plugin settings / chain transfer
+    bool FxPanel::selectedParamIsMasterPlugin() const
+    {
+        return source == fxwin::Source::Master && isSelectedExternal();
+    }
+
+    void FxPanel::resetExternalViewForKey (const fxwin::EditorKey& key)
+    {
+        if (! (key == externalViewKey))
+        {
+            externalViewKey = key;
+            externalViewUserChoice = false;
+            externalAutomationView = false;
+        }
+    }
+
+    void FxPanel::setExternalAutomationView (bool automation)
+    {
+        if (! selectedExternalSupportsAutomation())
+            return;
+
+        externalViewUserChoice = true;
+        externalAutomationView = automation;
+
+        // P2-2d: the native editor is only HIDDEN in the Automation view — never
+        // destroyed/recreated; returning to Editor shows it again (layoutEditorHost).
+        if (automation)
+        {
+            if (auto* editor = embeddedEditor.getComponent())
+                editor->setVisible (false);
+
+            editorViewport.setVisible (false);
+        }
+
+        syncExternalParametersForSelection();
+        updateSelectionUi();
+        resized();
+        repaint();
+    }
+
+    void FxPanel::rebuildExternalParameters()
+    {
+        clearExternalParameterRows();
+
+        const auto* entry = selectedEntry();
+
+        if (entry == nullptr || entry->builtin || ! selectedExternalSupportsAutomation())
+            return;
+
+        externalParamMasterScope = source == fxwin::Source::Master;
+        externalParamTrackIndex = trackIndex;
+        externalParamPluginIndex = entry->index;
+        externalParamKey = juce::String (externalParamMasterScope ? "M" : "T") + ":"
+                           + juce::String (externalParamTrackIndex) + ":"
+                           + entry->vendor + ":" + entry->name + ":"
+                           + juce::String (entry->index);
+
+        const auto params = externalParamMasterScope
+                                ? session.getMasterPluginAutomatableParameters (false,
+                                                                                entry->index)
+                                : session.getTrackPluginAutomatableParameters (trackIndex,
+                                                                               false,
+                                                                               entry->index);
+
+        if (params.empty())
+        {
+            paramsHint.setText (tr (TextKey::Auto_FxParamsEmpty), juce::dontSendNotification);
+            paramsHint.setTooltip ({});
+            paramsHint.setVisible (true);
+            return;
+        }
+
+        paramsHint.setVisible (false);
+
+        for (const auto& info : params)
+        {
+            pluginparam::Target target;
+            target.master = externalParamMasterScope;
+            target.trackIndex = externalParamMasterScope ? -1 : trackIndex;
+            target.builtin = false;
+            target.vendor = entry->vendor;
+            target.name = entry->name;
+            target.pluginIndex = entry->index;
+            target.paramID = info.paramID;
+            target.clipIndex = -1;
+
+            auto row = std::make_unique<ExternalParamRow> (info, target);
+            const auto paramId = row->getParamId();
+
+            float defaultNormalised = 0.0f;
+
+            if (! session.nativeToNormalisedPluginParameter (target, info.defaultValue,
+                                                             defaultNormalised))
+                defaultNormalised = info.normalizedValue;
+
+            row->setDefaultNormalised (defaultNormalised);
+            row->setDisplayedValue (info.normalizedValue);
+            row->setReadout (session.formatPluginParameterValue (target, info.normalizedValue));
+            row->onGestureStart = [this, paramId]
+            {
+                pluginparam::Target t;
+
+                if (externalAutomationTargetForParam (paramId, t))
+                    beginRowGestureFor (paramId, true, t);
+            };
+            row->onGestureEnd = [this, paramId] { endParameterGesture (paramId); };
+            row->onLiveValue = [this, paramId] (float v)
+            {
+                applyExternalParameterLive (paramId, v);
+            };
+            row->onCommitValue = [this, paramId] (float v)
+            {
+                applyExternalParameterCommit (paramId, v);
+            };
+            row->onAutoClick = [this, paramId]
+            {
+                pluginparam::Target t;
+
+                if (externalAutomationTargetForParam (paramId, t))
+                    openLaneForAutomationTarget (t);
+            };
+
+            paramContent.addAndMakeVisible (*row);
+            externalParamRows.push_back (std::move (row));
+        }
+
+        refreshAutomationRowStates();
+    }
+
+    void FxPanel::syncExternalParametersForSelection()
+    {
+        if (! showingExternalAutomation())
+        {
+            if (! externalParamRows.empty())
+                clearExternalParameterRows();
+
+            return;
+        }
+
+        const auto* entry = selectedEntry();
+
+        if (entry == nullptr || entry->builtin || entry->missing || entry->isInstrument)
+        {
+            clearExternalParameterRows();
+            return;
+        }
+
+        const auto key = juce::String (source == fxwin::Source::Master ? "M" : "T") + ":"
+                         + juce::String (trackIndex) + ":" + entry->vendor + ":"
+                         + entry->name + ":" + juce::String (entry->index);
+
+        if (key != externalParamKey || externalParamRows.empty())
+            rebuildExternalParameters();
+        else
+            updateExternalParameterValues();
+    }
+
+    void FxPanel::updateExternalParameterValues()
+    {
+        if (externalParamRows.empty())
+            return;
+
+        const auto params = externalParamMasterScope
+                                ? session.getMasterPluginAutomatableParameters (
+                                      false, externalParamPluginIndex)
+                                : session.getTrackPluginAutomatableParameters (
+                                      trackIndex, false, externalParamPluginIndex);
+
+        for (auto& row : externalParamRows)
+        {
+            if (row == nullptr)
+                continue;
+
+            for (const auto& fresh : params)
+            {
+                if (fresh.paramID != row->getParamId())
+                    continue;
+
+                const auto displayed = row->getDisplayedValue();
+
+                if (! row->isDragging())
+                    row->setDisplayedValue (fresh.normalizedValue);
+
+                const auto value = row->isDragging() ? displayed : fresh.normalizedValue;
+                row->setReadout (
+                    session.formatPluginParameterValue (row->getTarget(), value));
+                break;
+            }
+        }
+    }
+
+    void FxPanel::applyExternalParameterLive (const juce::String& paramId, float normalised)
+    {
+        if (rowGestureWrite && rowGestureActive && paramId == rowGestureParamId)
+        {
+            juce::String error;
+
+            if (! session.updatePluginAutomationWrite (rowGestureTarget, normalised, error))
+                setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
+                                true);
+        }
+    }
+
+    void FxPanel::applyExternalParameterCommit (const juce::String& paramId, float normalised)
+    {
+        if (rowGestureWrite && rowGestureActive && paramId == rowGestureParamId)
+            return;
+
+        pluginparam::Target target;
+
+        if (! externalAutomationTargetForParam (paramId, target))
+            return;
+
+        juce::String error;
+
+        if (! session.setPluginParameterValue (target, normalised, error, true))
+        {
+            setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed), true);
+            return;
+        }
+
+        setStatus (juce::String(), false);
+
+        for (auto& row : externalParamRows)
+            if (row != nullptr && row->getParamId() == paramId)
+            {
+                row->setReadout (session.formatPluginParameterValue (target, normalised));
+                break;
+            }
+
+        refreshAutomationRowStates();
+    }
+
+    void FxPanel::refreshAutomationRowStates()
+    {
+        const bool masterNoWrite = source == fxwin::Source::Master;
+
+        if (! paramRows.empty())
+        {
+            if (! paramClipScope && paramBuiltinIndex >= 0 && selectedEntry() != nullptr
+                && selectedEntry()->builtin && selectedEntry()->enabled)
+            {
+                builtinAutomatable = paramMasterScope
+                                         ? session.getMasterPluginAutomatableParameters (
+                                               true, paramBuiltinIndex)
+                                         : session.getTrackPluginAutomatableParameters (
+                                               trackIndex, true, paramBuiltinIndex);
+            }
+            else if (! paramClipScope && (selectedEntry() == nullptr
+                                          || ! selectedEntry()->enabled))
+            {
+                builtinAutomatable.clear();
+            }
+
+            for (auto& row : paramRows)
+            {
+                if (row == nullptr)
+                    continue;
+
+                pluginparam::Target target;
+                const bool haveTarget = builtinAutomationTargetForParam (row->getParamKey(),
+                                                                         target);
+                bool hasBadge = false;
+                bool armed = false;
+                bool writing = false;
+
+                if (haveTarget && ! paramClipScope && selectedEntry() != nullptr
+                    && selectedEntry()->enabled)
+                {
+                    for (const auto& info : builtinAutomatable)
+                        if (info.paramID == target.paramID)
+                        {
+                            hasBadge = true;
+                            const auto laneOpen = automationLaneOpenProvider != nullptr
+                                                  && automationLaneOpenProvider (target);
+                            writing = session.isPluginParameterAutomationRecording (target);
+                            armed = laneOpen || info.hasCurve;
+                            break;
+                        }
+                }
+
+                row->setAutomationState (hasBadge, armed, writing, locked,
+                                         masterNoWrite && hasBadge);
+            }
+        }
+
+        if (! externalParamRows.empty())
+        {
+            const auto params = externalParamMasterScope
+                                    ? session.getMasterPluginAutomatableParameters (
+                                          false, externalParamPluginIndex)
+                                    : session.getTrackPluginAutomatableParameters (
+                                          trackIndex, false, externalParamPluginIndex);
+            const auto* entry = selectedEntry();
+            const bool enabled = entry != nullptr && entry->enabled;
+
+            for (auto& row : externalParamRows)
+            {
+                if (row == nullptr)
+                    continue;
+
+                bool exists = false;
+                bool hasCurve = false;
+
+                for (const auto& info : params)
+                    if (info.paramID == row->getParamId())
+                    {
+                        exists = true;
+                        hasCurve = info.hasCurve;
+                        break;
+                    }
+
+                const auto target = row->getTarget();
+                const bool hasBadge = enabled && exists;
+                const bool laneOpen = hasBadge && automationLaneOpenProvider != nullptr
+                                      && automationLaneOpenProvider (target);
+                const bool writing = hasBadge
+                                     && session.isPluginParameterAutomationRecording (target);
+                row->setAutomationState (hasBadge, laneOpen || hasCurve, writing, locked,
+                                         masterNoWrite && hasBadge);
+            }
+        }
+    }
     bool FxPanel::captureCurrentRecipe (juce::String& outJson, juce::String& error,
                                         juce::StringArray* warnings) const
     {
@@ -2561,14 +3536,18 @@ namespace rrs
         moveUpButton.setVisible (master);
         moveDownButton.setVisible (master);
 
-        paramViewport.setVisible (state == fxwin::PanelState::Builtin);
+        const bool externalAutomation = showingExternalAutomation();
+        paramViewport.setVisible (state == fxwin::PanelState::Builtin || externalAutomation);
         editorViewport.setVisible (state == fxwin::PanelState::EmbeddedEditor
-                                   && editorHostFits);
+                                   && editorHostFits && ! externalAutomation);
 
         openInWindowButton.setVisible (external && ! windowOpen);
-        bringToFrontButton.setVisible (state == fxwin::PanelState::SeparateWindow);
-        embedButton.setVisible (state == fxwin::PanelState::SeparateWindow);
-        retryButton.setVisible (state == fxwin::PanelState::EditorError);
+        bringToFrontButton.setVisible (state == fxwin::PanelState::SeparateWindow
+                                       && ! externalAutomation);
+        embedButton.setVisible (state == fxwin::PanelState::SeparateWindow
+                                && ! externalAutomation);
+        retryButton.setVisible (state == fxwin::PanelState::EditorError
+                                && ! externalAutomation);
 
         updateControls();
     }
@@ -2883,6 +3862,10 @@ namespace rrs
         // (destroy-before-create/remove on the message thread).
         releaseEditorNow();
         clearParameterRows();
+        clearExternalParameterRows();
+        externalViewUserChoice = false;
+        externalAutomationView = false;
+        externalViewKey = {};
 
         juce::String error;
         bool removed = false;
@@ -3359,6 +4342,7 @@ namespace rrs
 
             releaseEditorNow();
             clearParameterRows();
+            clearExternalParameterRows();
             entries.clear();
             selectedRow = -1;
             forcedSelectionRow = -2;
@@ -3407,6 +4391,10 @@ namespace rrs
                     forcedSelectionRow = -2;
                     releaseEditorNow();
                     clearParameterRows();
+                    clearExternalParameterRows();
+                    externalViewUserChoice = false;
+                    externalAutomationView = false;
+                    externalViewKey = {};
 
                     const auto notice = fxwin::clipGoneNotice();
                     setStatus (notice, true);
@@ -3496,6 +4484,35 @@ namespace rrs
 
         syncParametersForSelection();
         syncEditorForSelection();
+        {
+            const auto key = selectedEditorKey();
+            resetExternalViewForKey (key);
+
+            const auto* sel = selectedEntry();
+            const auto identity = sel == nullptr
+                                      ? juce::String()
+                                      : (sel->builtin
+                                             ? juce::String ("b|") + sel->typeId + "|"
+                                                   + juce::String (sel->index)
+                                             : juce::String ("e|") + sel->vendor + "|"
+                                                   + sel->name + "|" + juce::String (sel->index));
+
+            if (identity != externalViewIdentity)
+            {
+                externalViewIdentity = identity;
+                externalViewUserChoice = false;
+                externalAutomationView = false;
+            }
+
+            if (selectedExternalSupportsAutomation() && ! externalViewUserChoice)
+            {
+                const auto state = currentPanelState();
+                externalAutomationView = ! (state == fxwin::PanelState::EmbeddedEditor
+                                            || state == fxwin::PanelState::SeparateWindow);
+            }
+        }
+        syncExternalParametersForSelection();
+        refreshAutomationRowStates();
         lastSceneModeForChip = sceneModeProvider != nullptr && sceneModeProvider();
         lastSceneRestoredForChip = sceneRestoredProvider != nullptr
                                    && sceneRestoredProvider();
@@ -3605,6 +4622,17 @@ namespace rrs
             if (openInWindowButton.isVisible())
                 nameArea.setRight (openInWindowButton.getX() - 8);
 
+            // P2-2d: the view-chip pair also occupies the header's left part of the
+            // right edge; the name never runs under the chips.
+            const int chipsLeft = ! viewEditorChipBounds.isEmpty()
+                                      ? viewEditorChipBounds.getX()
+                                      : (! viewAutomationChipBounds.isEmpty()
+                                             ? viewAutomationChipBounds.getX()
+                                             : nameArea.getRight());
+
+            if (! viewEditorChipBounds.isEmpty() || ! viewAutomationChipBounds.isEmpty())
+                nameArea.setRight (juce::jmin (nameArea.getRight(), chipsLeft - 8));
+
             const auto badgeFont = brand::uiMedium (10.0f);
             const auto badgeWidth = juce::GlyphArrangement::getStringWidthInt (badgeFont,
                                                                                entry->badge) + 20;
@@ -3668,6 +4696,29 @@ namespace rrs
                 g.setFont (badgeFont);
                 g.drawFittedText (sceneText, sceneRect, juce::Justification::centred, 1);
             }
+
+            // P2-2d: `[Editor][Automation]` view chips for external effects.
+            const auto drawViewChip = [&] (juce::Rectangle<int> chip, TextKey key, bool on)
+            {
+                if (chip.isEmpty())
+                    return;
+
+                g.setColour (on ? brand::accentMuted : brand::bgTertiary);
+                g.fillRoundedRectangle (chip.toFloat(), 3.0f);
+                g.setColour (on ? brand::borderFocus : brand::border);
+                g.drawRoundedRectangle (chip.toFloat().reduced (0.5f), 3.0f, 1.0f);
+                g.setColour (on ? brand::textPrimary : brand::textSecondary);
+                g.setFont (brand::uiMedium (11.0f));
+                g.drawText (tr (key), chip, juce::Justification::centred, true);
+            };
+
+            if (selectedExternalSupportsAutomation())
+            {
+                drawViewChip (viewEditorChipBounds, TextKey::Auto_FxViewEditor,
+                              ! showingExternalAutomation());
+                drawViewChip (viewAutomationChipBounds, TextKey::Auto_FxViewAutomation,
+                              showingExternalAutomation());
+            }
         }
 
         const auto footer = fxwin::footerText (state);
@@ -3678,6 +4729,11 @@ namespace rrs
             g.setFont (brand::uiRegular (11.0f));
             g.drawText (footer, rightFooterBounds, juce::Justification::centredLeft, true);
         }
+
+        // P2-2d: in the external `Automation` view the right content is the row
+        // viewport (a child); no editor/state card is painted underneath it.
+        if (showingExternalAutomation())
+            return;
 
         // P0-1: the embedded editor does not fit the viewport — it is hidden and
         // this card explains why (Open in window stays available in the header).
@@ -3897,6 +4953,29 @@ namespace rrs
                 openInWindowButton.setBounds (
                     headerRow.removeFromRight (openInWindowWidth)
                         .withSizeKeepingCentre (openInWindowWidth, 24));
+
+                // P2-2d: `[Editor][Automation]` view chips (external Track/Master
+                // effect, not missing/instrument), left of `Open in window` (8 gap).
+                viewEditorChipBounds = {};
+                viewAutomationChipBounds = {};
+
+                if (selectedExternalSupportsAutomation())
+                {
+                    const auto chipFont = brand::uiMedium (11.0f);
+                    const auto editorW = juce::GlyphArrangement::getStringWidthInt (
+                                             chipFont, tr (TextKey::Auto_FxViewEditor))
+                                         + 16;
+                    const auto automationW = juce::GlyphArrangement::getStringWidthInt (
+                                                 chipFont, tr (TextKey::Auto_FxViewAutomation))
+                                             + 16;
+                    headerRow.removeFromRight (8);
+                    viewAutomationChipBounds =
+                        headerRow.removeFromRight (automationW)
+                            .withSizeKeepingCentre (automationW, 20);
+                    headerRow.removeFromRight (4);
+                    viewEditorChipBounds =
+                        headerRow.removeFromRight (editorW).withSizeKeepingCentre (editorW, 20);
+                }
             }
 
             rightFooterBounds = r.removeFromBottom (fxwin::footerHeight);
@@ -3923,7 +5002,23 @@ namespace rrs
             retryButton.setBounds (btnRow.removeFromRight (84).withSizeKeepingCentre (84, 28));
         }
 
-        if (state == fxwin::PanelState::Builtin)
+        if (showingExternalAutomation())
+        {
+            const int contentWidth = juce::jmax (120, paramViewport.getMaximumVisibleWidth());
+            const int contentHeight =
+                externalParamRows.empty()
+                    ? juce::jmax (40, paramViewport.getHeight() - 2)
+                    : (int) externalParamRows.size() * ExternalParamRow::rowHeight;
+            paramContent.setSize (contentWidth, contentHeight);
+            paramsHint.setBounds (0, 8, contentWidth, juce::jmin (60, contentHeight));
+
+            for (int i = 0; i < (int) externalParamRows.size(); ++i)
+                if (externalParamRows[(size_t) i] != nullptr)
+                    externalParamRows[(size_t) i]->setBounds (
+                        0, i * ExternalParamRow::rowHeight, contentWidth,
+                        ExternalParamRow::rowHeight);
+        }
+        else if (state == fxwin::PanelState::Builtin)
         {
             const int contentWidth = juce::jmax (120, paramViewport.getMaximumVisibleWidth());
             const int contentHeight = paramRows.empty()
@@ -3938,7 +5033,7 @@ namespace rrs
                                                       ParamRow::rowHeight);
         }
 
-        if (state == fxwin::PanelState::EmbeddedEditor)
+        if (state == fxwin::PanelState::EmbeddedEditor && ! showingExternalAutomation())
             layoutEditorHost();
 
         editorBlocker.setBounds (contentWholeBounds);
@@ -4014,8 +5109,9 @@ namespace rrs
         editorHostFits = layout.fit;
 
         const auto presentation = fxwin::presentEditorHost (true, layout);
-        editor->setVisible (presentation.editorVisible);
-        editorViewport.setVisible (presentation.editorVisible);
+        const bool showEditor = presentation.editorVisible && ! showingExternalAutomation();
+        editor->setVisible (showEditor);
+        editorViewport.setVisible (showEditor);
         editorContainer.repaint();
         repaint();
     }
@@ -4141,6 +5237,24 @@ namespace rrs
     {
         if (locked || resizing || titleDragActive)
             return;
+
+        // P2-2d: external effect view chips (`[Editor][Automation]`).
+        if (selectedExternalSupportsAutomation() && ! locked)
+        {
+            if (! viewEditorChipBounds.isEmpty()
+                && viewEditorChipBounds.contains (e.getPosition()))
+            {
+                setExternalAutomationView (false);
+                return;
+            }
+
+            if (! viewAutomationChipBounds.isEmpty()
+                && viewAutomationChipBounds.contains (e.getPosition()))
+            {
+                setExternalAutomationView (true);
+                return;
+            }
+        }
 
         const int edges = edgesAt (e.getPosition());
 
@@ -4291,6 +5405,91 @@ namespace rrs
             kinds.push_back ((int) kind);
 
         return kinds;
+    }
+
+    std::vector<FxPanel::AutomationRowInfo> FxPanel::getAutomationRowsForTest() const
+    {
+        std::vector<AutomationRowInfo> out;
+
+        for (const auto& row : paramRows)
+        {
+            if (row == nullptr)
+                continue;
+
+            AutomationRowInfo info;
+            info.paramID = row->getParamKey();
+            info.name = row->getParamKey();
+            info.external = false;
+            info.hasBadge = row->hasAutomationBadge();
+            info.armed = row->isAutomationArmed();
+            info.writing = row->isAutomationWriting();
+            info.masterNoWrite = row->isMasterNoWrite();
+
+            pluginparam::Target target;
+
+            if (builtinAutomationTargetForParam (info.paramID, target))
+            {
+                session.nativeToNormalisedPluginParameter (target, row->getRawValue(),
+                                                           info.normalisedValue);
+                info.readout = session.formatPluginParameterValue (target,
+                                                                   info.normalisedValue);
+            }
+
+            out.push_back (std::move (info));
+        }
+
+        for (const auto& row : externalParamRows)
+        {
+            if (row == nullptr)
+                continue;
+
+            AutomationRowInfo info;
+            info.paramID = row->getParamId();
+            info.name = row->getDisplayLabel();
+            info.external = true;
+            info.hasBadge = row->hasAutomationBadge();
+            info.armed = row->isAutomationArmed();
+            info.writing = row->isAutomationWriting();
+            info.masterNoWrite = source == fxwin::Source::Master && info.hasBadge;
+            info.normalisedValue = row->getDisplayedValue();
+            info.readout = row->getReadout();
+            out.push_back (std::move (info));
+        }
+
+        return out;
+    }
+
+    bool FxPanel::triggerAutomationBadgeForTest (const juce::String& paramID)
+    {
+        for (auto& row : paramRows)
+            if (row != nullptr && row->getParamKey() == paramID && row->hasAutomationBadge())
+            {
+                if (row->onAutoClick != nullptr)
+                    row->onAutoClick();
+
+                return true;
+            }
+
+        for (auto& row : externalParamRows)
+            if (row != nullptr && row->getParamId() == paramID && row->hasAutomationBadge())
+            {
+                if (row->onAutoClick != nullptr)
+                    row->onAutoClick();
+
+                return true;
+            }
+
+        return false;
+    }
+
+    bool FxPanel::hasExternalViewChipsForTest() const
+    {
+        return selectedExternalSupportsAutomation();
+    }
+
+    void FxPanel::setExternalAutomationViewForTest (bool automation)
+    {
+        setExternalAutomationView (automation);
     }
 #endif
 } // namespace rrs

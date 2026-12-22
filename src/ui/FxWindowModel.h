@@ -240,6 +240,7 @@ namespace rrs::fxwin
         juce::String format;
         bool missing = false;
         bool enabled = true;   ///< P1-4: false = bypassed
+        bool isInstrument = false;   ///< P2-2d: synth/instrument (no Automation view)
     };
 
     struct ChainEntry
@@ -254,6 +255,7 @@ namespace rrs::fxwin
         bool enabled = true;    ///< P1-4: false = bypassed (dimmed row)
         juce::String vendor;    ///< external identity (empty for built-in)
         juce::String name;      ///< external identity (empty for built-in)
+        bool isInstrument = false;   ///< P2-2d: no Automation view / AUTO badge
     };
 
     /** Engine order: all built-ins first, then hosted plugins. */
@@ -287,6 +289,7 @@ namespace rrs::fxwin
             e.label = externalLabel (x.vendor, x.name);
             e.badge = externalBadge (x.format, x.missing);
             e.enabled = x.enabled;
+            e.isInstrument = x.isInstrument;
             entries.push_back (std::move (e));
         }
 

@@ -126,6 +126,20 @@ namespace rrs
         onStatus (tr (TextKey::Auto_NotPlayingHint), false);
     }
 
+    void MixerPanel::reportPassRecorded()
+    {
+        if (onStatus == nullptr)
+            return;
+
+        const auto now = juce::Time::currentTimeMillis();
+
+        if (! mixer_layout::shouldReportPassRecorded (lastPassRecordedStatusMs, now))
+            return;
+
+        lastPassRecordedStatusMs = now;
+        onStatus (tr (TextKey::Auto_PassRecorded), false);
+    }
+
     bool MixerPanel::hasStripAutomationCurve (const StripControls& strip,
                                               Session::AutomationParameter param) const
     {
@@ -179,8 +193,8 @@ namespace rrs
                 return;
             }
 
-            if (successStatus && ! session.isAutomationWriteActive() && onStatus != nullptr)
-                onStatus (tr (TextKey::Auto_PassRecorded), false);
+            if (successStatus && ! session.isAutomationWriteActive())
+                reportPassRecorded();
         }
         else if (mode == AutomationDragMode::offset)
         {
@@ -210,6 +224,8 @@ namespace rrs
 
         if (! updated)
             reportAutomationWriteFailed();
+        else if (! session.isAutomationWriteActive())
+            reportPassRecorded();
     }
 
     //==============================================================================
@@ -1083,13 +1099,20 @@ namespace rrs
             const auto badgeBusy = ! isEnabled();
             const auto autoMode = strip.isMaster ? session.getMasterAutomationMode()
                                                  : session.getAutomationMode (strip.trackIndex);
-            const bool writing = strip.isMaster ? session.isMasterAutomationRecording()
-                                                : session.isAutomationRecording (strip.trackIndex);
+            const bool writing = strip.isMaster
+                                     ? session.isMasterAutomationRecording()
+                                     : (session.isAutomationRecording (strip.trackIndex)
+                                        || session.isAnyTrackPluginParameterRecording (
+                                            strip.trackIndex));
             const bool laneOpen = strip.isMaster
                                       ? automationMasterLaneOpen
                                       : (automationLaneOpen
                                          && automationLaneTrackIndex == strip.trackIndex);
-            const bool armed = writing || laneOpen || autoMode != Session::AutomationMode::read;
+            const bool pluginCurve = strip.isMaster
+                                         ? session.hasMasterPluginAutomationCurve()
+                                         : session.hasTrackPluginAutomationCurve (strip.trackIndex);
+            const bool armed = writing || laneOpen || pluginCurve
+                               || autoMode != Session::AutomationMode::read;
             const auto badgeRect = strip.autoBadge.toFloat().reduced (0.5f);
 
             if (writing)
@@ -1481,10 +1504,9 @@ namespace rrs
                     if (session.isAutomationWriteActive())
                         reportAutomationWriteFailed();
                 }
-                else if (wasActive && ok && ! session.isAutomationWriteActive()
-                         && onStatus != nullptr)
+                else if (wasActive && ok && ! session.isAutomationWriteActive())
                 {
-                    onStatus (tr (TextKey::Auto_PassRecorded), false);
+                    reportPassRecorded();
                 }
             }
         }
