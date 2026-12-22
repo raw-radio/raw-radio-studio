@@ -1,4 +1,4 @@
-// raw-radio-studio — JSON mix recipe (v1/v2/v3/v4): schema + STRICT parser (pure, header-only).
+// raw-radio-studio — JSON mix recipe (v1/v2/v3/v4/v5): schema + STRICT parser (pure, header-only).
 //
 // Owner request 2026-12-14: a mix must apply and REPEAT headlessly, without the GUI,
 // so the whole "session tweaking" stage can be scripted. The recipe is a small JSON
@@ -75,8 +75,33 @@
 // All three fields are refused in a version < 4 document; the writer emits version 4
 // only when v4 data exists (v1/v2/v3 documents stay byte-identical).
 //
+// Version 5 (P2-2c; FR-AUT-8 / FR-AUT-7) adds one additive field:
+//   * `pluginAutomation[]`: plugin parameter automation curves (P2-2a targets),
+//     applied to effects on tracks / cue-mix returns / the master:
+//       { "scope": "track" | "bus" | "master",
+//         "trackIndex": 1,            // scope "track" only (1-based, return tracks allowed)
+//         "bus": "Reverb",            // scope "bus" only (exact cue-mix name)
+//         "builtin": "delay", "index": 0,   // builtin branch: catalogue id + 0-based
+//                                            // occurrence among the same typeId (default 0)
+//         "vendor": "V", "name": "N", "ordinal": 0,  // external branch (0-based among
+//                                                    // hosted externals, default 0)
+//         "paramId": "mix proportion",       // AutomatableParameter::paramID
+//         "points": [ { "time": 0.0, "value": 0.5, "curve": 0.0 } ],  // normalized 0..1
+//         "optional": true }
+//     `scope` is mandatory; `trackIndex`/`bus` are refused for the other scopes;
+//     plugin identity is exactly ONE branch (builtin+index or vendor+name+ordinal —
+//     mixing them is an error); `paramId` is required and non-empty; `points` is
+//     required (an EMPTY list clears the curve), each point `value` is normalized
+//     0..1, `curve` -1..+1, `time` >= 0 and never going backwards; at most 10 000
+//     points (`pluginparam::maxPoints`) per curve and at most 1000 entries;
+//     duplicate key (scope, trackIndex|bus, plugin identity, paramId) is refused;
+//     `optional` defaults to false (a missing plugin/parameter is then a hard
+//     failure). `params`/`state`/`enabled` are refused on an entry.
+// `pluginAutomation` is refused in a version < 5 document; the writer emits version 5
+// only when `pluginAutomation` is non-empty (v1..v4 documents stay byte-identical).
+//
 // Rules the parser enforces (a mix that silently misapplies is worse than a refusal):
-//   * every field except `version` is optional; `version` must be 1, 2, 3 or 4;
+//   * every field except `version` is optional; `version` must be 1, 2, 3, 4 or 5;
 //   * track numbers (`index`, `trackIndex`) are 1-BASED, like the mixer's TRK 1.., and
 //     must fall in 1..<numAudioTracks> — the caller passes the count in;
 //   * `pan` is -1..+1, `gainDb`/`masterGainDb`/`returnGainDb` -60..+12 dB,
@@ -93,6 +118,7 @@
 #include <juce_core/juce_core.h>
 
 #include "BuiltinEffects.h"
+#include "PluginParameterMap.h"
 
 #include <cmath>
 #include <initializer_list>
@@ -105,9 +131,14 @@
 
 namespace rrs::mixrecipe
 {
-    inline constexpr int schemaVersion = 4;
+    inline constexpr int schemaVersion = 5;
     inline constexpr int minSchemaVersion = 1;
     inline constexpr int maxPluginStateBytes = 2 * 1024 * 1024;
+    /** v5: maximum number of `pluginAutomation[]` entries in one recipe. */
+    inline constexpr int maxPluginAutomationEntries = 1000;
+    /** v5: maximum number of points on one plugin parameter curve (shared with
+        the P2-2a Session API limit in `PluginParameterMap.h`). */
+    inline constexpr int maxPluginAutomationPoints = pluginparam::maxPoints;
 
     inline constexpr double minGainDb = -60.0;
     inline constexpr double maxGainDb = 12.0;
@@ -294,6 +325,62 @@ namespace rrs::mixrecipe
         }
     };
 
+    /** v5 (P2-2c): addressing scope of a `pluginAutomation[]` entry. */
+    enum class PluginAutomationScope
+    {
+        track,   ///< `trackIndex` (1-based; a return track is a plain track too)
+        bus,     ///< `bus`: exact cue-mix name (see `findBus`)
+        master   ///< the master chain
+    };
+
+    inline const char* pluginAutomationScopeName (PluginAutomationScope scope) noexcept
+    {
+        switch (scope)
+        {
+            case PluginAutomationScope::track:  return "track";
+            case PluginAutomationScope::bus:    return "bus";
+            case PluginAutomationScope::master: return "master";
+        }
+
+        return "track";
+    }
+
+    /** One point of a plugin-parameter automation curve (v5). `value` is the
+        NORMALISED parameter position 0..1 (the engine's `AutomatableParameter`
+        converts to/from native units); `curve` is Tracktion's segment shape
+        -1..+1 (0 = linear). */
+    struct PluginAutomationPoint
+    {
+        double timeSeconds = 0.0;
+        double value = 0.0;   ///< normalized 0 .. 1
+        double curve = 0.0;   ///< -1 .. +1
+    };
+
+    /** One `pluginAutomation[]` entry (v5): a plugin parameter's whole automation
+        curve. `scope` + `trackIndex`|`bus` address the chain; the plugin identity
+        is exactly ONE branch — built-in (`builtin` catalogue id + 0-based `index`
+        occurrence among the same typeId) or external (`vendor` + `name` + 0-based
+        `ordinal` among hosted externals). `points` is required; an EMPTY list
+        means "clear this parameter's curve". `optional`: a missing plugin or
+        parameter is a warning + skip when true, a hard failure before mutations
+        when false. */
+    struct PluginAutomationEntry
+    {
+        PluginAutomationScope scope = PluginAutomationScope::track;
+        int trackIndex = 0;        ///< scope == track: 1-based engine track
+        juce::String bus;          ///< scope == bus: exact cue-mix name
+        juce::String builtin;      ///< builtin branch: catalogue type id
+        int index = 0;             ///< builtin branch: 0-based occurrence among same typeId
+        juce::String vendor;       ///< external branch
+        juce::String name;         ///< external branch
+        int ordinal = 0;           ///< external branch: 0-based among hosted externals
+        juce::String paramId;      ///< `AutomatableParameter::paramID`
+        std::vector<PluginAutomationPoint> points;
+        bool optional = false;
+
+        bool isBuiltin() const noexcept { return builtin.isNotEmpty(); }
+    };
+
     /** The parsed recipe. */
     struct Recipe;
 
@@ -335,6 +422,12 @@ namespace rrs::mixrecipe
         std::vector<PanAutomationEntry> panAutomation;
         MasterAutomation masterAutomation;
         std::vector<PairAutomationEntry> pairAutomation;
+
+        // v5 (P2-2c; FR-AUT-8/7): plugin parameter automation curves on tracks,
+        // cue-mix returns and the master (`scope` addresses one of the three). The
+        // writer emits public ids only when non-empty; v1..v4 documents stay
+        // byte-identical.
+        std::vector<PluginAutomationEntry> pluginAutomation;
 
         /** v3: true = COMPLETE snapshot of every plugin chain (see the header note). */
         bool pluginsExact = false;
@@ -494,6 +587,127 @@ namespace rrs::mixrecipe
             if (problem.isNotEmpty())
                 return "pan: " + problem;
         }
+
+        return {};
+    }
+
+    /** v5: validates one plugin-parameter curve's points: finite numbers, time >= 0
+        and non-decreasing, normalized value 0..1, curve -1..+1, at most
+        `maxPluginAutomationPoints` (10 000) points. Empty when usable (an empty list
+        is valid and means "clear the curve"). */
+    inline juce::String pluginAutomationPointsError (
+        const std::vector<PluginAutomationPoint>& points)
+    {
+        if ((int) points.size() > maxPluginAutomationPoints)
+            return "too many points: " + juce::String ((int) points.size()) + " (at most "
+                   + juce::String (maxPluginAutomationPoints)
+                   + " per plugin parameter curve)";
+
+        double previousTime = 0.0;
+
+        for (int i = 0; i < (int) points.size(); ++i)
+        {
+            const auto& point = points[(size_t) i];
+            const auto where = "points[" + juce::String (i) + "]";
+
+            if (! std::isfinite (point.timeSeconds) || ! std::isfinite (point.value)
+                || ! std::isfinite (point.curve))
+                return where + ": not a number";
+
+            if (point.timeSeconds < 0.0)
+                return where + ".time: must be >= 0";
+
+            if (i > 0 && point.timeSeconds < previousTime)
+                return where + ".time: must not go backwards";
+
+            if (point.value < 0.0 || point.value > 1.0)
+                return where + ".value: " + juce::String (point.value, 4)
+                       + " is outside 0 .. 1";
+
+            if (point.curve < minAutomationCurve || point.curve > maxAutomationCurve)
+                return where + ".curve: " + juce::String (point.curve, 4)
+                       + " is outside -1 .. 1";
+
+            previousTime = point.timeSeconds;
+        }
+
+        return {};
+    }
+
+    /** v5: validates one `pluginAutomation[]` entry on its own (duplicates,
+        plugin/bus resolution and parameter existence are checked by the apply step).
+        Empty when usable. */
+    inline juce::String pluginAutomationEntryError (const PluginAutomationEntry& entry,
+                                                    int numAudioTracks)
+    {
+        switch (entry.scope)
+        {
+            case PluginAutomationScope::track:
+                if (entry.trackIndex < 1 || entry.trackIndex > numAudioTracks)
+                    return "trackIndex " + juce::String (entry.trackIndex)
+                           + " is outside 1 .. " + juce::String (numAudioTracks);
+
+                if (entry.bus.isNotEmpty())
+                    return "bus only applies to scope \"bus\"";
+
+                break;
+
+            case PluginAutomationScope::bus:
+                if (entry.bus.trim().isEmpty())
+                    return "bus: missing or empty";
+
+                if (entry.trackIndex != 0)
+                    return "trackIndex only applies to scope \"track\"";
+
+                break;
+
+            case PluginAutomationScope::master:
+                if (entry.trackIndex != 0)
+                    return "trackIndex only applies to scope \"track\"";
+
+                if (entry.bus.isNotEmpty())
+                    return "bus only applies to scope \"bus\"";
+
+                break;
+        }
+
+        if (entry.isBuiltin())
+        {
+            if (rrs::builtin::find (entry.builtin) == nullptr)
+                return "unknown built-in \"" + entry.builtin + "\" (available: "
+                       + rrs::builtin::availableIds() + ")";
+
+            if (entry.vendor.isNotEmpty() || entry.name.isNotEmpty())
+                return "builtin cannot be combined with vendor/name";
+
+            if (entry.ordinal != 0)
+                return "ordinal only applies to an external plugin";
+
+            if (entry.index < 0)
+                return "index must be a non-negative integer";
+        }
+        else
+        {
+            if (entry.vendor.trim().isEmpty())
+                return "vendor: missing or empty";
+
+            if (entry.name.trim().isEmpty())
+                return "name: missing or empty";
+
+            if (entry.index != 0)
+                return "index only applies to a built-in effect";
+
+            if (entry.ordinal < 0)
+                return "ordinal must be a non-negative integer";
+        }
+
+        if (entry.paramId.trim().isEmpty())
+            return "paramId: missing or empty";
+
+        const auto pointsProblem = pluginAutomationPointsError (entry.points);
+
+        if (pointsProblem.isNotEmpty())
+            return "points: " + pointsProblem;
 
         return {};
     }
@@ -794,11 +1008,20 @@ namespace rrs::mixrecipe
                || ! recipe.pairAutomation.empty();
     }
 
-    /** The schema version `toJson` writes: 4 only when v4 data exists, else 3 when v3
-        data exists, else 2 when v2 data exists, else 1 (minimal version; v1/v2/v3
-        documents stay byte-identical). */
+    /** True when the recipe carries any v5-only field: `pluginAutomation[]`. */
+    inline bool needsVersion5 (const Recipe& recipe) noexcept
+    {
+        return ! recipe.pluginAutomation.empty();
+    }
+
+    /** The schema version `toJson` writes: 5 only when v5 data exists, else 4 when
+        v4 data exists, else 3 when v3 data exists, else 2 when v2 data exists, else
+        1 (minimal version; v1/v2/v3/v4 documents stay byte-identical). */
     inline int effectiveVersion (const Recipe& recipe) noexcept
     {
+        if (needsVersion5 (recipe))
+            return 5;
+
         if (needsVersion4 (recipe))
             return 4;
 
@@ -1744,6 +1967,63 @@ namespace rrs::mixrecipe
             root->setProperty ("pairAutomation", juce::var (pairAutomation));
         }
 
+        // v5: only non-empty curves are written; the writer emits version 5 when the
+        // list is non-empty (see effectiveVersion). `index`/`ordinal` are emitted only
+        // when non-zero (default 0); an empty `points` list is written as `[]`.
+        if (! recipe.pluginAutomation.empty())
+        {
+            juce::Array<juce::var> pluginAutomation;
+
+            for (auto& entry : recipe.pluginAutomation)
+            {
+                juce::DynamicObject::Ptr object (new juce::DynamicObject());
+                object->setProperty ("scope", pluginAutomationScopeName (entry.scope));
+
+                if (entry.scope == PluginAutomationScope::track)
+                    object->setProperty ("trackIndex", entry.trackIndex);
+                else if (entry.scope == PluginAutomationScope::bus)
+                    object->setProperty ("bus", entry.bus);
+
+                if (entry.isBuiltin())
+                {
+                    object->setProperty ("builtin", entry.builtin);
+
+                    if (entry.index > 0)
+                        object->setProperty ("index", entry.index);
+                }
+                else
+                {
+                    object->setProperty ("vendor", entry.vendor);
+                    object->setProperty ("name", entry.name);
+
+                    if (entry.ordinal > 0)
+                        object->setProperty ("ordinal", entry.ordinal);
+                }
+
+                object->setProperty ("paramId", entry.paramId);
+
+                juce::Array<juce::var> points;
+
+                for (auto& point : entry.points)
+                {
+                    juce::DynamicObject::Ptr pointObject (new juce::DynamicObject());
+                    pointObject->setProperty ("time", point.timeSeconds);
+                    pointObject->setProperty ("value", point.value);
+                    pointObject->setProperty ("curve", point.curve);
+                    points.add (juce::var (pointObject.get()));
+                }
+
+                object->setProperty ("points", juce::var (points));
+
+                if (entry.optional)
+                    object->setProperty ("optional", true);
+
+                pluginAutomation.add (juce::var (object.get()));
+            }
+
+            root->setProperty ("pluginAutomation", juce::var (pluginAutomation));
+        }
+
         if (! recipe.masterPlugins.empty())
         {
             juce::Array<juce::var> masterPlugins;
@@ -1757,7 +2037,7 @@ namespace rrs::mixrecipe
         return juce::JSON::toString (juce::var (root.get()), false);
     }
 
-    /** Strictly parses a v1/v2 recipe (internal entry point with a switch for nested
+    /** Strictly parses a v1..v5 recipe (internal entry point with a switch for nested
         `scenes` inside a scene body). */
     inline bool parseImpl (const juce::String& json, int numAudioTracks, Recipe& out,
                            juce::String& error,
@@ -1777,13 +2057,14 @@ namespace rrs::mixrecipe
                                        { "version", "masterGainDb", "tracks", "buses",
                                          "sends", "plugins", "clipPlugins", "clipEdits",
                                          "automation", "panAutomation", "masterAutomation",
-                                         "pairAutomation", "masterPlugins", "pluginsExact",
-                                         "scenes" })
+                                         "pairAutomation", "pluginAutomation", "masterPlugins",
+                                         "pluginsExact", "scenes" })
             : detail::firstUnknownKey (*root,
                                        { "version", "masterGainDb", "tracks", "buses",
                                          "sends", "plugins", "clipPlugins", "clipEdits",
                                          "automation", "panAutomation", "masterAutomation",
-                                         "pairAutomation", "masterPlugins", "pluginsExact" });
+                                         "pairAutomation", "pluginAutomation", "masterPlugins",
+                                         "pluginsExact" });
 
         if (unknown.isNotEmpty())
             return detail::setError (error, {}, "unknown key \"" + unknown + "\"");
@@ -1791,7 +2072,7 @@ namespace rrs::mixrecipe
         int version = 0;
 
         if (! root->hasProperty ("version"))
-            return detail::setError (error, "version", "missing (expected 1 .. 4)");
+            return detail::setError (error, "version", "missing (expected 1 .. 5)");
 
         if (! detail::readInteger (root->getProperty ("version"), version))
             return detail::setError (error, "version", "not an integer");
@@ -1821,6 +2102,9 @@ namespace rrs::mixrecipe
 
         if (root->hasProperty ("pairAutomation") && version < 4)
             return detail::setError (error, "pairAutomation", "requires version 4");
+
+        if (root->hasProperty ("pluginAutomation") && version < 5)
+            return detail::setError (error, "pluginAutomation", "requires version 5");
 
         if (root->hasProperty ("pluginsExact"))
         {
@@ -2531,6 +2815,308 @@ namespace rrs::mixrecipe
             }
         }
 
+        // --- pluginAutomation (v5: plugin parameter curves) -------------------------
+        if (root->hasProperty ("pluginAutomation"))
+        {
+            const auto pluginAutomation = root->getProperty ("pluginAutomation");
+
+            if (const auto* array = pluginAutomation.getArray())
+            {
+                if (array->size() > maxPluginAutomationEntries)
+                    return detail::setError (
+                        error, "pluginAutomation",
+                        "too many entries: " + juce::String (array->size()) + " (at most "
+                            + juce::String (maxPluginAutomationEntries) + ")");
+
+                std::set<juce::String> seenEntries;
+
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("pluginAutomation", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (
+                            *object,
+                            { "scope", "trackIndex", "bus", "builtin", "index", "vendor",
+                              "name", "ordinal", "paramId", "points", "optional" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    if (! object->hasProperty ("scope"))
+                        return detail::setError (
+                            error, where + ".scope",
+                            "missing (expected \"track\", \"bus\" or \"master\")");
+
+                    if (! object->getProperty ("scope").isString())
+                        return detail::setError (
+                            error, where + ".scope",
+                            "must be \"track\", \"bus\" or \"master\"");
+
+                    const auto scopeText = object->getProperty ("scope").toString().trim();
+                    PluginAutomationEntry entry;
+
+                    if (scopeText == "track")
+                        entry.scope = PluginAutomationScope::track;
+                    else if (scopeText == "bus")
+                        entry.scope = PluginAutomationScope::bus;
+                    else if (scopeText == "master")
+                        entry.scope = PluginAutomationScope::master;
+                    else
+                        return detail::setError (
+                            error, where + ".scope",
+                            "unknown scope \"" + scopeText
+                                + "\" (expected \"track\", \"bus\" or \"master\")");
+
+                    const bool hasTrackIndex = object->hasProperty ("trackIndex");
+                    const bool hasBus = object->hasProperty ("bus");
+
+                    if (entry.scope == PluginAutomationScope::track)
+                    {
+                        if (! hasTrackIndex)
+                            return detail::setError (
+                                error, where + ".trackIndex",
+                                "missing (scope \"track\" needs a 1-based trackIndex)");
+
+                        if (! detail::readInteger (object->getProperty ("trackIndex"),
+                                                   entry.trackIndex))
+                            return detail::setError (error, where + ".trackIndex",
+                                                     "missing or not an integer");
+
+                        if (! checkTrackNumber (entry.trackIndex, where + ".trackIndex"))
+                            return false;
+
+                        if (hasBus)
+                            return detail::setError (error, where + ".bus",
+                                                     "only applies to scope \"bus\"");
+                    }
+                    else if (entry.scope == PluginAutomationScope::bus)
+                    {
+                        if (hasTrackIndex)
+                            return detail::setError (error, where + ".trackIndex",
+                                                     "only applies to scope \"track\"");
+
+                        if (! hasBus)
+                            return detail::setError (
+                                error, where + ".bus",
+                                "missing (scope \"bus\" needs a bus name)");
+
+                        if (! object->getProperty ("bus").isString())
+                            return detail::setError (error, where + ".bus",
+                                                     "must be a string");
+
+                        entry.bus = object->getProperty ("bus").toString().trim();
+
+                        if (entry.bus.isEmpty())
+                            return detail::setError (error, where + ".bus",
+                                                     "missing or empty");
+                    }
+                    else
+                    {
+                        if (hasTrackIndex)
+                            return detail::setError (error, where + ".trackIndex",
+                                                     "only applies to scope \"track\"");
+
+                        if (hasBus)
+                            return detail::setError (error, where + ".bus",
+                                                     "only applies to scope \"bus\"");
+                    }
+
+                    const bool hasBuiltin = object->hasProperty ("builtin");
+                    const bool hasIndex = object->hasProperty ("index");
+                    const bool hasVendor = object->hasProperty ("vendor");
+                    const bool hasName = object->hasProperty ("name");
+                    const bool hasOrdinal = object->hasProperty ("ordinal");
+
+                    if (hasBuiltin && (hasVendor || hasName))
+                        return detail::setError (error, where,
+                                                 "builtin cannot be combined with vendor/name");
+
+                    if (hasBuiltin)
+                    {
+                        if (hasOrdinal)
+                            return detail::setError (error, where + ".ordinal",
+                                                     "only applies to an external plugin");
+
+                        if (! object->getProperty ("builtin").isString())
+                            return detail::setError (error, where + ".builtin",
+                                                     "must be a string");
+
+                        const auto typeId = object->getProperty ("builtin").toString().trim();
+
+                        if (typeId.isEmpty())
+                            return detail::setError (error, where + ".builtin",
+                                                     "missing or empty");
+
+                        if (rrs::builtin::find (typeId) == nullptr)
+                            return detail::setError (
+                                error, where + ".builtin",
+                                "unknown built-in \"" + typeId + "\" (available: "
+                                    + rrs::builtin::availableIds() + ")");
+
+                        entry.builtin = typeId;
+
+                        if (hasIndex)
+                        {
+                            int index = 0;
+
+                            if (! detail::readInteger (object->getProperty ("index"), index)
+                                || index < 0)
+                                return detail::setError (error, where + ".index",
+                                                         "must be a non-negative integer");
+
+                            entry.index = index;
+                        }
+                    }
+                    else if (hasVendor || hasName)
+                    {
+                        if (hasIndex)
+                            return detail::setError (error, where + ".index",
+                                                     "only applies to a built-in effect");
+
+                        if (! hasVendor)
+                            return detail::setError (error, where + ".vendor",
+                                                     "requires vendor and name");
+
+                        if (! hasName)
+                            return detail::setError (error, where + ".name",
+                                                     "requires vendor and name");
+
+                        if (! object->getProperty ("vendor").isString())
+                            return detail::setError (error, where + ".vendor",
+                                                     "must be a string");
+
+                        if (! object->getProperty ("name").isString())
+                            return detail::setError (error, where + ".name",
+                                                     "must be a string");
+
+                        entry.vendor = object->getProperty ("vendor").toString().trim();
+                        entry.name = object->getProperty ("name").toString().trim();
+
+                        if (entry.vendor.isEmpty())
+                            return detail::setError (error, where + ".vendor",
+                                                     "missing or empty");
+
+                        if (entry.name.isEmpty())
+                            return detail::setError (error, where + ".name",
+                                                     "missing or empty");
+
+                        if (hasOrdinal)
+                        {
+                            int ordinal = 0;
+
+                            if (! detail::readInteger (object->getProperty ("ordinal"),
+                                                       ordinal)
+                                || ordinal < 0)
+                                return detail::setError (
+                                    error, where + ".ordinal",
+                                    "must be a non-negative integer");
+
+                            entry.ordinal = ordinal;
+                        }
+                    }
+                    else if (hasIndex)
+                    {
+                        return detail::setError (error, where + ".index",
+                                                 "requires builtin");
+                    }
+                    else if (hasOrdinal)
+                    {
+                        return detail::setError (error, where + ".ordinal",
+                                                 "requires vendor and name");
+                    }
+                    else
+                    {
+                        return detail::setError (error, where,
+                                                 "needs either builtin or vendor + name");
+                    }
+
+                    if (! object->hasProperty ("paramId"))
+                        return detail::setError (error, where + ".paramId",
+                                                 "missing or not a string");
+
+                    if (! object->getProperty ("paramId").isString())
+                        return detail::setError (error, where + ".paramId",
+                                                 "must be a string");
+
+                    entry.paramId = object->getProperty ("paramId").toString().trim();
+
+                    if (entry.paramId.isEmpty())
+                        return detail::setError (error, where + ".paramId",
+                                                 "missing or empty");
+
+                    if (! object->hasProperty ("points"))
+                        return detail::setError (error, where + ".points",
+                                                 "missing (an empty list clears the curve)");
+
+                    {
+                        const auto pointsVar = object->getProperty ("points");
+
+                        if (const auto* pointArray = pointsVar.getArray();
+                            pointArray != nullptr
+                            && pointArray->size() > maxPluginAutomationPoints)
+                            return detail::setError (
+                                error, where + ".points",
+                                "too many points: " + juce::String (pointArray->size())
+                                    + " (at most "
+                                    + juce::String (maxPluginAutomationPoints)
+                                    + " per plugin parameter curve)");
+                    }
+
+                    if (! detail::readAutomationPoints (
+                            object->getProperty ("points"), where + ".points", "value", 0.0,
+                            1.0, entry.points, &PluginAutomationPoint::value, error))
+                        return false;
+
+                    if (object->hasProperty ("optional"))
+                    {
+                        const auto flag = object->getProperty ("optional");
+
+                        if (! flag.isBool())
+                            return detail::setError (error, where + ".optional",
+                                                     "must be true or false");
+
+                        entry.optional = (bool) flag;
+                    }
+
+                    // One entry per (scope, target, plugin identity, paramId): a
+                    // duplicate would silently drop the other curve.
+                    juce::String scopeKey;
+
+                    if (entry.scope == PluginAutomationScope::track)
+                        scopeKey = "track\x1f" + juce::String (entry.trackIndex);
+                    else if (entry.scope == PluginAutomationScope::bus)
+                        scopeKey = "bus\x1f" + entry.bus;
+                    else
+                        scopeKey = "master";
+
+                    const auto pluginKey = entry.isBuiltin()
+                                               ? "builtin\x1f" + entry.builtin + "\x1f"
+                                                     + juce::String (entry.index)
+                                               : "external\x1f" + entry.vendor + "\x1f"
+                                                     + entry.name + "\x1f"
+                                                     + juce::String (entry.ordinal);
+
+                    if (! seenEntries.insert (scopeKey + "\x1f" + pluginKey + "\x1f"
+                                              + entry.paramId)
+                               .second)
+                        return detail::setError (
+                            error, where,
+                            "duplicate pluginAutomation entry for the same scope, plugin "
+                            "and paramId");
+
+                    out.pluginAutomation.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "pluginAutomation", "must be an array");
+            }
+        }
+
         // --- masterPlugins (master bus: built-ins in v1, built-ins + external v2) ---
         if (root->hasProperty ("masterPlugins"))
         {
@@ -2744,7 +3330,7 @@ namespace rrs::mixrecipe
         return true;
     }
 
-    /** Strictly parses a v1/v2 recipe. `numAudioTracks` is the session's track count the
+    /** Strictly parses a v1..v5 recipe. `numAudioTracks` is the session's track count the
         1-based indices are checked against. Returns false with `error` set to
         "<field>: <what>" (never partially applied — the caller parses first).
         `regions` (in timeline order) resolves `scenes[].region`; a recipe without

@@ -34227,3 +34227,691 @@ TEST_CASE ("automation: plugin parameter curves change the render (measured >= 1
     session.close();
     dir.deleteRecursively();
 }
+
+// P2-2c (FR-AUT-7/8): recipe v5 pluginAutomation[] — plugin parameter curves on a
+// track's built-in and external effects, a cue-mix return and the master: apply,
+// capture (optional: true, normalized values), idempotent repeat, exact same-curve
+// no-op, exact keep-set (a plugin with a curve survives a pluginsExact snapshot),
+// persist=false, clear, missing plugin/parameter policy, duplicates and reopen.
+TEST_CASE ("mix recipe v5: pluginAutomation applies, captures, clears, persist=false, exact and reopen (P2-2c)")
+{
+    auto dir = scratchDirectory ("recipe-v5-plugin-automation");
+    const auto editFile = dir.getChildFile ("V5PluginAutomation.tracktionedit");
+
+    AudioEngine audio (false);
+    auto& pm = audio.engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Auto Gain")
+            return std::make_unique<TestAutomationGainPlugin>();
+
+        return nullptr;
+    };
+    pm.knownPluginList.addType (automationGainDescription());
+
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+    const int trackNumber = audioTrack + 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (audioTrack, "delay", error));
+    REQUIRE (session.insertPlugin (audioTrack, automationGainDescription(), -1));
+    const int busIndex = session.createCueMix ("Reverb");
+    REQUIRE (busIndex >= 0);
+    const int returnTrack = session.getCueMix (busIndex).returnTrackIndex;
+    REQUIRE (returnTrack >= 0);
+    REQUIRE (session.insertBuiltinPlugin (returnTrack, "lowpass", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+    rrs::PluginHost host (audio.engine());
+
+    Session::PluginParameterTarget delayTarget;
+    delayTarget.master = false;
+    delayTarget.trackIndex = audioTrack;
+    delayTarget.builtin = true;
+    delayTarget.typeId = "delay";
+    delayTarget.pluginIndex = 0;
+    delayTarget.paramID = "mix proportion";
+
+    Session::PluginParameterTarget gainTarget;
+    gainTarget.master = false;
+    gainTarget.trackIndex = audioTrack;
+    gainTarget.builtin = false;
+    gainTarget.vendor = "RAW Radio";
+    gainTarget.name = "RRS Test Auto Gain";
+    gainTarget.pluginIndex = 0;
+    gainTarget.paramID = "gain";
+
+    Session::PluginParameterTarget returnTarget;
+    returnTarget.master = false;
+    returnTarget.trackIndex = returnTrack;
+    returnTarget.builtin = true;
+    returnTarget.typeId = "lowpass";
+    returnTarget.pluginIndex = 0;
+    returnTarget.paramID = "frequency";
+
+    Session::PluginParameterTarget masterTarget;
+    masterTarget.master = true;
+    masterTarget.trackIndex = -1;
+    masterTarget.builtin = true;
+    masterTarget.typeId = "compressor";
+    masterTarget.pluginIndex = 0;
+    masterTarget.paramID = "output gain";
+
+    const auto delayPoints = juce::String (
+        R"([ { "time": 0.0, "value": 0.25 }, { "time": 1.0, "value": 0.75, "curve": 0.25 } ])");
+    const auto gainPoints = juce::String (
+        R"([ { "time": 0.0, "value": 0.2 }, { "time": 2.0, "value": 0.8 } ])");
+    const auto returnPoints = juce::String (R"([ { "time": 0.0, "value": 0.5 } ])");
+    const auto masterPoints = juce::String (
+        R"([ { "time": 0.0, "value": 0.25 }, { "time": 1.0, "value": 0.75 } ])");
+
+    auto recipeJson = [trackNumber] (const juce::String& delayPts, const juce::String& gainPts,
+                                     const juce::String& returnPts, const juce::String& masterPts,
+                                     bool exact = false)
+    {
+        auto json = juce::String ("{ \"version\": 5");
+
+        if (exact)
+            json += ", \"pluginsExact\": true";
+
+        json += ", \"pluginAutomation\": [ ";
+        json += "{ \"scope\": \"track\", \"trackIndex\": " + juce::String (trackNumber)
+                + ", \"builtin\": \"delay\", \"paramId\": \"mix proportion\", \"points\": "
+                + delayPts + " }, ";
+        json += "{ \"scope\": \"track\", \"trackIndex\": " + juce::String (trackNumber)
+                + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Auto Gain\", "
+                  "\"paramId\": \"gain\", \"points\": "
+                + gainPts + " }, ";
+        json += "{ \"scope\": \"bus\", \"bus\": \"Reverb\", \"builtin\": \"lowpass\", "
+                  "\"paramId\": \"frequency\", \"points\": "
+                + returnPts + " }, ";
+        json += "{ \"scope\": \"master\", \"builtin\": \"compressor\", "
+                  "\"paramId\": \"output gain\", \"points\": "
+                + masterPts + " } ] }";
+        return json;
+    };
+
+    auto parseRecipe = [&] (const juce::String& json)
+    {
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+        REQUIRE (rrs::mixrecipe::parse (json, session.getNumAudioTracks(), recipe, parseError));
+        INFO (parseError.toStdString());
+        return recipe;
+    };
+
+    auto applyJson = [&] (const juce::String& json, bool persist = true)
+    {
+        rrs::mixrecipe::ApplyOptions options;
+        options.persist = persist;
+        return rrs::mixrecipe::apply (session, parseRecipe (json), host, options);
+    };
+
+    const auto baselineJson = recipeJson (delayPoints, gainPoints, returnPoints, masterPoints);
+
+    // --- apply: all four curves, one save, one undo per curve --------------------
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto outcome = applyJson (baselineJson);
+    INFO (outcome.errors.joinIntoString ("\n").toStdString());
+    INFO (outcome.warnings.joinIntoString ("\n").toStdString());
+    REQUIRE (outcome.ok);
+    CHECK (outcome.pluginAutomation == 4);
+    CHECK (outcome.tracks == 0);
+    CHECK (outcome.plugins == 0);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Plugin parameter automation");
+
+    {
+        const auto curve = session.getPluginParameterAutomation (delayTarget);
+        REQUIRE (curve.size() == 2);
+        CHECK (curve[0].value == doctest::Approx (0.25f).epsilon (0.001));
+        CHECK (curve[1].value == doctest::Approx (0.75f).epsilon (0.001));
+        CHECK (curve[1].curve == doctest::Approx (0.25f).epsilon (0.001));
+    }
+    {
+        const auto curve = session.getPluginParameterAutomation (gainTarget);
+        REQUIRE (curve.size() == 2);
+        CHECK (curve[0].value == doctest::Approx (0.2f).epsilon (0.001));
+        CHECK (curve[1].value == doctest::Approx (0.8f).epsilon (0.001));
+    }
+    {
+        const auto curve = session.getPluginParameterAutomation (returnTarget);
+        REQUIRE (curve.size() == 1);
+        CHECK (curve[0].value == doctest::Approx (0.5f).epsilon (0.001));
+    }
+    {
+        const auto curve = session.getPluginParameterAutomation (masterTarget);
+        REQUIRE (curve.size() == 2);
+        CHECK (curve[0].value == doctest::Approx (0.25f).epsilon (0.001));
+        CHECK (curve[1].value == doctest::Approx (0.75f).epsilon (0.001));
+    }
+
+    // --- capture: v5, all entries optional, normalized values --------------------
+    juce::String captured;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+    INFO (error.toStdString());
+    INFO (captured.toStdString());
+    CHECK (captured.contains ("\"version\": 5"));
+    CHECK (captured.contains ("\"pluginAutomation\""));
+
+    rrs::mixrecipe::Recipe capturedRecipe;
+    juce::String capturedParseError;
+    REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(), capturedRecipe,
+                                         capturedParseError));
+    INFO (capturedParseError.toStdString());
+    CHECK (capturedRecipe.version == 5);
+    REQUIRE (capturedRecipe.pluginAutomation.size() == 4);
+
+    int trackBuiltinCount = 0;
+    int trackExternalCount = 0;
+    int busCount = 0;
+    int masterCount = 0;
+
+    for (auto& entry : capturedRecipe.pluginAutomation)
+    {
+        CHECK (entry.optional);
+
+        if (entry.scope == rrs::mixrecipe::PluginAutomationScope::track)
+        {
+            CHECK (entry.trackIndex == trackNumber);
+
+            if (entry.isBuiltin())
+            {
+                ++trackBuiltinCount;
+                CHECK (entry.builtin == "delay");
+                CHECK (entry.paramId == "mix proportion");
+                REQUIRE (entry.points.size() == 2);
+                CHECK (entry.points[1].value == doctest::Approx (0.75).epsilon (1e-4));
+                CHECK (entry.points[1].curve == doctest::Approx (0.25).epsilon (1e-4));
+            }
+            else
+            {
+                ++trackExternalCount;
+                CHECK (entry.vendor == "RAW Radio");
+                CHECK (entry.name == "RRS Test Auto Gain");
+                CHECK (entry.ordinal == 0);
+                CHECK (entry.paramId == "gain");
+                REQUIRE (entry.points.size() == 2);
+                CHECK (entry.points[1].value == doctest::Approx (0.8).epsilon (1e-4));
+            }
+        }
+        else if (entry.scope == rrs::mixrecipe::PluginAutomationScope::bus)
+        {
+            ++busCount;
+            CHECK (entry.bus == "Reverb");
+            CHECK (entry.builtin == "lowpass");
+            CHECK (entry.paramId == "frequency");
+        }
+        else
+        {
+            ++masterCount;
+            CHECK (entry.builtin == "compressor");
+            CHECK (entry.paramId == "output gain");
+            REQUIRE (entry.points.size() == 2);
+            CHECK (entry.points[1].value == doctest::Approx (0.75).epsilon (1e-4));
+        }
+    }
+
+    CHECK (trackBuiltinCount == 1);
+    CHECK (trackExternalCount == 1);
+    CHECK (busCount == 1);
+    CHECK (masterCount == 1);
+
+    // --- sparse repeat is idempotent (same curves, one save) ---------------------
+    {
+        const auto savesBeforeRepeat = session.getSaveInvocationCountForTest();
+        const auto repeated = applyJson (baselineJson);
+        REQUIRE (repeated.ok);
+        CHECK (repeated.pluginAutomation == 4);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeRepeat + 1);
+        CHECK (session.getPluginParameterAutomation (delayTarget).size() == 2);
+        CHECK (session.getPluginParameterAutomation (gainTarget).size() == 2);
+        CHECK (session.getPluginParameterAutomation (returnTarget).size() == 1);
+        CHECK (session.getPluginParameterAutomation (masterTarget).size() == 2);
+    }
+
+    // --- exact snapshot of the same curves: keep-set protects every plugin with a
+    //     curve; same curves are a no-op (no transaction, no save) ----------------
+    {
+        const auto savesBeforeExact = session.getSaveInvocationCountForTest();
+        const auto undoBeforeExact = session.getUndoDescription();
+        const auto exactOutcome = applyJson (
+            recipeJson (delayPoints, gainPoints, returnPoints, masterPoints, true));
+        INFO (exactOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (exactOutcome.ok);
+        CHECK (exactOutcome.pluginAutomation == 0);
+        CHECK (exactOutcome.pluginsRemoved == 0);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeExact);
+        CHECK (session.getUndoDescription() == undoBeforeExact);
+        CHECK (session.getTrackBuiltinPlugins (audioTrack).size() == 1);
+        CHECK (session.getTrackPlugins (audioTrack).size() == 1);
+        CHECK (session.getMasterBuiltinPlugins().size() == 1);
+        CHECK (session.getPluginParameterAutomation (delayTarget).size() == 2);
+        CHECK (session.getMasterPluginAutomatableParameters (true, 0).size() > 0);
+    }
+
+    // ... a plugin WITHOUT a curve is still removed by the exact snapshot, while the
+    //     curved plugin stays.
+    {
+        REQUIRE (session.insertBuiltinPlugin (audioTrack, "eq", error));
+        CHECK (session.getTrackBuiltinPlugins (audioTrack).size() == 2);
+
+        const auto savesBeforeRemove = session.getSaveInvocationCountForTest();
+        const auto exactOutcome = applyJson (
+            recipeJson (delayPoints, gainPoints, returnPoints, masterPoints, true));
+        INFO (exactOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (exactOutcome.ok);
+        CHECK (exactOutcome.pluginAutomation == 0);
+        CHECK (exactOutcome.pluginsRemoved == 1);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeRemove + 1);
+
+        const auto builtins = session.getTrackBuiltinPlugins (audioTrack);
+        REQUIRE (builtins.size() == 1);
+        CHECK (builtins[0].typeId == "delay");
+        CHECK (session.getTrackPlugins (audioTrack).size() == 1);
+        const auto curve = session.getPluginParameterAutomation (delayTarget);
+        REQUIRE (curve.size() == 2);
+        CHECK (curve[1].value == doctest::Approx (0.75f).epsilon (0.001));
+    }
+
+    // ... an exact snapshot with `plugins[]` (a different desired plugin) keeps the
+    //     curved plugin and inserts the listed one.
+    {
+        const auto exactWithPlugins = juce::String ("{ \"version\": 5, \"pluginsExact\": true, ")
+                                        + "\"plugins\": [ { \"trackIndex\": "
+                                        + juce::String (trackNumber)
+                                        + ", \"builtin\": \"reverb\" } ], "
+                                          "\"pluginAutomation\": [ "
+                                        + "{ \"scope\": \"track\", \"trackIndex\": "
+                                        + juce::String (trackNumber)
+                                        + ", \"builtin\": \"delay\", \"paramId\": \"mix proportion\", \"points\": "
+                                        + delayPoints + " }, "
+                                        + "{ \"scope\": \"track\", \"trackIndex\": "
+                                        + juce::String (trackNumber)
+                                        + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Auto Gain\", \"paramId\": \"gain\", \"points\": "
+                                        + gainPoints + " }, "
+                                        + "{ \"scope\": \"master\", \"builtin\": \"compressor\", \"paramId\": \"output gain\", \"points\": "
+                                        + masterPoints + " } ] }";
+        const auto exactOutcome = applyJson (exactWithPlugins);
+        INFO (exactOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (exactOutcome.ok);
+        CHECK (exactOutcome.pluginAutomation == 0);
+        CHECK (exactOutcome.plugins == 1);
+
+        const auto builtins = session.getTrackBuiltinPlugins (audioTrack);
+        REQUIRE (builtins.size() == 2);
+        CHECK (builtins[0].typeId == "delay");
+        CHECK (builtins[1].typeId == "reverb");
+        CHECK (session.getTrackPlugins (audioTrack).size() == 1);
+        CHECK (session.getPluginParameterAutomation (delayTarget).size() == 2);
+        CHECK (session.getPluginParameterAutomation (gainTarget).size() == 2);
+    }
+
+    // --- a changed exact curve applies and writes ONCE; unchanged curves skipped,
+    //     and the un-curved reverb is still removed by the exact chain snapshot ---
+    {
+        const auto changedDelay = juce::String (
+            R"([ { "time": 0.0, "value": 0.1 }, { "time": 2.0, "value": 0.9 } ])");
+        const auto savesBeforeChanged = session.getSaveInvocationCountForTest();
+        const auto exactChangedOutcome = applyJson (
+            recipeJson (changedDelay, gainPoints, returnPoints, masterPoints, true));
+        INFO (exactChangedOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (exactChangedOutcome.ok);
+        CHECK (exactChangedOutcome.pluginAutomation == 1);
+        CHECK (exactChangedOutcome.pluginsRemoved == 1);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeChanged + 1);
+
+        const auto curve = session.getPluginParameterAutomation (delayTarget);
+        REQUIRE (curve.size() == 2);
+        CHECK (curve[0].value == doctest::Approx (0.1f).epsilon (0.001));
+        CHECK (curve[1].value == doctest::Approx (0.9f).epsilon (0.001));
+        CHECK (session.getPluginParameterAutomation (gainTarget).size() == 2);
+        CHECK (session.getPluginParameterAutomation (masterTarget).size() == 2);
+        CHECK (session.getTrackBuiltinPlugins (audioTrack).size() == 1);
+    }
+
+    // --- persist=false: live curves change, no save, file bytes untouched --------
+    {
+        REQUIRE (session.save());
+        const auto bytesBeforeTransient = editFile.loadFileAsString();
+        const auto savesBeforeTransient = session.getSaveInvocationCountForTest();
+        const auto transient = applyJson (baselineJson, /*persist*/ false);
+        INFO (transient.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (transient.ok);
+        CHECK (transient.pluginAutomation == 4);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeTransient);
+        std::this_thread::sleep_for (std::chrono::milliseconds (30));
+        CHECK (editFile.loadFileAsString() == bytesBeforeTransient);
+
+        const auto curve = session.getPluginParameterAutomation (delayTarget);
+        REQUIRE (curve.size() == 2);
+        CHECK (curve[0].value == doctest::Approx (0.25f).epsilon (0.001));
+        CHECK (curve[1].value == doctest::Approx (0.75f).epsilon (0.001));
+
+        // Persist the baseline once more for the next steps.
+        const auto restored = applyJson (baselineJson);
+        REQUIRE (restored.ok);
+        CHECK (restored.pluginAutomation == 4);
+    }
+
+    // --- empty points clear; an exact repeat of the clear is a no-op -------------
+    {
+        const auto emptyPoints = juce::String ("[]");
+        const auto clearJson = recipeJson (emptyPoints, emptyPoints, emptyPoints, emptyPoints);
+        const auto savesBeforeClear = session.getSaveInvocationCountForTest();
+        const auto clearOutcome = applyJson (clearJson);
+        INFO (clearOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (clearOutcome.ok);
+        CHECK (clearOutcome.pluginAutomation == 4);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeClear + 1);
+        CHECK (session.getPluginParameterAutomation (delayTarget).empty());
+        CHECK (session.getPluginParameterAutomation (gainTarget).empty());
+        CHECK (session.getPluginParameterAutomation (returnTarget).empty());
+        CHECK (session.getPluginParameterAutomation (masterTarget).empty());
+
+        const auto clearExactJson = recipeJson (emptyPoints, emptyPoints, emptyPoints,
+                                                emptyPoints, /*exact*/ true);
+        const auto savesBeforeClearExact = session.getSaveInvocationCountForTest();
+        const auto clearExactOutcome = applyJson (clearExactJson);
+        INFO (clearExactOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (clearExactOutcome.ok);
+        CHECK (clearExactOutcome.pluginAutomation == 0);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeClearExact);
+        CHECK (session.getPluginParameterAutomation (delayTarget).empty());
+        CHECK (session.getTrackPlugins (audioTrack).size() == 1);
+        CHECK (session.getTrackBuiltinPlugins (audioTrack).size() == 1);
+
+        const auto restoreOutcome = applyJson (baselineJson);
+        REQUIRE (restoreOutcome.ok);
+        CHECK (restoreOutcome.pluginAutomation == 4);
+        CHECK (session.getPluginParameterAutomation (delayTarget).size() == 2);
+    }
+
+    // --- missing plugin / parameter: optional = warning + skip; required = error
+    //     BEFORE any mutation (masterGainDb in the same recipe must NOT land) -----
+    {
+        const auto savesBeforeOptional = session.getSaveInvocationCountForTest();
+
+        // Optional missing built-in plugin.
+        const auto optionalPlugin = applyJson (
+            R"({ "version": 5, "pluginAutomation": [ { "scope": "track", "trackIndex": 1,
+                 "builtin": "reverb", "paramId": "room size", "points": [], "optional": true } ] })");
+        REQUIRE (optionalPlugin.ok);
+        CHECK (optionalPlugin.pluginAutomation == 0);
+        CHECK (optionalPlugin.warnings.joinIntoString ("\n").contains ("is not in the chain"));
+
+        // Optional missing parameter on an existing plugin.
+        const auto optionalParam = applyJson (
+            juce::String ("{ \"version\": 5, \"pluginAutomation\": [ { \"scope\": \"track\", "
+                          "\"trackIndex\": ")
+            + juce::String (trackNumber)
+            + R"(, "builtin": "delay", "paramId": "nope", "points": [ { "time": 0.0, "value": 0.5 } ], "optional": true } ] })");
+        REQUIRE (optionalParam.ok);
+        CHECK (optionalParam.pluginAutomation == 0);
+        CHECK (optionalParam.warnings.joinIntoString ("\n").contains ("no such parameter"));
+        CHECK (session.getPluginParameterAutomation (delayTarget).size() == 2);
+
+        // A sparse recipe naming pluginAutomation is a form recipe: it saves once
+        // per successful apply even when every optional entry was skipped.
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeOptional + 2);
+
+        REQUIRE (session.save());
+        const auto bytesAfterOptional = editFile.loadFileAsString();
+        const auto savesBeforeRequired = session.getSaveInvocationCountForTest();
+
+        // Required missing built-in plugin + a master gain that must not land.
+        const auto requiredPlugin = applyJson (
+            R"({ "version": 5, "masterGainDb": -2.0, "pluginAutomation": [
+                 { "scope": "track", "trackIndex": 1, "builtin": "reverb",
+                   "paramId": "room size", "points": [] } ] })");
+        CHECK_FALSE (requiredPlugin.ok);
+        CHECK (requiredPlugin.errors.joinIntoString ("\n").contains ("is not in the chain"));
+        CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+
+        // Required missing external plugin.
+        const auto requiredExternal = applyJson (
+            R"({ "version": 5, "masterGainDb": -2.0, "pluginAutomation": [
+                 { "scope": "master", "vendor": "NoSuchVendor", "name": "NoSuchPlugin",
+                   "paramId": "gain", "points": [] } ] })");
+        CHECK_FALSE (requiredExternal.ok);
+        CHECK (requiredExternal.errors.joinIntoString ("\n").contains ("is not in the chain"));
+        CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+
+        // Required missing parameter on an existing plugin.
+        const auto requiredParam = applyJson (
+            juce::String ("{ \"version\": 5, \"masterGainDb\": -2.0, \"pluginAutomation\": [ "
+                          "{ \"scope\": \"track\", \"trackIndex\": ")
+            + juce::String (trackNumber)
+            + R"(, "builtin": "delay", "paramId": "nope", "points": [] } ] })");
+        CHECK_FALSE (requiredParam.ok);
+        CHECK (requiredParam.errors.joinIntoString ("\n").contains ("no such parameter"));
+        CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeRequired);
+        std::this_thread::sleep_for (std::chrono::milliseconds (30));
+        CHECK (editFile.loadFileAsString() == bytesAfterOptional);
+    }
+
+    // --- duplicate hand-built entries are refused before any mutation ------------
+    {
+        rrs::mixrecipe::Recipe duplicate;
+        duplicate.version = 5;
+        duplicate.masterGainDb = -3.0;
+
+        rrs::mixrecipe::PluginAutomationEntry entry;
+        entry.scope = rrs::mixrecipe::PluginAutomationScope::track;
+        entry.trackIndex = trackNumber;
+        entry.builtin = "delay";
+        entry.paramId = "mix proportion";
+        entry.points = { { 0.0, 0.5, 0.0 } };
+        duplicate.pluginAutomation = { entry, entry };
+
+        const auto savesBeforeDuplicate = session.getSaveInvocationCountForTest();
+        const auto duplicateOutcome = rrs::mixrecipe::apply (session, duplicate, host);
+        CHECK_FALSE (duplicateOutcome.ok);
+        CHECK (duplicateOutcome.errors.joinIntoString ("\n").contains ("duplicate"));
+        CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeDuplicate);
+        CHECK (session.getPluginParameterAutomation (delayTarget).size() == 2);
+    }
+
+    // --- reopen: the curves live in the Edit ------------------------------------
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+
+    Session::PluginParameterTarget reopenedDelay = delayTarget;
+    Session::PluginParameterTarget reopenedGain = gainTarget;
+    Session::PluginParameterTarget reopenedMaster = masterTarget;
+    Session::PluginParameterTarget reopenedReturn = returnTarget;
+
+    for (int cue = 0; cue < reopened.getNumCueMixes(); ++cue)
+        if (reopened.getCueMix (cue).name == "Reverb")
+            reopenedReturn.trackIndex = reopened.getCueMix (cue).returnTrackIndex;
+
+    {
+        const auto curve = reopened.getPluginParameterAutomation (reopenedDelay);
+        REQUIRE (curve.size() == 2);
+        CHECK (curve[0].value == doctest::Approx (0.25f).epsilon (0.001));
+        CHECK (curve[1].value == doctest::Approx (0.75f).epsilon (0.001));
+        CHECK (curve[1].curve == doctest::Approx (0.25f).epsilon (0.001));
+    }
+    {
+        const auto curve = reopened.getPluginParameterAutomation (reopenedGain);
+        REQUIRE (curve.size() == 2);
+        CHECK (curve[1].value == doctest::Approx (0.8f).epsilon (0.001));
+    }
+    {
+        const auto curve = reopened.getPluginParameterAutomation (reopenedReturn);
+        REQUIRE (curve.size() == 1);
+        CHECK (curve[0].value == doctest::Approx (0.5f).epsilon (0.001));
+    }
+    {
+        const auto curve = reopened.getPluginParameterAutomation (reopenedMaster);
+        REQUIRE (curve.size() == 2);
+        CHECK (curve[1].value == doctest::Approx (0.75f).epsilon (0.001));
+    }
+
+    reopened.close();
+
+    pm.createPluginInstance = previousFactory;
+    dir.deleteRecursively();
+}
+
+// P2-2c (FR-AUT-7/8): a v5 region scene with pluginAutomation applies through
+// RegionSceneGuard/applyMixSceneToSession and is restored from the exact snapshot
+// (which carries pluginAutomation[] too), writing nothing to the Edit (persist=false).
+TEST_CASE ("mix recipe v5: region scene with plugin automation applies and restores (P2-2c)")
+{
+    auto dir = scratchDirectory ("recipe-v5-region-scene");
+    const auto editFile = dir.getChildFile ("V5RegionScene.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+    const int trackNumber = audioTrack + 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (audioTrack, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+    Session::PluginParameterTarget delayTarget;
+    delayTarget.master = false;
+    delayTarget.trackIndex = audioTrack;
+    delayTarget.builtin = true;
+    delayTarget.typeId = "delay";
+    delayTarget.pluginIndex = 0;
+    delayTarget.paramID = "mix proportion";
+
+    Session::PluginParameterTarget masterTarget;
+    masterTarget.master = true;
+    masterTarget.trackIndex = -1;
+    masterTarget.builtin = true;
+    masterTarget.typeId = "compressor";
+    masterTarget.pluginIndex = 0;
+    masterTarget.paramID = "output gain";
+
+    // Base mix: delay 0.25..0.75, master 0.2.
+    REQUIRE (session.setPluginParameterAutomation (
+        delayTarget, { { 0.0, 0.25f, 0.0f }, { 1.0, 0.75f, 0.0f } }, error));
+    REQUIRE (session.setPluginParameterAutomation (masterTarget,
+                                                   { { 0.0, 0.2f, 0.0f } }, error));
+
+    REQUIRE (session.addRegion (0.1, 0.9));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    const auto sceneJson = juce::String ("{ \"version\": 5, \"pluginAutomation\": [ ")
+                           + "{ \"scope\": \"track\", \"trackIndex\": "
+                           + juce::String (trackNumber)
+                           + ", \"builtin\": \"delay\", \"paramId\": \"mix proportion\", "
+                             "\"points\": [ { \"time\": 0.0, \"value\": 0.8 } ] }, "
+                           + "{ \"scope\": \"master\", \"builtin\": \"compressor\", "
+                             "\"paramId\": \"output gain\", \"points\": [ { \"time\": 0.0, \"value\": 0.6 } ] } "
+                               "] }";
+    REQUIRE (session.setMixScene (regionId, sceneJson, error));
+    INFO (error.toStdString());
+    CHECK (session.getMixSceneRecipeJson (regionId).contains ("pluginAutomation"));
+
+    REQUIRE (session.save());
+    const auto bytesBeforeGuard = editFile.loadFileAsString();
+
+    // Full exact snapshot (RegionSceneGuard's capture options) carries the curves.
+    {
+        CaptureOptions options;
+        options.fullChains = true;
+        juce::String snapshotJson;
+        REQUIRE (session.captureMixStateAsRecipeJson (snapshotJson, error, nullptr, options));
+        INFO (snapshotJson.toStdString());
+        CHECK (snapshotJson.contains ("\"version\": 5"));
+        CHECK (snapshotJson.contains ("\"pluginsExact\": true"));
+        CHECK (snapshotJson.contains ("\"pluginAutomation\""));
+
+        rrs::mixrecipe::Recipe snapshot;
+        juce::String snapshotError;
+        REQUIRE (rrs::mixrecipe::parseScene (snapshotJson, session.getNumAudioTracks(),
+                                             snapshot, snapshotError));
+        CHECK (snapshot.version == 5);
+        CHECK (snapshot.pluginAutomation.size() == 2);
+
+        for (auto& entry : snapshot.pluginAutomation)
+            CHECK (entry.optional);
+    }
+
+    // --- RegionSceneGuard: apply the scene (persist=false), then restore --------
+    {
+        const auto savesBeforeGuard = session.getSaveInvocationCountForTest();
+        rrs::regionexport::RegionSceneGuard guard (session);
+        REQUIRE (guard.prepare (regionId, error, /*applyScenes*/ true, /*persist*/ false));
+        INFO (error.toStdString());
+        CHECK (guard.hasScene());
+
+        {
+            const auto curve = session.getPluginParameterAutomation (delayTarget);
+            REQUIRE (curve.size() == 1);
+            CHECK (curve[0].value == doctest::Approx (0.8f).epsilon (0.001));
+        }
+        {
+            const auto curve = session.getPluginParameterAutomation (masterTarget);
+            REQUIRE (curve.size() == 1);
+            CHECK (curve[0].value == doctest::Approx (0.6f).epsilon (0.001));
+        }
+        CHECK (session.getTrackBuiltinPlugins (audioTrack).size() == 1);
+        CHECK (session.getMasterBuiltinPlugins().size() == 1);
+
+        REQUIRE (guard.restore (error));
+        INFO (error.toStdString());
+
+        {
+            const auto curve = session.getPluginParameterAutomation (delayTarget);
+            REQUIRE (curve.size() == 2);
+            CHECK (curve[0].value == doctest::Approx (0.25f).epsilon (0.001));
+            CHECK (curve[1].value == doctest::Approx (0.75f).epsilon (0.001));
+        }
+        {
+            const auto curve = session.getPluginParameterAutomation (masterTarget);
+            REQUIRE (curve.size() == 1);
+            CHECK (curve[0].value == doctest::Approx (0.2f).epsilon (0.001));
+        }
+        CHECK (session.getTrackBuiltinPlugins (audioTrack).size() == 1);
+        CHECK (session.getMasterBuiltinPlugins().size() == 1);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeGuard);
+        std::this_thread::sleep_for (std::chrono::milliseconds (30));
+        CHECK (editFile.loadFileAsString() == bytesBeforeGuard);
+    }
+
+    // --- applyMixSceneToSession directly (persist) and restore the base curves ---
+    REQUIRE (session.applyMixSceneToSession (regionId, error, /*persist*/ true));
+    {
+        const auto curve = session.getPluginParameterAutomation (delayTarget);
+        REQUIRE (curve.size() == 1);
+        CHECK (curve[0].value == doctest::Approx (0.8f).epsilon (0.001));
+    }
+
+    REQUIRE (session.setPluginParameterAutomation (
+        delayTarget, { { 0.0, 0.25f, 0.0f }, { 1.0, 0.75f, 0.0f } }, error));
+    REQUIRE (session.setPluginParameterAutomation (masterTarget,
+                                                   { { 0.0, 0.2f, 0.0f } }, error));
+
+    // A v5 scene body is accepted by the strict parser; a malformed one is refused.
+    CHECK (session.setMixScene (regionId, sceneJson, error));
+    CHECK_FALSE (session.setMixScene (regionId, R"({ "version": 5, "pluginAutomation": [
+                  { "scope": "master", "builtin": "delay", "paramId": "x", "points": [],
+                    "bogus": 1 } ] })",
+                                      error));
+
+    session.close();
+    dir.deleteRecursively();
+}

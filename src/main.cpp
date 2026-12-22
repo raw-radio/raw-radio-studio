@@ -98,10 +98,10 @@ namespace
     //                                         no session is needed.
     //     `--measure <file.wav>`              stream a WAV through the engine's loudness
     //                                         meter and print the readings as JSON.
-    //     `--apply-mix <file.json>`           with `--open-project`: apply a v1/v2/v3/v4
+    //     `--apply-mix <file.json>`           with `--open-project`: apply a v1..v5
     //                                         mix recipe (faders, pans, mute/solo, cue
     //                                         buses + sends, plugin inserts, master
-    //                                         gain, automation) through the Session API; prints
+    //                                         gain, automation, plugin automation) through the Session API; prints
     //                                         `mix applied: N tracks, M buses, ...`
     //                                         (exit 1 on a refusal, 2 on a bad JSON).
     //     `--export-session <file.wav> [--normalise-lufs <x>] [--true-peak <x>] [--plain-render]`
@@ -3190,9 +3190,9 @@ int main (int argc, char* argv[])
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
             "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
-            "  --apply-mix <file.json>:     apply a v1/v2/v3/v4 mix recipe (faders, pans,\n"
+            "  --apply-mix <file.json>:     apply a v1..v5 mix recipe (faders, pans,\n"
             "                               mute/solo, buses+sends, plugins, master gain,\n"
-            "                               automation) after opening\n"
+            "                               automation, plugin automation) after opening\n"
             "  --export-regions [<dir>]:    render every marked region to a 24-bit WAV\n"
             "                               (default <root>/studio/Renders; needs --open-project)\n"
             "  --export-session <file.wav>: render the WHOLE session to one 24-bit WAV\n"

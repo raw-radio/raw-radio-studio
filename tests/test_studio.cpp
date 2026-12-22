@@ -2709,7 +2709,7 @@ TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos
     rejects ("{ ", "must be a JSON object");
     rejects ("[]", "must be a JSON object");
     rejects (R"({ "masterGainDb": 0.0 })", "version");
-    rejects (R"({ "version": 5 })", "unsupported");
+    rejects (R"({ "version": 6 })", "unsupported");
     rejects (R"({ "version": "1" })", "not an integer");
     rejects (R"({ "version": 1.5 })", "not an integer");
 
@@ -3033,7 +3033,7 @@ TEST_CASE ("mix recipe: v2 parses external state and refuses it in v1")
     rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
                                               "params": { "x": 1 } } ] })",
              "only a built-in");
-    rejects (R"({ "version": 5 })", "unsupported");
+    rejects (R"({ "version": 6 })", "unsupported");
 
     // --- v1 keeps the old sequential semantics: two DIFFERENT external plugins in
     // one scope are allowed even though neither names an ordinal; identical
@@ -11440,6 +11440,443 @@ TEST_CASE ("mix recipe v4: pan, master and pair automation parse, round-trip and
     CHECK (panAutomationPointsError (
                { { 0.0, 0.0, std::numeric_limits<double>::quiet_NaN() } })
                .contains ("not a number"));
+}
+
+// P2-2c (FR-AUT-7/8): recipe v5 adds pluginAutomation[] — plugin parameter curves on
+// tracks / cue-mix returns / the master in normalized 0..1 units, strict parser and a
+// minimal writer (v1..v4 documents stay byte-identical).
+TEST_CASE ("mix recipe v5: pluginAutomation parse, round-trip, limits and stay v5")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 3;
+    Recipe recipe;
+    juce::String error;
+
+    // --- valid v5 document with all three scopes --------------------------------
+    {
+        const auto json = R"({
+            "version": 5,
+            "pluginAutomation": [
+                { "scope": "track", "trackIndex": 2, "builtin": "delay", "index": 1,
+                  "paramId": "mix proportion",
+                  "points": [ { "time": 0.0, "value": 0.25 },
+                              { "time": 1.5, "value": 0.75, "curve": -0.5 } ],
+                  "optional": true },
+                { "scope": "bus", "bus": " Reverb ", "vendor": "RAW Radio",
+                  "name": "RRS Test Auto Gain", "ordinal": 1, "paramId": "gain",
+                  "points": [] },
+                { "scope": "master", "builtin": "compressor", "paramId": "output gain",
+                  "points": [ { "time": 0.5, "value": 0.5, "curve": 0.2 } ] }
+            ]
+        })";
+
+        REQUIRE (parse (json, numTracks, recipe, error));
+        INFO (error.toStdString());
+        CHECK (recipe.version == 5);
+        REQUIRE (recipe.pluginAutomation.size() == 3);
+
+        const auto& trackEntry = recipe.pluginAutomation[0];
+        CHECK (trackEntry.scope == PluginAutomationScope::track);
+        CHECK (trackEntry.trackIndex == 2);
+        CHECK (trackEntry.builtin == "delay");
+        CHECK (trackEntry.index == 1);
+        CHECK (trackEntry.isBuiltin());
+        CHECK (trackEntry.paramId == "mix proportion");
+        REQUIRE (trackEntry.points.size() == 2);
+        CHECK (trackEntry.points[0].timeSeconds == doctest::Approx (0.0));
+        CHECK (trackEntry.points[0].value == doctest::Approx (0.25));
+        CHECK (trackEntry.points[0].curve == doctest::Approx (0.0));
+        CHECK (trackEntry.points[1].timeSeconds == doctest::Approx (1.5));
+        CHECK (trackEntry.points[1].value == doctest::Approx (0.75));
+        CHECK (trackEntry.points[1].curve == doctest::Approx (-0.5));
+        CHECK (trackEntry.optional);
+
+        const auto& busEntry = recipe.pluginAutomation[1];
+        CHECK (busEntry.scope == PluginAutomationScope::bus);
+        CHECK (busEntry.bus == "Reverb");
+        CHECK_FALSE (busEntry.isBuiltin());
+        CHECK (busEntry.vendor == "RAW Radio");
+        CHECK (busEntry.name == "RRS Test Auto Gain");
+        CHECK (busEntry.ordinal == 1);
+        CHECK (busEntry.paramId == "gain");
+        CHECK (busEntry.points.empty());
+        CHECK_FALSE (busEntry.optional);
+
+        const auto& masterEntry = recipe.pluginAutomation[2];
+        CHECK (masterEntry.scope == PluginAutomationScope::master);
+        CHECK (masterEntry.isBuiltin());
+        CHECK (masterEntry.builtin == "compressor");
+        CHECK (masterEntry.index == 0);
+        CHECK (masterEntry.paramId == "output gain");
+        REQUIRE (masterEntry.points.size() == 1);
+        CHECK (masterEntry.points[0].value == doctest::Approx (0.5));
+        CHECK_FALSE (masterEntry.optional);
+
+        for (auto& entry : recipe.pluginAutomation)
+            CHECK (pluginAutomationEntryError (entry, numTracks).isEmpty());
+
+        CHECK (pluginAutomationEntryError (trackEntry, 1).contains ("outside 1 .. 1"));
+        CHECK (pluginAutomationPointsError ({ { 0.0, 0.5, 0.0 } }).isEmpty());
+        CHECK (pluginAutomationPointsError ({ { 0.0, 1.5, 0.0 } }).contains ("outside"));
+        CHECK (pluginAutomationPointsError ({ { 0.0, 0.5, 2.0 } }).contains ("outside"));
+        CHECK (pluginAutomationPointsError ({ { -1.0, 0.5, 0.0 } }).contains (">= 0"));
+        CHECK (pluginAutomationPointsError ({ { 1.0, 0.5, 0.0 }, { 0.5, 0.5, 0.0 } })
+                   .contains ("backwards"));
+        CHECK (pluginAutomationPointsError (
+                   { { std::numeric_limits<double>::quiet_NaN(), 0.5, 0.0 } })
+                   .contains ("not a number"));
+
+        CHECK (needsVersion5 (recipe));
+        CHECK (effectiveVersion (recipe) == 5);
+
+        // Writer: version 5 + the new field; index/ordinal only when > 0; empty
+        // points stay `[]`; round-trips through the strict parser.
+        const auto written = toJson (recipe);
+        CHECK (written.contains ("\"version\": 5"));
+        CHECK (written.contains ("\"pluginAutomation\""));
+        CHECK (written.contains ("\"scope\": \"track\""));
+        CHECK (written.contains ("\"scope\": \"bus\""));
+        CHECK (written.contains ("\"scope\": \"master\""));
+        CHECK (written.contains ("\"builtin\": \"delay\""));
+        CHECK (written.contains ("\"index\": 1"));
+        CHECK (written.contains ("\"ordinal\": 1"));
+        CHECK (written.contains ("\"points\": []"));
+        CHECK (written.contains ("\"optional\": true"));
+        CHECK_FALSE (written.contains ("\"index\": 0"));
+        CHECK_FALSE (written.contains ("\"ordinal\": 0"));
+
+        Recipe reparsed;
+        REQUIRE (parseScene (written, numTracks, reparsed, error));
+        INFO (error.toStdString());
+        CHECK (reparsed.version == 5);
+        REQUIRE (reparsed.pluginAutomation.size() == 3);
+        CHECK (reparsed.pluginAutomation[0].index == 1);
+        CHECK (reparsed.pluginAutomation[0].points[1].value == doctest::Approx (0.75));
+        CHECK (reparsed.pluginAutomation[0].points[1].curve == doctest::Approx (-0.5));
+        CHECK (reparsed.pluginAutomation[1].vendor == "RAW Radio");
+        CHECK (reparsed.pluginAutomation[1].ordinal == 1);
+        CHECK (reparsed.pluginAutomation[1].points.empty());
+        CHECK (reparsed.pluginAutomation[2].scope == PluginAutomationScope::master);
+        CHECK (reparsed.pluginAutomation[2].builtin == "compressor");
+
+        // The GUI mix.json path uses the same strict parser and accepts v5.
+        Recipe viaMixFile;
+        juce::String mixFileError;
+        REQUIRE (rrs::mixfile::parseMixJson (json, numTracks, {}, viaMixFile, mixFileError));
+        INFO (mixFileError.toStdString());
+        CHECK (viaMixFile.version == 5);
+        CHECK (viaMixFile.pluginAutomation.size() == 3);
+    }
+
+    // --- a scene body may carry pluginAutomation; nested scenes stay refused -----
+    {
+        Recipe body;
+        REQUIRE (parseScene (R"({ "version": 5, "pluginAutomation": [
+                    { "scope": "master", "builtin": "eq", "paramId": "output",
+                      "points": [] } ] })",
+                             numTracks, body, error));
+        CHECK (body.version == 5);
+        REQUIRE (body.pluginAutomation.size() == 1);
+        CHECK_FALSE (parseScene (R"({ "version": 5, "scenes": [] })", numTracks, body, error));
+    }
+
+    auto rejects = [&] (const juce::String& json, const juce::String& needle)
+    {
+        Recipe ignored;
+        juce::String message;
+        const auto accepted = parse (json, numTracks, ignored, message);
+        INFO (json.toStdString());
+        INFO (message.toStdString());
+        CHECK_FALSE (accepted);
+        CHECK (message.containsIgnoreCase (needle));
+    };
+
+    // Versions: pluginAutomation requires version 5; version 6 is outside 1 .. 5.
+    rejects (R"({ "version": 4, "pluginAutomation": [] })", "version 5");
+    rejects (R"({ "version": 1, "pluginAutomation": [] })", "version 5");
+    rejects (R"({ "version": 3, "pluginAutomation": [] })", "version 5");
+    rejects (R"({ "version": 6 })", "1 .. 5");
+    rejects (R"({ "version": 6, "pluginAutomation": [] })", "1 .. 5");
+    {
+        Recipe ignored;
+        juce::String message;
+        CHECK_FALSE (parse (R"({ "pluginAutomation": [] })", numTracks, ignored, message));
+        CHECK (message.contains ("1 .. 5"));
+    }
+
+    // Array / entry / scope strictness.
+    rejects (R"({ "version": 5, "pluginAutomation": {} })", "must be an array");
+    rejects (R"({ "version": 5, "pluginAutomation": [ 5 ] })", "must be an object");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "builtin": "delay",
+                 "paramId": "x", "points": [] } ] })", "scope");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": 1,
+                 "builtin": "delay", "paramId": "x", "points": [] } ] })", "scope");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "clip",
+                 "builtin": "delay", "paramId": "x", "points": [] } ] })", "scope");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "track",
+                 "builtin": "delay", "paramId": "x", "points": [] } ] })", "trackIndex");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "track",
+                 "trackIndex": 0, "builtin": "delay", "paramId": "x", "points": [] } ] })",
+             "outside");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "track",
+                 "trackIndex": 4, "builtin": "delay", "paramId": "x", "points": [] } ] })",
+             "outside");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "track",
+                 "trackIndex": 1, "bus": "B", "builtin": "delay", "paramId": "x",
+                 "points": [] } ] })", "bus");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "bus",
+                 "builtin": "delay", "paramId": "x", "points": [] } ] })", "bus");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "bus", "bus": "  ",
+                 "builtin": "delay", "paramId": "x", "points": [] } ] })", "bus");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "bus", "bus": "B",
+                 "trackIndex": 1, "builtin": "delay", "paramId": "x", "points": [] } ] })",
+             "trackIndex");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "trackIndex": 1, "builtin": "delay", "paramId": "x", "points": [] } ] })",
+             "trackIndex");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master", "bus": "B",
+                 "builtin": "delay", "paramId": "x", "points": [] } ] })", "bus");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "paramId": "x", "points": [] } ] })", "builtin");
+
+    // Plugin identity branch strictness.
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "bogus", "paramId": "x", "points": [] } ] })", "unknown built-in");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "vendor": "V", "name": "N", "paramId": "x",
+                 "points": [] } ] })", "builtin cannot be combined");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "ordinal": 0, "paramId": "x", "points": [] } ] })",
+             "ordinal");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "index": -1, "paramId": "x", "points": [] } ] })",
+             "index");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "index": 1.5, "paramId": "x", "points": [] } ] })",
+             "index");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "vendor": "V", "paramId": "x", "points": [] } ] })", "vendor");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "name": "N", "paramId": "x", "points": [] } ] })", "vendor");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "vendor": "  ", "name": "N", "paramId": "x", "points": [] } ] })",
+             "vendor");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "vendor": "V", "name": "  ", "paramId": "x", "points": [] } ] })",
+             "name");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "vendor": "V", "name": "N", "index": 0, "paramId": "x", "points": [] } ] })",
+             "index");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "vendor": "V", "name": "N", "ordinal": -1, "paramId": "x", "points": [] } ] })",
+             "ordinal");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "binding": "x", "builtin": "delay", "paramId": "x", "points": [] } ] })",
+             "unknown key");
+
+    // `params`/`state`/`enabled` are forbidden on an entry.
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [], "params": {} } ] })",
+             "unknown key");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [], "state": "AQ==" } ] })",
+             "unknown key");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [], "enabled": false } ] })",
+             "unknown key");
+
+    // paramId / points / point strictness.
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "points": [] } ] })", "paramId");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": 7, "points": [] } ] })", "paramId");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "  ", "points": [] } ] })", "paramId");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x" } ] })", "points");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": {} } ] })", "array");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [ 5 ] } ] })", "object");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [ { "time": 0.0 } ] } ] })",
+             "value");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [ { "time": -1.0, "value": 0.5 } ] } ] })",
+             ">= 0");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [ { "time": 1.0, "value": 0.5 }, { "time": 0.5, "value": 0.5 } ] } ] })",
+             "backwards");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [ { "time": 0.0, "value": 1.5 } ] } ] })",
+             "outside");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [ { "time": 0.0, "value": 0.5, "curve": 2.0 } ] } ] })",
+             "outside");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [ { "time": 0.0, "value": 0.5, "pan": 0.0 } ] } ] })",
+             "unknown key");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [ { "time": 0.0, "value": true } ] } ] })",
+             "not a number");
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "master",
+                 "builtin": "delay", "paramId": "x", "points": [], "optional": 1 } ] })",
+             "optional");
+
+    // Duplicate key (scope, target, plugin identity, paramId) is refused.
+    rejects (R"({ "version": 5, "pluginAutomation": [
+                 { "scope": "track", "trackIndex": 1, "builtin": "delay", "paramId": "mix proportion", "points": [] },
+                 { "scope": "track", "trackIndex": 1, "builtin": "delay", "paramId": "mix proportion", "points": [] } ] })",
+             "duplicate");
+    rejects (R"({ "version": 5, "pluginAutomation": [
+                 { "scope": "master", "vendor": "V", "name": "N", "ordinal": 0, "paramId": "gain", "points": [] },
+                 { "scope": "master", "vendor": "V", "name": "N", "paramId": "gain", "points": [] } ] })",
+             "duplicate");
+    {
+        Recipe sameScope;
+        REQUIRE (parse (R"({ "version": 5, "pluginAutomation": [
+                    { "scope": "master", "builtin": "delay", "paramId": "mix proportion", "points": [] },
+                    { "scope": "master", "builtin": "delay", "paramId": "feedback", "points": [] },
+                    { "scope": "master", "builtin": "eq", "paramId": "mix proportion", "points": [] } ] })",
+                        numTracks, sameScope, error));
+        CHECK (sameScope.pluginAutomation.size() == 3);
+    }
+
+    // Limits: at most 10 000 points per curve and 1000 entries.
+    {
+        juce::String points;
+        for (int i = 0; i < 10001; ++i)
+            points << (i > 0 ? "," : "") << R"({ "time": 0.0, "value": 0.5 })";
+
+        const auto tooManyPoints = juce::String ("{ \"version\": 5, \"pluginAutomation\": [ ")
+                                   + R"({ "scope": "master", "builtin": "delay", "paramId": "x", "points": [ )"
+                                   + points + "] } ] }";
+        rejects (tooManyPoints, "too many points");
+        rejects (tooManyPoints, "10000");
+
+        juce::String allowedPoints;
+        for (int i = 0; i < 10000; ++i)
+            allowedPoints << (i > 0 ? "," : "") << R"({ "time": 0.0, "value": 0.5 })";
+        Recipe maxPoints;
+        REQUIRE (parse (juce::String ("{ \"version\": 5, \"pluginAutomation\": [ ")
+                            + R"({ "scope": "master", "builtin": "delay", "paramId": "x", "points": [ )"
+                            + allowedPoints + "] } ] }",
+                        numTracks, maxPoints, error));
+        CHECK (maxPoints.pluginAutomation[0].points.size() == 10000);
+
+        juce::String entries;
+        for (int i = 0; i < 1001; ++i)
+            entries << (i > 0 ? "," : "") << R"({ "scope": "master", "builtin": "delay", "paramId": "p)"
+                    << i << R"(", "points": [] })";
+        rejects (juce::String ("{ \"version\": 5, \"pluginAutomation\": [ ") + entries + " ] }",
+                 "too many entries");
+
+        juce::String allowedEntries;
+        for (int i = 0; i < 1000; ++i)
+            allowedEntries << (i > 0 ? "," : "") << R"({ "scope": "master", "builtin": "delay", "paramId": "p)"
+                           << i << R"(", "points": [] })";
+        Recipe maxEntries;
+        REQUIRE (parse (juce::String ("{ \"version\": 5, \"pluginAutomation\": [ ")
+                            + allowedEntries + " ] }",
+                        numTracks, maxEntries, error));
+        CHECK (maxEntries.pluginAutomation.size() == 1000);
+    }
+
+    // --- writer stays minimal: v5 only when pluginAutomation is non-empty --------
+    {
+        Recipe v1Only;
+        PluginRef eq;
+        eq.builtin = "eq";
+        v1Only.plugins.push_back ({ 1, eq });
+        CHECK_FALSE (needsVersion5 (v1Only));
+        CHECK (effectiveVersion (v1Only) == 1);
+        CHECK (toJson (v1Only)
+               == juce::String (
+                   "{\r\n"
+                   "  \"version\": 1,\r\n"
+                   "  \"plugins\": [\r\n"
+                   "    {\r\n"
+                   "      \"builtin\": \"eq\",\r\n"
+                   "      \"trackIndex\": 1\r\n"
+                   "    }\r\n"
+                   "  ]\r\n"
+                   "}"));
+        CHECK_FALSE (toJson (v1Only).contains ("pluginAutomation"));
+
+        Recipe v4Only = v1Only;
+        v4Only.panAutomation.push_back ({ 1, { { 0.0, 0.0, 0.0 } } });
+        CHECK_FALSE (needsVersion5 (v4Only));
+        CHECK (needsVersion4 (v4Only));
+        CHECK (effectiveVersion (v4Only) == 4);
+        CHECK (toJson (v4Only)
+               == juce::String (
+                   "{\r\n"
+                   "  \"version\": 4,\r\n"
+                   "  \"plugins\": [\r\n"
+                   "    {\r\n"
+                   "      \"builtin\": \"eq\",\r\n"
+                   "      \"trackIndex\": 1\r\n"
+                   "    }\r\n"
+                   "  ],\r\n"
+                   "  \"panAutomation\": [\r\n"
+                   "    {\r\n"
+                   "      \"trackIndex\": 1,\r\n"
+                   "      \"points\": [\r\n"
+                   "        {\r\n"
+                   "          \"time\": 0.0,\r\n"
+                   "          \"pan\": 0.0,\r\n"
+                   "          \"curve\": 0.0\r\n"
+                   "        }\r\n"
+                   "      ]\r\n"
+                   "    }\r\n"
+                   "  ]\r\n"
+                   "}"));
+
+        Recipe v5 = v4Only;
+        v5.pluginAutomation.push_back ({ PluginAutomationScope::master, 0, {}, "delay", 0,
+                                         {}, {}, 0, "mix proportion", {}, false });
+        CHECK (needsVersion5 (v5));
+        CHECK (effectiveVersion (v5) == 5);
+        const auto v5Json = toJson (v5);
+        CHECK (v5Json.contains ("\"version\": 5"));
+        CHECK (v5Json.contains ("\"panAutomation\""));
+        CHECK (v5Json.contains ("\"pluginAutomation\""));
+
+        // A version 5 document with only v1 data still writes version 1.
+        Recipe parsedV5 = v1Only;
+        parsedV5.version = 5;
+        CHECK (effectiveVersion (parsedV5) == 1);
+        CHECK (toJson (parsedV5).contains ("\"version\": 1"));
+    }
+
+    // Hand-built entry validation agrees with the parser.
+    CHECK (pluginAutomationEntryError ({}, numTracks).contains ("trackIndex"));
+    CHECK (pluginAutomationEntryError ({ PluginAutomationScope::bus, 0, "  ", "delay", 0,
+                                          {}, {}, 0, "x", {}, false },
+                                       numTracks)
+               .contains ("bus"));
+    {
+        PluginAutomationEntry entry;
+        entry.scope = PluginAutomationScope::master;
+        entry.builtin = "delay";
+        entry.paramId = "x";
+        entry.vendor = "V";
+        CHECK (pluginAutomationEntryError (entry, numTracks)
+                   .contains ("builtin cannot be combined"));
+        entry.vendor.clear();
+        entry.ordinal = 1;
+        CHECK (pluginAutomationEntryError (entry, numTracks).contains ("ordinal"));
+        entry.ordinal = 0;
+        entry.builtin.clear();
+        entry.index = 1;
+        entry.vendor = "V";
+        entry.name = "N";
+        CHECK (pluginAutomationEntryError (entry, numTracks).contains ("index"));
+        entry.index = 0;
+        entry.paramId = "  ";
+        CHECK (pluginAutomationEntryError (entry, numTracks).contains ("paramId"));
+    }
 }
 
 TEST_CASE ("mix recipe v3: exact chain matching prefers exact identity and consumes duplicates")

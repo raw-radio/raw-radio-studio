@@ -54,6 +54,17 @@
 // exact (`pluginsExact`) apply whose curve already matches is a no-op. Sparse recipes
 // naming any v4 field are form fields (one save on success, never "external only").
 //
+// Version 5 (P2-2c; FR-AUT-8/7): `pluginAutomation[]` curves are validated and their
+// targets resolved BEFORE the first mutation against the chain the recipe itself
+// produces (planned sparse inserts and, for `pluginsExact`, the exact snapshot plus a
+// keep-set of every plugin named by `pluginAutomation[]` — such a plugin is never
+// removed by the exact reconciliation). A missing plugin / parameter is a warning +
+// skip when `optional`, otherwise a phase-1 error; protected nodes, instruments and
+// clip plugins are refused. Phase 2 applies the curves AFTER the v4 automation blocks
+// through `set/clearPluginParameterAutomation(.., persist = false)` (one save owned by
+// `apply`); an exact repeat whose curve already matches is a no-op, as is clearing an
+// already-empty curve.
+//
 // Message thread only. Nothing here touches the audio thread or the cm `raw/`.
 
 #pragma once
@@ -84,6 +95,7 @@ namespace rrs
             int panAutomation = 0;    ///< v4 `panAutomation[]` curves applied.
             int masterAutomation = 0; ///< v4 `masterAutomation` sub-curves applied.
             int pairAutomation = 0;   ///< v4 `pairAutomation[]` sub-curves applied.
+            int pluginAutomation = 0; ///< v5 `pluginAutomation[]` curves applied.
             juce::StringArray warnings;
             juce::StringArray errors;
         };

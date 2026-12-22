@@ -7090,6 +7090,208 @@ namespace rrs
         recipe.masterGainDb = juce::jlimit (mixrecipe::minGainDb, mixrecipe::maxGainDb,
                                             (double) getMasterGainDb());
 
+        // P2-2c (v5): plugin parameter automation curves — only non-empty ones are
+        // captured (normalized 0..1 values). Track entries cover every non-return
+        // track (a return track is captured under scope "bus" by its cue-mix name);
+        // the master has scope "master". Every captured entry is `optional: true`
+        // (a missing plugin/parameter on another machine is a warning + skip).
+        auto appendPluginCurve = [&] (mixrecipe::PluginAutomationScope scope,
+                                      int trackIndex1, const juce::String& busName,
+                                      bool builtin, const juce::String& typeId, int index,
+                                      const juce::String& vendor, const juce::String& name,
+                                      int ordinal, const juce::String& paramId,
+                                      const std::vector<PluginAutomationPoint>& curve)
+        {
+            if (curve.empty())
+                return;
+
+            mixrecipe::PluginAutomationEntry entry;
+            entry.scope = scope;
+
+            if (scope == mixrecipe::PluginAutomationScope::track)
+                entry.trackIndex = trackIndex1;
+            else if (scope == mixrecipe::PluginAutomationScope::bus)
+                entry.bus = busName;
+
+            if (builtin)
+            {
+                entry.builtin = typeId;
+                entry.index = juce::jmax (0, index);
+            }
+            else
+            {
+                entry.vendor = vendor;
+                entry.name = name;
+                entry.ordinal = juce::jmax (0, ordinal);
+            }
+
+            entry.paramId = paramId;
+            entry.optional = true;
+
+            for (auto& point : curve)
+                entry.points.push_back (
+                    { juce::jmax (0.0, point.timeSeconds),
+                      juce::jlimit (0.0, 1.0, (double) point.value),
+                      juce::jlimit (mixrecipe::minAutomationCurve,
+                                    mixrecipe::maxAutomationCurve, (double) point.curve) });
+
+            recipe.pluginAutomation.push_back (std::move (entry));
+        };
+
+        auto appendTrackPluginAutomation = [&] (int trackIndex,
+                                                mixrecipe::PluginAutomationScope scope,
+                                                int trackIndex1, const juce::String& busName,
+                                                const juce::String& context)
+        {
+            if (getEdit() == nullptr || trackIndex < 0)
+                return;
+
+            std::map<juce::String, int> builtinOccurrence;
+
+            for (auto& builtin : getTrackBuiltinPlugins (trackIndex))
+            {
+                const int occurrence = builtinOccurrence[builtin.typeId]++;
+
+                for (auto& parameter : getTrackPluginAutomatableParameters (
+                         trackIndex, true, builtin.pluginIndex))
+                {
+                    if (parameter.paramID.isEmpty())
+                        continue;
+
+                    PluginParameterTarget target;
+                    target.master = false;
+                    target.trackIndex = trackIndex;
+                    target.builtin = true;
+                    target.typeId = builtin.typeId;
+                    target.pluginIndex = builtin.pluginIndex;
+                    target.paramID = parameter.paramID;
+                    const auto curve = getPluginParameterAutomation (target);
+                    appendPluginCurve (scope, trackIndex1, busName, true, builtin.typeId,
+                                       occurrence, {}, {}, 0, parameter.paramID, curve);
+                }
+            }
+
+            for (auto& identity : getTrackPlugins (trackIndex))
+            {
+                std::vector<std::pair<juce::String, std::vector<PluginAutomationPoint>>>
+                    curves;
+
+                for (auto& parameter : getTrackPluginAutomatableParameters (
+                         trackIndex, false, identity.index))
+                {
+                    if (parameter.paramID.isEmpty())
+                        continue;
+
+                    PluginParameterTarget target;
+                    target.master = false;
+                    target.trackIndex = trackIndex;
+                    target.builtin = false;
+                    target.vendor = identity.vendor;
+                    target.name = identity.name;
+                    target.pluginIndex = identity.index;
+                    target.paramID = parameter.paramID;
+                    auto curve = getPluginParameterAutomation (target);
+
+                    if (! curve.empty())
+                        curves.emplace_back (parameter.paramID, std::move (curve));
+                }
+
+                if (curves.empty())
+                    continue;
+
+                const auto vendor = identity.vendor.trim();
+                const auto name = identity.name.trim();
+
+                if (vendor.isEmpty() || name.isEmpty())
+                {
+                    noteWarning ("warning: skipped plugin automation of an external "
+                                 "plugin with empty vendor/name at ordinal "
+                                 + juce::String (identity.index) + " on " + context);
+                    continue;
+                }
+
+                for (auto& [paramId, curve] : curves)
+                    appendPluginCurve (scope, trackIndex1, busName, false, {}, 0, vendor,
+                                       name, identity.index, paramId, curve);
+            }
+        };
+
+        auto appendMasterPluginAutomation = [&] ()
+        {
+            if (getEdit() == nullptr)
+                return;
+
+            std::map<juce::String, int> builtinOccurrence;
+
+            for (auto& builtin : getMasterBuiltinPlugins())
+            {
+                const int occurrence = builtinOccurrence[builtin.typeId]++;
+
+                for (auto& parameter :
+                     getMasterPluginAutomatableParameters (true, builtin.pluginIndex))
+                {
+                    if (parameter.paramID.isEmpty())
+                        continue;
+
+                    PluginParameterTarget target;
+                    target.master = true;
+                    target.trackIndex = -1;
+                    target.builtin = true;
+                    target.typeId = builtin.typeId;
+                    target.pluginIndex = builtin.pluginIndex;
+                    target.paramID = parameter.paramID;
+                    const auto curve = getPluginParameterAutomation (target);
+                    appendPluginCurve (mixrecipe::PluginAutomationScope::master, 0, {}, true,
+                                       builtin.typeId, occurrence, {}, {}, 0,
+                                       parameter.paramID, curve);
+                }
+            }
+
+            for (auto& identity : getMasterPlugins())
+            {
+                std::vector<std::pair<juce::String, std::vector<PluginAutomationPoint>>>
+                    curves;
+
+                for (auto& parameter :
+                     getMasterPluginAutomatableParameters (false, identity.index))
+                {
+                    if (parameter.paramID.isEmpty())
+                        continue;
+
+                    PluginParameterTarget target;
+                    target.master = true;
+                    target.trackIndex = -1;
+                    target.builtin = false;
+                    target.vendor = identity.vendor;
+                    target.name = identity.name;
+                    target.pluginIndex = identity.index;
+                    target.paramID = parameter.paramID;
+                    auto curve = getPluginParameterAutomation (target);
+
+                    if (! curve.empty())
+                        curves.emplace_back (parameter.paramID, std::move (curve));
+                }
+
+                if (curves.empty())
+                    continue;
+
+                const auto vendor = identity.vendor.trim();
+                const auto name = identity.name.trim();
+
+                if (vendor.isEmpty() || name.isEmpty())
+                {
+                    noteWarning ("warning: skipped plugin automation of an external "
+                                 "plugin with empty vendor/name at ordinal "
+                                 + juce::String (identity.index) + " on the master");
+                    continue;
+                }
+
+                for (auto& [paramId, curve] : curves)
+                    appendPluginCurve (mixrecipe::PluginAutomationScope::master, 0, {}, false,
+                                       {}, 0, vendor, name, identity.index, paramId, curve);
+            }
+        };
+
         const int numTracks = getNumAudioTracks();
         std::vector<int> cueReturnTracks;
         std::vector<int> nonReturnTracks;
@@ -7219,6 +7421,10 @@ namespace rrs
                     recipe.plugins.push_back ({ i + 1, std::move (reference) });
             }
 
+            // v5: plugin parameter curves of the track's built-in / external effects.
+            appendTrackPluginAutomation (i, mixrecipe::PluginAutomationScope::track, i + 1,
+                                         {}, "track " + juce::String (i + 1));
+
             // A pair's volume curve was captured into `pairAutomation[]`; only a
             // pair member whose pair has NO volume curve keeps the legacy per-member
             // `automation[]` entry (and a non-pair track as before).
@@ -7302,6 +7508,12 @@ namespace rrs
 
                 for (auto& identity : getTrackPlugins (info.returnTrackIndex))
                     appendExternal (bus.plugins, identity, info.returnTrackIndex, false);
+
+                // v5: a cue-mix return track's plugin parameter curves are captured
+                // under scope "bus" by the cue-mix name (never duplicated as a track).
+                appendTrackPluginAutomation (info.returnTrackIndex,
+                                             mixrecipe::PluginAutomationScope::bus, 0,
+                                             info.name, "bus \"" + info.name + "\"");
             }
 
             recipe.buses.push_back (std::move (bus));
@@ -7345,6 +7557,9 @@ namespace rrs
 
         for (auto& identity : getMasterPlugins())
             appendExternal (recipe.masterPlugins, identity, -1, true);
+
+        // v5: master-chain plugin parameter curves (built-in + external effects).
+        appendMasterPluginAutomation();
 
         // Clip plugins: AUDIO clips of every track (engine track order, then clips
         // sorted by timeline start, then plugin chain order) — deterministic output.
