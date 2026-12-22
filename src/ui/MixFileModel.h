@@ -1,6 +1,6 @@
 // raw-radio-studio — mix.json GUI file model (P3-3, A5).
 //
-// Pure helpers around the MixRecipe v1..v4 document used by the Export/Import mix
+// Pure helpers around the MixRecipe v1..v5 document used by the Export/Import mix
 // buttons: the same strict parser as `--apply-mix` (errors are "<field>: <what>"
 // and NOTHING is mutated on a parse failure), default file name, the
 // `.json` extension rule and the catalog strings for status/errors.
@@ -28,7 +28,7 @@ namespace rrs::mixfile
     }
 
     /** Parses and validates a mix.json document exactly like the CLI `--apply-mix`
-        (strict v1/v2/v3/v4 parser; 1-based track indices; regions resolve `scenes[]`).
+        (strict v1/v2/v3/v4/v5 parser; 1-based track indices; regions resolve `scenes[]`).
         Returns false + "<field>: <what>" on ANY error, leaving `out` unused. */
     inline bool parseMixJson (const juce::String& json, int numAudioTracks,
                               const std::vector<mixrecipe::SceneRegion>& regions,

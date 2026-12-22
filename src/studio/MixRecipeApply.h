@@ -54,6 +54,29 @@
 // exact (`pluginsExact`) apply whose curve already matches is a no-op. Sparse recipes
 // naming any v4 field are form fields (one save on success, never "external only").
 //
+// Version 5 (P2-2c; FR-AUT-8/7): `pluginAutomation[]` curves are validated and their
+// targets resolved BEFORE the first mutation against the chain the recipe itself
+// produces (planned sparse inserts and, for `pluginsExact`, the exact snapshot plus a
+// keep-set of every plugin named by `pluginAutomation[]` that is reachable and has a
+// valid parameter — such a plugin is never removed by the exact reconciliation, while
+// a skipped optional entry never holds a plugin alive). A missing plugin / parameter
+// is a warning + skip when `optional`, otherwise a phase-1 error; protected nodes,
+// instruments and clip plugins are refused. **Exception (structurally unavoidable):**
+// the parameter list of an EXTERNAL plugin planned by `plugins[]` / `buses[].plugins`
+// / `masterPlugins` does not exist until that plugin is inserted, so its `paramId` is
+// checked in phase 2 IMMEDIATELY after the plugin-insertion block (before the later
+// plugin-enabled / clip-edit / automation / v4-v5 curve blocks). A required miss
+// there fails after earlier phase-2 form fields (master gain, track faders, buses,
+// sends) and the insertion/state of plugins have already mutated the in-memory Edit;
+// structural writes are suppressed for such a recipe until success, so a failure
+// leaves the project file unchanged (one save on success, no save/audit on failure).
+// Phase 2 applies the curves AFTER the v4 automation blocks through
+// `set/clearPluginParameterAutomation(.., persist = false)` (one save owned by
+// `apply`). An exact (`pluginsExact`) repeat whose curve already matches is a no-op;
+// a SPARSE repeat applies the identical curve again and writes as a form recipe.
+// A sparse recipe naming any v5 field is a form recipe: it saves once on success even
+// when every entry was an optional skip.
+//
 // Message thread only. Nothing here touches the audio thread or the cm `raw/`.
 
 #pragma once
@@ -84,6 +107,7 @@ namespace rrs
             int panAutomation = 0;    ///< v4 `panAutomation[]` curves applied.
             int masterAutomation = 0; ///< v4 `masterAutomation` sub-curves applied.
             int pairAutomation = 0;   ///< v4 `pairAutomation[]` sub-curves applied.
+            int pluginAutomation = 0; ///< v5 `pluginAutomation[]` curves applied.
             juce::StringArray warnings;
             juce::StringArray errors;
         };

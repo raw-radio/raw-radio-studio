@@ -48,8 +48,8 @@ namespace rrs
         and `clipEdits[]` for clips whose gain/pan/offset/pitch differ from default.
         The default (false) keeps the legacy sparse capture byte-identical for the
         old fields (v1/v2); the v4 automation curves (`pairAutomation[]`,
-        `panAutomation[]`, `masterAutomation`) are captured in BOTH modes when
-        present (P2-1c). */
+        `panAutomation[]`, `masterAutomation`) and the v5 plugin parameter curves
+        (`pluginAutomation[]`, P2-2c) are captured in BOTH modes when non-empty. */
     struct CaptureOptions
     {
         bool fullChains = false;
@@ -558,11 +558,14 @@ namespace rrs
             (`pairAutomation[]` by `LinkedTrackGroup::id`, `optional: true`). A pair's
             volume curve is captured ONLY in `pairAutomation[].volume` (members are not
             duplicated in `automation[]`); a member's legacy per-member volume curve is
-            kept in `automation[]` when its pair has no volume curve.
+            kept in `automation[]` when its pair has no volume curve. The v5 curves
+            (P2-2c) are the non-empty plugin parameter automations
+            (`pluginAutomation[]`, normalized 0..1 values, `optional: true`) on tracks,
+            cue-mix returns (`scope: "bus"`) and the master (`scope: "master"`).
             A capture without external state/ordinal > 0 and without clip plugins stays
             a v1 document; clip plugins and external state/ordinal > 0 are version 2;
             clipEdits/`enabled`/`pluginsExact` are version 3; any v4 curve makes it
-            version 4. An
+            version 4; any v5 pluginAutomation entry makes it version 5. An
             external state over
             the 2 MiB recipe cap is omitted with a warning, and an external plugin with
             an empty vendor or name is skipped with a warning, so a capture always
