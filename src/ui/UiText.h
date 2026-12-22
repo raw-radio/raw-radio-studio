@@ -887,7 +887,17 @@
     X(Auto_OrphanIgnored) \
     X(Auto_OrphanLane) \
     X(Auto_EmptyLane) \
-    X(Auto_RecordingLock)
+    X(Auto_RecordingLock) \
+    X(Auto_ParamFx) \
+    X(Auto_FxChipTip) \
+    X(Auto_FxPickerTitle) \
+    X(Auto_FxPickerEmpty) \
+    X(Auto_FxRowAutoTip) \
+    X(Auto_FxRowWriteTip) \
+    X(Auto_MasterPluginNoWrite) \
+    X(Auto_FxViewEditor) \
+    X(Auto_FxViewAutomation) \
+    X(Auto_FxParamsEmpty)
 
 namespace rrs
 {

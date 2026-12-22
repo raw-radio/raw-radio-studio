@@ -71,19 +71,31 @@ namespace rrs::mixer_layout
         return juce::jlimit (0.0f, 1.0f, (bottom - y) / juce::jmax (1.0f, bottom - top));
     }
 
+    /** P2-2d: throttles the `Auto_PassRecorded` status so one pass end never shows
+        it twice (drag release + transport stop / wheel flush within the window). */
+    inline constexpr juce::int64 passRecordedStatusIntervalMs = 300;
+
+    inline bool shouldReportPassRecorded (juce::int64 lastShownMs,
+                                          juce::int64 nowMs) noexcept
+    {
+        return lastShownMs <= 0 || nowMs - lastShownMs >= passRecordedStatusIntervalMs;
+    }
+
     // --- P2-1d: track FX row with the AUTO/WR automation badge -------------------
     //
     // The badge sits LEFT of the existing `B` (bypass) and `FX` chips in the 14 px
-    // fxRow. M2: the P3-2 controls keep their minimum allocated widths (`B` >= 12,
-    // `FX` >= 14) on narrow strips; when the row cannot also fit a usable badge
-    // (>= 16 px) the badge is omitted (compact strip: empty rect = not drawn/clicked).
-    // The caller applies `.reduced(1,1)` to the returned rectangles for both paint
-    // and hit-testing, so the click zones match what is drawn.
+    // fxRow. P2-2d: the smallest usable badge is 24 px (16-23 px half-badges are
+    // never drawn); the badge is hidden on strips narrower than 62 px (incl. the
+    // 54-61 px range — B >= 12 / FX >= 14 keep their minimums) and the row's
+    // remaining space still reserves B/FX minimums. Compact strip: empty rect = not
+    // drawn/clicked. The caller applies `.reduced(1,1)` to the returned rectangles
+    // for both paint and hit-testing, so the click zones match what is drawn.
     inline constexpr int fxRowHeight = 14;
     inline constexpr int fxRowGap = 2;
-    inline constexpr int autoBadgeMinWidth = 16;
+    inline constexpr int autoBadgeMinWidth = 24;
     inline constexpr int autoBadgePreferredMinWidth = 24;
     inline constexpr int autoBadgeMaxWidth = 34;
+    inline constexpr int autoBadgeMinStripWidth = 62;
     inline constexpr int bypassMinWidth = 12;
     inline constexpr int fxMinWidth = 14;
 
@@ -102,10 +114,15 @@ namespace rrs::mixer_layout
         TrackFxRowLayout out;
         auto remaining = row;
 
-        int autoWidth = juce::jlimit (autoBadgePreferredMinWidth, autoBadgeMaxWidth,
+        int autoWidth = 0;
+
+        if (remaining.getWidth() >= autoBadgeMinStripWidth)
+        {
+            autoWidth = juce::jlimit (autoBadgePreferredMinWidth, autoBadgeMaxWidth,
                                       remaining.getWidth() / 3);
-        const int reserve = fxRowGap + bypassMinWidth + fxRowGap + fxMinWidth;
-        autoWidth = juce::jmin (autoWidth, remaining.getWidth() - reserve);
+            const int reserve = fxRowGap + bypassMinWidth + fxRowGap + fxMinWidth;
+            autoWidth = juce::jmin (autoWidth, remaining.getWidth() - reserve);
+        }
 
         if (autoWidth >= autoBadgeMinWidth)
         {

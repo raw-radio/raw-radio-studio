@@ -347,6 +347,25 @@ namespace rrs::autolane
     inline constexpr double shapeHandlePixelsPerUnit = 50.0;
     inline constexpr float laneMaxVolumeDb = 6.0f;   ///< edit clamp (+6 dB top)
 
+    /** P2-2d: the lane value axis. `normalized` is the plugin-parameter axis
+        (0..1 linear, no fader law / pan labels). */
+    enum class ValueAxis
+    {
+        volume,
+        pan,
+        normalized
+    };
+
+    inline ValueAxis axisForParameter (automation::Parameter parameter) noexcept
+    {
+        return parameter == automation::Parameter::Volume ? ValueAxis::volume : ValueAxis::pan;
+    }
+
+    inline constexpr bool isNormalisedAxis (ValueAxis axis) noexcept
+    {
+        return axis == ValueAxis::normalized;
+    }
+
     //==========================================================================
     // Stack rows (track / automation / master)
 
@@ -598,7 +617,14 @@ namespace rrs::autolane
         int paramCount = 2;
         int modeWidth = comboWidth;
         int snapWidth = comboWidth;
+        /** P2-2d: `FX v` chip (text + 16 + 10 chevron). 0 = lane has no FX chip
+            (pair lane / default test metrics). `fxChipMinWidth` is text + 8: when
+            less than that remains the chip rect stays empty (not drawn/clicked). */
+        int fxChipWidth = 0;
+        int fxChipMinWidth = 0;
     };
+
+    inline constexpr int fxChipChevronWidth = 10;
 
     struct HeaderLayout
     {
@@ -610,12 +636,15 @@ namespace rrs::autolane
         juce::Rectangle<int> modeCombo;
         juce::Rectangle<int> snapCombo;
         juce::Rectangle<int> paramChip[2];
+        juce::Rectangle<int> fxChip;
         int paramCount = 0;
     };
 
-    /** Right-aligned controls inside the header: `[param0][param1] [mode] [snap] [x]`.
-        Combos are 84 px wide and shrink (down to 64, then to whatever fits) when the
-        lane is very narrow; nothing ever goes left of `lane.x + gutterWidth + 4`. */
+    /** Right-aligned controls inside the header: `[param0][param1][FX v] [mode] [snap] [x]`
+        (FX chip only when `metrics.fxChipWidth > 0`). Combos are 84 px wide and
+        shrink (down to 64, then to whatever fits) when the lane is very narrow;
+        nothing ever goes left of `lane.x + gutterWidth + 4`. Chips are laid out
+        right-to-left FX -> Pan -> Vol (UX §2.6). */
     inline HeaderLayout layoutHeader (juce::Rectangle<int> lane,
                                       const HeaderMetrics& metrics) noexcept
     {
@@ -668,6 +697,23 @@ namespace rrs::autolane
             return r;
         };
 
+        // FX chip sits immediately left of the mode combo (4 px gap from takeSlot),
+        // then the parameter chips follow with a 2 px gap.
+        if (out.paramCount >= 2 && metrics.fxChipWidth > 0)
+        {
+            const int available = juce::jmax (0, right - minLeft);
+            const int minVisible = metrics.fxChipMinWidth > 0
+                                       ? metrics.fxChipMinWidth
+                                       : juce::jmax (0, metrics.fxChipWidth - fxChipChevronWidth) + 8;
+
+            if (available >= minVisible)
+            {
+                const int w = juce::jmin (metrics.fxChipWidth, available);
+                out.fxChip = rowFor (right - w, w, headerControlHeight);
+                right -= w + 2;
+            }
+        }
+
         if (out.paramCount >= 2)
         {
             out.paramChip[1] = takeChip (metrics.paramChipWidth[1]);
@@ -688,6 +734,7 @@ namespace rrs::autolane
         gutter,
         param0,
         param1,
+        fxChip,
         mode,
         snap,
         close
@@ -712,6 +759,9 @@ namespace rrs::autolane
 
         if (layout.snapCombo.contains (p))
             return HeaderPart::snap;
+
+        if (! layout.fxChip.isEmpty() && layout.fxChip.contains (p))
+            return HeaderPart::fxChip;
 
         if (layout.paramCount > 0 && layout.paramChip[0].contains (p))
             return HeaderPart::param0;
@@ -753,8 +803,11 @@ namespace rrs::autolane
     }
 
     //==========================================================================
-    // Value <-> y (volume: the FR-MX-1 fader law; pan: linear L..R)
+    // Value <-> y (volume: the FR-MX-1 fader law; pan: linear L..R;
+    // normalized: linear 0..1 for plugin parameters — P2-2d)
 
+    // P2-1d legacy overloads (volume/pan parameter). Kept as the source of truth
+    // for the two values below; the axis overloads delegate to them.
     inline float valueToAxisPosition (automation::Parameter parameter, float value) noexcept
     {
         if (parameter == automation::Parameter::Volume)
@@ -794,8 +847,137 @@ namespace rrs::autolane
         return juce::jlimit (automation::minPan, automation::maxPan, pos * 2.0f - 1.0f);
     }
 
+    inline float valueToAxisPosition (ValueAxis axis, float value) noexcept
+    {
+        if (axis == ValueAxis::volume)
+            return valueToAxisPosition (automation::Parameter::Volume, value);
+
+        if (axis == ValueAxis::pan)
+            return valueToAxisPosition (automation::Parameter::Pan, value);
+
+        if (std::isnan (value))
+            return 0.0f;
+
+        return juce::jlimit (0.0f, 1.0f, value);
+    }
+
+    inline float yForValue (ValueAxis axis, float value, juce::Rectangle<int> band) noexcept
+    {
+        if (axis == ValueAxis::volume)
+            return yForValue (automation::Parameter::Volume, value, band);
+
+        if (axis == ValueAxis::pan)
+            return yForValue (automation::Parameter::Pan, value, band);
+
+        const auto pos = juce::jlimit (0.0f, 1.0f, valueToAxisPosition (ValueAxis::normalized,
+                                                                        value));
+        return (float) band.getBottom() - pos * (float) band.getHeight();
+    }
+
+    inline float valueForY (ValueAxis axis, float y, juce::Rectangle<int> band) noexcept
+    {
+        if (axis == ValueAxis::volume)
+            return valueForY (automation::Parameter::Volume, y, band);
+
+        if (axis == ValueAxis::pan)
+            return valueForY (automation::Parameter::Pan, y, band);
+
+        const auto h = (float) juce::jmax (1, band.getHeight());
+        const auto pos = juce::jlimit (0.0f, 1.0f, ((float) band.getBottom() - y) / h);
+        return pos;
+    }
+
+    /** P2-2d: curve value at `timeSeconds` for the plugin (normalized 0..1) axis.
+        The pan curve mapping is affine (pan = 2n-1) and the Bézier/linear maths is
+        affine in y, so evaluating the engine-compatible curve in the pan domain
+        gives the exact normalized value back without duplicating the bezier code. */
+    template <typename PointAt>
+    inline float valueAtAxisCore (int count, ValueAxis axis, double timeSeconds,
+                                  float fallbackValue, PointAt pointAt) noexcept
+    {
+        if (axis == ValueAxis::volume)
+            return autocurve::valueAtCore (count, automation::Parameter::Volume, timeSeconds,
+                                           fallbackValue, pointAt);
+
+        if (axis == ValueAxis::pan)
+            return autocurve::valueAtCore (count, automation::Parameter::Pan, timeSeconds,
+                                           fallbackValue, pointAt);
+
+        if (count <= 0)
+            return juce::jlimit (0.0f, 1.0f, std::isfinite (fallbackValue) ? fallbackValue : 0.0f);
+
+        const auto panAt = [pointAt] (int i) -> automation::Point
+        {
+            auto point = pointAt (i);
+            const auto n = std::isfinite (point.value) ? juce::jlimit (0.0f, 1.0f, point.value)
+                                                       : 0.0f;
+            point.value = n * 2.0f - 1.0f;
+            return point;
+        };
+        const auto fallbackN = std::isfinite (fallbackValue)
+                                   ? juce::jlimit (0.0f, 1.0f, fallbackValue)
+                                   : 0.0f;
+        const auto panValue = autocurve::valueAtCore (count, automation::Parameter::Pan,
+                                                      timeSeconds, fallbackN * 2.0f - 1.0f,
+                                                      panAt);
+        return juce::jlimit (0.0f, 1.0f, (panValue + 1.0f) * 0.5f);
+    }
+
+    inline float valueAtAxis (const std::vector<automation::Point>& points, ValueAxis axis,
+                              double timeSeconds, float fallbackValue) noexcept
+    {
+        return valueAtAxisCore ((int) points.size(), axis, timeSeconds, fallbackValue,
+                                [&points] (int i) -> const automation::Point&
+                                { return points[(size_t) i]; });
+    }
+
+    /** P2-2d: shape handle position on the normalized axis (parameter units). */
+    inline autocurve::HandlePosition shapeHandleForAxis (ValueAxis axis, double x1,
+                                                         float value1, double x2,
+                                                         float value2, float curve) noexcept
+    {
+        if (axis == ValueAxis::volume)
+            return autocurve::shapeHandleFor (automation::Parameter::Volume, x1, value1, x2,
+                                              value2, curve);
+
+        if (axis == ValueAxis::pan)
+            return autocurve::shapeHandleFor (automation::Parameter::Pan, x1, value1, x2,
+                                              value2, curve);
+
+        const auto v1 = std::isfinite (value1) ? juce::jlimit (0.0f, 1.0f, value1) : 0.0f;
+        const auto v2 = std::isfinite (value2) ? juce::jlimit (0.0f, 1.0f, value2) : 0.0f;
+        auto handle = autocurve::shapeHandleFor (automation::Parameter::Pan, x1, v1 * 2.0f - 1.0f,
+                                                 x2, v2 * 2.0f - 1.0f, curve);
+
+        if (handle.valid)
+            handle.value = juce::jlimit (0.0f, 1.0f, (handle.value + 1.0f) * 0.5f);
+
+        return handle;
+    }
+
+    inline autocurve::HandlePosition shapeHandleAxis (
+        const std::vector<automation::Point>& points, ValueAxis axis, int index) noexcept
+    {
+        if (index < 0 || index + 1 >= (int) points.size())
+            return {};
+
+        const auto& p1 = points[(size_t) index];
+        const auto& p2 = points[(size_t) (index + 1)];
+        return shapeHandleForAxis (axis, p1.timeSeconds, p1.value, p2.timeSeconds, p2.value,
+                                   p1.curve);
+    }
+
     //==========================================================================
     // Point / shape-handle hit zones (screen pixels, independent of zoom)
+
+    inline juce::Point<float> pointPixel (const automation::Point& point, ValueAxis axis,
+                                          timeline_view::Window window,
+                                          juce::Rectangle<int> trackLaneArea,
+                                          juce::Rectangle<int> curveBand) noexcept
+    {
+        return { (float) autolane::xForTime (point.timeSeconds, window, trackLaneArea),
+                 yForValue (axis, point.value, curveBand) };
+    }
 
     inline juce::Point<float> pointPixel (const automation::Point& point,
                                           automation::Parameter parameter,
@@ -803,18 +985,15 @@ namespace rrs::autolane
                                           juce::Rectangle<int> trackLaneArea,
                                           juce::Rectangle<int> curveBand) noexcept
     {
-        return { (float) autolane::xForTime (point.timeSeconds, window, trackLaneArea),
-                 yForValue (parameter, point.value, curveBand) };
+        return pointPixel (point, axisForParameter (parameter), window, trackLaneArea,
+                           curveBand);
     }
 
-    /** Nearest point within `hitRadius` screen px of `mouse`; ties pick the smaller
-        index; -1 when none. */
-    inline int pointIndexAt (const std::vector<automation::Point>& points,
-                             automation::Parameter parameter, juce::Point<int> mouse,
-                             timeline_view::Window window,
-                             juce::Rectangle<int> trackLaneArea,
-                             juce::Rectangle<int> curveBand,
-                             float hitRadius = (float) pointHitRadius) noexcept
+    inline int pointIndexAtAxis (const std::vector<automation::Point>& points, ValueAxis axis,
+                                 juce::Point<int> mouse, timeline_view::Window window,
+                                 juce::Rectangle<int> trackLaneArea,
+                                 juce::Rectangle<int> curveBand,
+                                 float hitRadius = (float) pointHitRadius) noexcept
     {
         int bestIndex = -1;
         float bestDistance = 0.0f;
@@ -822,7 +1001,7 @@ namespace rrs::autolane
 
         for (int i = 0; i < (int) points.size(); ++i)
         {
-            const auto px = pointPixel (points[(size_t) i], parameter, window, trackLaneArea,
+            const auto px = pointPixel (points[(size_t) i], axis, window, trackLaneArea,
                                         curveBand);
             const auto dx = px.x - (float) mouse.x;
             const auto dy = px.y - (float) mouse.y;
@@ -841,19 +1020,62 @@ namespace rrs::autolane
         return bestIndex;
     }
 
+    inline int pointIndexAt (const std::vector<automation::Point>& points,
+                             automation::Parameter parameter, juce::Point<int> mouse,
+                             timeline_view::Window window,
+                             juce::Rectangle<int> trackLaneArea,
+                             juce::Rectangle<int> curveBand,
+                             float hitRadius = (float) pointHitRadius) noexcept
+    {
+        return pointIndexAtAxis (points, axisForParameter (parameter), mouse, window,
+                                 trackLaneArea, curveBand, hitRadius);
+    }
+
+    inline juce::Point<float> shapeHandlePixel (const std::vector<automation::Point>& points,
+                                                ValueAxis axis, int index,
+                                                timeline_view::Window window,
+                                                juce::Rectangle<int> trackLaneArea,
+                                                juce::Rectangle<int> curveBand) noexcept
+    {
+        const auto handle = shapeHandleAxis (points, axis, index);
+
+        if (! handle.valid)
+            return {};
+
+        return { (float) autolane::xForTime (handle.timeSeconds, window, trackLaneArea),
+                 yForValue (axis, handle.value, curveBand) };
+    }
+
     inline juce::Point<float> shapeHandlePixel (const std::vector<automation::Point>& points,
                                                 automation::Parameter parameter, int index,
                                                 timeline_view::Window window,
                                                 juce::Rectangle<int> trackLaneArea,
                                                 juce::Rectangle<int> curveBand) noexcept
     {
-        const auto handle = autocurve::shapeHandle (points, parameter, index);
+        return shapeHandlePixel (points, axisForParameter (parameter), index, window,
+                                 trackLaneArea, curveBand);
+    }
+
+    inline bool shapeHandleHitAxis (const std::vector<automation::Point>& points, ValueAxis axis,
+                                    int selectedIndex, juce::Point<int> mouse,
+                                    timeline_view::Window window,
+                                    juce::Rectangle<int> trackLaneArea,
+                                    juce::Rectangle<int> curveBand,
+                                    float hitRadius = (float) shapeHandleHitRadius) noexcept
+    {
+        if (selectedIndex < 0 || selectedIndex + 1 >= (int) points.size())
+            return false;
+
+        const auto handle = shapeHandleAxis (points, axis, selectedIndex);
 
         if (! handle.valid)
-            return {};
+            return false;
 
-        return { (float) autolane::xForTime (handle.timeSeconds, window, trackLaneArea),
-                 yForValue (parameter, handle.value, curveBand) };
+        const auto x = (float) autolane::xForTime (handle.timeSeconds, window, trackLaneArea);
+        const auto y = yForValue (axis, handle.value, curveBand);
+        const auto dx = x - (float) mouse.x;
+        const auto dy = y - (float) mouse.y;
+        return dx * dx + dy * dy <= hitRadius * hitRadius;
     }
 
     /** True when `mouse` is within `hitRadius` screen px of the selected point's
@@ -865,18 +1087,7 @@ namespace rrs::autolane
                                 juce::Rectangle<int> curveBand,
                                 float hitRadius = (float) shapeHandleHitRadius) noexcept
     {
-        if (selectedIndex < 0 || selectedIndex + 1 >= (int) points.size())
-            return false;
-
-        const auto handle = autocurve::shapeHandle (points, parameter, selectedIndex);
-
-        if (! handle.valid)
-            return false;
-
-        const auto x = (float) autolane::xForTime (handle.timeSeconds, window, trackLaneArea);
-        const auto y = yForValue (parameter, handle.value, curveBand);
-        const auto dx = x - (float) mouse.x;
-        const auto dy = y - (float) mouse.y;
-        return dx * dx + dy * dy <= hitRadius * hitRadius;
+        return shapeHandleHitAxis (points, axisForParameter (parameter), selectedIndex, mouse,
+                                   window, trackLaneArea, curveBand, hitRadius);
     }
 }

@@ -892,6 +892,16 @@ namespace rrs::detail
             case TextKey::Auto_OrphanLane: return "Кривая пропущена: параметр отсутствует.";
             case TextKey::Auto_EmptyLane: return "Точек нет. Двойной клик - добавить.";
             case TextKey::Auto_RecordingLock: return "Идёт запись автоматизации - дождитесь остановки.";
+            case TextKey::Auto_ParamFx: return "FX";
+            case TextKey::Auto_FxChipTip: return "Выбрать параметр плагина для автоматизации";
+            case TextKey::Auto_FxPickerTitle: return "Параметр автоматизации";
+            case TextKey::Auto_FxPickerEmpty: return "Нет автоматизируемых параметров плагинов.";
+            case TextKey::Auto_FxRowAutoTip: return "Показать лейн автоматизации этого параметра";
+            case TextKey::Auto_FxRowWriteTip: return "Идёт запись автоматизации этого параметра";
+            case TextKey::Auto_MasterPluginNoWrite: return "Мастер-плагин: запись движением недоступна";
+            case TextKey::Auto_FxViewEditor: return "Редактор";
+            case TextKey::Auto_FxViewAutomation: return "Автоматизация";
+            case TextKey::Auto_FxParamsEmpty: return "Нет автоматизируемых параметров.";
         }
 
         return "";
