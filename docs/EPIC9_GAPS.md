@@ -2961,6 +2961,68 @@ duplicated logic in `planPlugin`; all documented here.
   counter was not added; 2b/2d/2e — pending.
 - **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md), [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md)
   `[2-2c]`; [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.9/§3.12; [`MIXING_GUIDE.md`](MIXING_GUIDE.md).
+- **Update (2026-12-22):** **P2-2b** plugin parameter write-on-move — delivered (merge `8ea56b9`)
+  — see §5.4z7.
+
+### 5.4z7 P2-2b plugin parameter write-on-move — **delivered (FR-AUT-8 phase 2; merge `8ea56b9`, 2026-12-22)**
+
+> **Status (2026-12-22): delivered in `main`.** Branch `feat/p2-2b-plugin-write` from `main`
+> `374a057` — commit `c355aee` (`feat(studio): plugin parameter write-on-move (P2-2b, FR-AUT-8)`)
+> → **merged `8ea56b9`** (`merge: P2-2b plugin parameter write-on-move (FR-AUT-8)`; `--no-ff
+> --signoff`). Review **`approve with comments`** on `c355aee` (no blockers/majors; minors in
+> follow-ups). **Gate 2 on `c355aee` (Linux-105):** Release **12/12** `385.04 s` (build `132 s`),
+> ASan **12/12** `444.56 s` (configure→build ~`1046 s`; the first local ssh dropped at the
+> 900-second tool limit during the ASan build, the remote process continued and the `ctest` log
+> confirmed 12/12, exit 0 — not a gate failure). **Local facts:** unit **244 / 184 132**;
+> integration `automation:*` **33/33 (1 741)**, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*`
+> 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `plugin transfer*` 13/13 (462);
+> Mac fast-set **3/3**; `python3 tools/check_ui_ascii.py src --i18n` OK; `add_test=12`.
+> **Installed build `f52f156` is unchanged; P2-2b is not in it; a new dmg is built after 2d / by
+> decision.** **Next:** **P2-2d** UI lane picker / FX ParamRow → **P2-2e**. Full sync of
+> `UX_AUTOMATION`/`USAGE*`/`MANUAL_TEST` is in 2e; this is a short record.
+
+- **API and pass (`src/studio/Session.h`, `Session.cpp`, `tests/test_integration.cpp`):**
+  `beginPluginAutomationWrite(target, error, persist=true)`, `updatePluginAutomationWrite(target,
+  normalisedValue, error)`, `endPluginAutomationWrite(target, error)`,
+  `isPluginParameterAutomationRecording(target)`, `getPluginParameterAutomationValue(target)`
+  (normalised 0..1). `AutomationWritePass` is extended with a plugin target; one pass = one undo
+  transaction `Automation pass`; dirty by `getNumActionsInCurrentTransaction() > 0` +
+  `sawRecording`; an empty pass (the engine wrote nothing) leaves no undo/save; `persist=false`
+  writes nothing; one save at the end; writing goes through the engine
+  (`parameterChangeGestureBegin/End` +
+  `setParameter(pluginparam::normalisedToNative(valueRange, v), sendNotification)`, engine flush
+  10 Hz). Validation: NaN/±Inf and values outside 0..1 are refused with an EN error (no clamp).
+- **Modes and punch-in/out:** a track plugin shares `Track::automationMode` with volume/pan;
+  `read` / not-playing / `isRecording` / `isRendering` — refusal; changing the mode never deletes
+  points; **master plugin write is refused** (`Master plugin parameters do not support
+  write-on-move.`), master curves read/recipe work without write. Touch/write — punch-out on
+  gesture end (`write→latch` by the engine); latch — pass until stop; **plugin-carrying
+  play-start punch-in** in `beginAutomationPassForPlayStart`; extended
+  `recordAutomationPassActivity`, `endAutomationPassEngineGestures`,
+  `finishAutomationPassAfterTransportStop`, `abortAutomationPassForUndoRedo`/`EditReplacement`,
+  `suspend/restoreAutomationWriteForRecording`, offline-render resume; `!edit->isRendering()` in
+  the finish timer and the begin/update guards.
+- **Refusals:** master / clip (`clipIndex >= 0`) / instrument / protected / inactive / missing /
+  no param (2a resolve errors), a second target while a pass is open, volume/pan↔plugin pass
+  mutual exclusion, mutation API (`set/clearPluginParameterAutomation`, point CRUD) during an open
+  pass. **Linked-pair member plugin write is allowed** (decision: the pair API covers only
+  volume/pan, plugin curves are per-track; separate test), the volume/pan pair refusal is kept.
+- **Tests:** 4 new integration cases (33 `automation:*` in total; old tests are not changed or
+  weakened — 0 deleted lines).
+- **Open follow-ups (not blockers):** m1 — mirror play-start punch-in detection with the engine
+  (engine `punchInWriteParams` may write any `hasAutomationPoints()` on a Write track, incl.
+  instrument/clip/protected curves in a foreign Edit; Session detection does not see them →
+  document/mirror; discuss banning structural plugin operations during an open pass); m2 —
+  `samePluginWriteTarget` ignores `typeId`/`vendor`/`name` (include and/or resolve update/end by
+  the saved `pluginTarget`); m3 — the "protected" test checks for the absence of the parameter,
+  make a meaningful check; m4 — clarify the "empty pass" wording (the engine posts the first point
+  on gesture begin); m5 — test gaps: latch re-arm (`end → begin → update → end`), adoption of an
+  auto-punch pass by a plugin gesture; m6 — nit `isRendering()` guard for direct
+  stop/pause/suspend; m7 — test fragility on error substrings. Previously opened 2a/2c follow-ups
+  remain (§5.4z5/§5.4z6).
+- **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md), [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md)
+  `[2-2b]`; [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.12; [`MIXING_GUIDE.md`](MIXING_GUIDE.md).
+  (Full sync of `UX_AUTOMATION`/`USAGE*`/`MANUAL_TEST` — in P2-2e.)
 
 ### 5.5 R5 — automation (fader + pan)
 
@@ -2990,7 +3052,12 @@ duplicated logic in `planPlugin`; all documented here.
 > delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan
 > 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196),
 > `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*` 29/29 (1 451),
-> `plugin transfer*` 13/13 (462)) — see §5.4z6.** Decomposition:
+> `plugin transfer*` 13/13 (462)) — see §5.4z6; P2-2b plugin parameter write-on-move is delivered
+> (merge `8ea56b9`; branch `feat/p2-2b-plugin-write` from `main` `374a057`: `c355aee`; review
+> `approve with comments` on `c355aee`; gate 2 on `c355aee` Release 12/12 `385.04 s` + ASan 12/12
+> `444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1 741), `mix recipe v5:*` 5/5 (368),
+> `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831),
+> `plugin transfer*` 13/13 (462)) — see §5.4z7.** Decomposition:
 > **1a** core API/model (delivered) → **1c** recipe v4 (delivered) → **1b** modes/write-on-move
 > (delivered) → **1d** lane UI + `Auto_*` keys (delivered) → **1e** verification/acceptance;
 > **P2-2** plugin parameters — phase 2.
@@ -3013,6 +3080,7 @@ duplicated logic in `planPlugin`; all documented here.
 | R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; далее **1e** verification/acceptance → P2-2; dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 | R5-7 — plugin parameter automation core (P2-2a) | FR-MM-6, **FR-AUT-8** | **delivered — merge `a666dee`** (`feat/p2-2a-plugin-automation-core`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`), §5.4z5: `PluginParameterMap.h`, listing builtin/external on tracks/master, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, orphan/render/reopen; scope v1 — effects on tracks/bus/master (clip plugins/instruments out); next **2b** write-on-move → **2c** recipe v5 → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
 | R5-8 — recipe v5 (`pluginAutomation[]`, P2-2c) | FR-MM-6, **FR-AUT-7/8** | **delivered — merge `56ca1ba`** (`feat/p2-2c-recipe-v5` from `main` `11fed4f` (code base `a666dee`): `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`), §5.4z6: `MixRecipe` v5 `pluginAutomation[]` (scope track/bus/master; builtin or external identity; 10 000 points/1000 entries), minimal writer (v1–v4 byte-identical), capture, apply (phase 1 + deferred planned-external `paramId` check, keep-set), scenes v5, `--apply-mix`/`MixFileModel` v1..v5; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `automation:*` 29/29 (1 451); next **2b** write-on-move → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
+| R5-9 — plugin parameter write-on-move (P2-2b) | FR-MM-6, **FR-AUT-3/4/5/8** | **delivered — merge `8ea56b9`** (`feat/p2-2b-plugin-write` from `main` `374a057`: `c355aee`; review `approve with comments` on `c355aee`; gate 2 on `c355aee` Release 12/12 `385.04 s` + ASan 12/12 `444.56 s`), §5.4z7: `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; pass = one undo `Automation pass`, one save, empty pass no undo/save; track plugin shares `Track::automationMode`; touch/write punch-out, latch to stop, play-start punch-in; master/clip/instrument/protected/inactive/missing/no-param refusal; second target and volume/pan↔plugin pass mutual exclusion; mutation API refused during an open pass; linked-pair member plugin write allowed (volume/pan pair refusal kept); unit 244 / 184 132, `automation:*` 33/33 (1 741); next **2d** UI lane picker/FX ParamRow → **2e**; install new build — after 2d / by decision |
 
 ### 5.6 R6 — mastering, A/B, delivery
 

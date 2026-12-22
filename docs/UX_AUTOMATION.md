@@ -1,6 +1,31 @@
 # P2 — автоматизация громкости и панорамы (стадия R5): лейн, режимы, write-on-move. UX-спека
 
-> **Статус:** **P2-2c recipe v5 (`pluginAutomation[]`) доставлено в `main` (merge `56ca1ba`,
+> **Статус:** **P2-2b plugin parameter write-on-move доставлено в `main` (merge `8ea56b9`,
+> 2026-12-22; ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee`; ревью `approve with
+> comments` на `c355aee` — блокеров/мажоров нет, миноры в follow-up; гейт 2 на `c355aee`:
+> Release 12/12 `385.04 s` (build 132 s) + ASan 12/12 `444.56 s` (configure→build ~1046 s;
+> первичный локальный ssh оборвался по 900-секундному лимиту инструмента во время ASan-сборки,
+> удалённый процесс продолжился, лог `ctest` подтвердил 12/12, exit 0 — не падение гейта); unit
+> 244 / 184 132, `automation:*` 33/33 (1741), `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2
+> (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1831), `plugin transfer*` 13/13 (462); Mac
+> fast-set 3/3, `--i18n` OK, `add_test=12`): Session API `beginPluginAutomationWrite(target, error,
+> persist=true)` / `updatePluginAutomationWrite(target, normalisedValue, error)` /
+> `endPluginAutomationWrite(target, error)`, `isPluginParameterAutomationRecording(target)`,
+> `getPluginParameterAutomationValue(target)` (normalised 0..1); один пасс = одна undo
+> `Automation pass` + один save, пустой пасс — без undo/save, `persist=false` — без записи;
+> запись через движок (`parameterChangeGestureBegin/End` + `setParameter(pluginparam::
+> normalisedToNative(valueRange, v), sendNotification)`, flush 10 Hz); NaN/±Inf/вне 0..1 — отказ
+> с EN-ошибкой (не clamp); трек-плагин делит `Track::automationMode` с volume/pan; `read`/
+> не-playing/`isRecording`/`isRendering` — отказ; смена режима точки не удаляет; **master plugin
+> write запрещён** (`Master plugin parameters do not support write-on-move.`), master-кривые
+> read/recipe работают без write; touch/write — punch-out на gesture end (`write→latch` движком);
+> latch — пасс до stop; plugin-carrying play-start punch-in; refusals master/clip (`clipIndex>=0`)/
+> instrument/protected/inactive/missing/no param, второй target, volume/pan↔plugin пасс
+> взаимоисключение, mutation API при открытом пассе; **linked-pair member plugin write разрешён**
+> (pair-API только volume/pan), volume/pan pair-refusal сохранён; 4 новых integration-кейса (33
+> `automation:*`; старые тесты не изменены). **В установленную сборку `f52f156` не входит** —
+> новая dmg после 2d/решения; **2d UI lane picker/FX ParamRow / 2e — pending.**
+> Ранее — **P2-2c recipe v5 (`pluginAutomation[]`) доставлено в `main` (merge `56ca1ba`,
 > 2026-12-22; ветка `feat/p2-2c-recipe-v5` от `main` `11fed4f` (код-база `a666dee`): `985aac9` +
 > фикс `1fdba0d`; ревью `approve with comments` на `985aac9` → дельта `approve with comments`
 > на `1fdba0d`; гейт 2 на `1fdba0d`: Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 /
@@ -15,8 +40,8 @@
 > parameter `optional` → warning+skip, required → ошибка; protected/instrument/clip → ошибка;
 > phase 2 `persist=false`, `sameCurve`-skip только при `pluginsExact`), сцены v5, `--apply-mix`/
 > `MixFileModel` v1..v5; CLI/GUI счётчик `pluginAutomation` не добавлялся. **В установленную
-> сборку `f52f156` не входит** — новая dmg после 2b–2d/решения; **2b write-on-move / 2d UI lane
-> picker/FX ParamRow / 2e — pending.**
+> сборку `f52f156` не входит** — новая dmg после 2b–2d/решения; **2b write-on-move доставлено
+> `8ea56b9` (см. выше); 2d UI lane picker/FX ParamRow / 2e — pending.**
 > Ранее — **P2-2a plugin parameter automation core доставлено в `main` (merge `a666dee`,
 > 2026-12-21; ветка `feat/p2-2a-plugin-automation-core` от `main` `becd934`: `0ee88b9` core +
 > test fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на
