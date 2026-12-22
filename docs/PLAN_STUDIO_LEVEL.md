@@ -6,7 +6,14 @@
 > concert-prep), **FR-MM-17** (стерео-спред/ширина + свои плагины, P5), уточнения NG9/FR-MM-2/
 > FR-MM-15 и **D34**; FR-CAP-28 / FR-MX-9 / FR-MET-1 — **delivered** merge `4f71621` (concert-prep);
 > FR-MM-17 / D34 — backlog P5.
-> **Дата:** 2026-12-22 (обновлено: **P2-2b plugin parameter write-on-move — доставлено merge
+> **Дата:** 2026-12-22 (обновлено: **P2-2d plugin parameter UI — доставлено merge `4735bd4`**
+> (ветка `feat/p2-2d-plugin-ui` от `main` `e5ec6f4` (UX-спека `docs/UX_AUTOMATION.md`): `added2b` +
+> `a727faf` + `e9cd17a` + `e9184eb`; ревью 1-й раунд `changes requested` на `a727faf` (B1, M1 54 px,
+> миноры) → фикс `e9cd17a` → дельта `approve with comments` → фикс теста `e9184eb`; гейт 2 на
+> `e9184eb` (105): Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`; unit 245 / 185 437,
+> `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx picker:*` 1/1 (41),
+> `mix recipe v5:*` 5/5 (368), `plugin transfer*` 13/13 (462)); §3; **P2-2a–2d доставлены, 2e —
+> docs-пакет**; ранее: **P2-2b plugin parameter write-on-move — доставлено merge
 > `8ea56b9`** (ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee`; ревью `approve
 > with comments` на `c355aee`; гейт 2 на `c355aee`: Release 12/12 `385.04 s` (build 132 s) +
 > ASan 12/12 `444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1741), `mix recipe v5:*` 5/5
@@ -660,9 +667,9 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
   (доставлено `08f37c4`) → ~~P2-1b режимы/write-on-move~~ (доставлено `1fdc21e`) → 1d lane UI
   (доставлено `f52f156`; P2-1 1a–1d в `main`) → 1e приёмка (`MANUAL_TEST_P2.md`); **P2-2a core
   доставлено `a666dee`**, **2c рецепт v5 доставлено `56ca1ba`**, **2b write-on-move доставлено
-  `8ea56b9`** → **2d** UI → **2e**; приёмка
+  `8ea56b9`**, **2d plugin parameter UI доставлено `4735bd4`** → **2e** docs (этот пакет); приёмка
   владельцем установленной сборки `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21) —
-  pending (новая dmg после 2d/решения) → P4 → P5 → P0.5b → пакет R →
+  pending (новая dmg — по решению владельца после 2d/2e) → P4 → P5 → P0.5b → пакет R →
   агент; фикс macOS-раннера — после концерта отдельной строкой; кандидаты на доп. очистку
   (`concert-19-12-2026`, `lissa-day-041226`, `rap-*`) — по решению владельца.
 
@@ -670,7 +677,27 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ## 3. Пакет P2 — автоматизация (базовый план)
 
-> **Статус (2026-12-22): P2-2b plugin parameter write-on-move — доставлено merge `8ea56b9`**
+> **Статус (2026-12-22): P2-2d plugin parameter UI — доставлено merge `4735bd4`** (ветка
+> `feat/p2-2d-plugin-ui` от `main` `e5ec6f4` (UX-спека `docs/UX_AUTOMATION.md`): `added2b` +
+> `a727faf` + `e9cd17a` + `e9184eb` → merge `4735bd4` (`--no-ff --signoff`); ревью 1-й раунд
+> `changes requested` на `a727faf` (блокер B1 — отказ `beginPluginAutomationWrite` в FX-строке
+> проваливался в static/ломал `Automation pass`; мажор M1 — порог `AUTO` 62 px vs канон 54;
+> миноры) → фикс `e9cd17a` → дельта `approve with comments` (B1/M1 закрыты; миноры в follow-up) →
+> гейт ASan выявил over-constrained тест B1 (`flushPluginStateToValueTree` добавляет пустое
+> undo-действие — pre-existing) → фикс теста `e9184eb` → гейт 2 на `e9184eb` (Linux-105): Release
+> 12/12 `387.21 s` + ASan 12/12 `448.98 s` (ASan-сборка полная 1309 s; Release build 146 s);
+> unit **245 / 185 437**, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx
+> picker:*` 1/1 (41), `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix
+> scenes*,clipEdits:*` 40/40 (1831), `plugin transfer*` 13/13 (462); Mac fast-set 3/3, `--i18n` OK,
+> `add_test=12`; 19 файлов (новые `src/studio/PluginAutomationTarget.h`, `src/ui/AutomationFxPicker.h`);
+> FX-чип `FX ▾` + поповер, plugin-лейн (normalized 0..1, 2-строк. gutter, readout с кэшем),
+> master-plugin — кривые/точки можно, режим disabled + `Auto_MasterPluginNoWrite`, `WR` нет;
+> builtin `ParamRow` 54 px + `AUTO`/`WR` + write-on-move drag (B1 — отказ не проваливается в static);
+> external `[Editor][Automation]` (редактор hide, не destroy) + строки 28 px; микшер `AUTO` min
+> 24 px / скрыт < 54 px (`autoBadgeMinStripWidth=54`); 10 новых ключей #40–#49 (всего 49 `Auto_*`).
+> Установленная `f52f156` не менялась — P2-2 (2a–2d) в неё не входит; новая dmg — по решению
+> владельца (после 2d/2e); 2e — этот docs-пакет. **Ранее (2026-12-22): P2-2b plugin parameter
+> write-on-move — доставлено merge `8ea56b9`**
 > (ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee` (`feat(studio): plugin parameter
 > write-on-move (P2-2b, FR-AUT-8)`) → merge `8ea56b9` (`--no-ff --signoff`); ревью `approve with
 > comments` на `c355aee` (блокеров/мажоров нет; миноры в follow-up); гейт 2 на `c355aee`
@@ -697,7 +724,7 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 > пассе; **linked-pair member plugin write разрешён** (pair-API только volume/pan; отдельный
 > тест), volume/pan pair-refusal сохранён. 4 новых integration-кейса (33 `automation:*` всего;
 > старые тесты не изменены — 0 удалённых строк). Установленная `f52f156` не менялась — P2-2b в
-> неё не входит; новая dmg — после 2d / по решению; 2d/2e — pending.
+> неё не входит; новая dmg — по решению; 2b/2d доставлены (`8ea56b9`/`4735bd4`, см. выше), 2e — этот docs-пакет.
 > **Ранее (2026-12-22): P2-2c recipe v5 (`pluginAutomation[]`) — доставлено merge `56ca1ba`**
 > (ветка `feat/p2-2c-recipe-v5` от `main` `11fed4f` (код-база `a666dee`): `985aac9` + фикс
 > `1fdba0d`; 1-й раунд ревью `approve with comments` на `985aac9` (блокеров нет; 2 мажора — M1
@@ -716,7 +743,7 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 > required → ошибка; protected/instrument/clip → ошибка; phase 2 `persist=false`, `sameCurve`-skip
 > только при `pluginsExact`, sparse-повтор — форма-рекорд), сцены v5, `--apply-mix`/`MixFileModel`
 > v1..v5. Установленная `f52f156` не менялась — P2-2c в неё не входит; новая dmg — после 2b–2d /
-> по решению; 2b/2d/2e — pending (2b доставлен `8ea56b9`, см. выше).
+> по решению; 2b доставлен `8ea56b9`, 2d — `4735bd4`, 2e — docs-пакет (см. выше).
 > **Ранее (2026-12-21): P2-2a plugin parameter automation core — доставлено merge `a666dee`**
 > (ветка `feat/p2-2a-plugin-automation-core` от `main` `becd934`: `0ee88b9` + test fixes
 > `dcb3063`/`2b07f75` — UAF только в тесте, не прод-код; ревью `approve with comments` на
@@ -801,7 +828,10 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 > **P2-2** (plugin-параметры) — вне P2-1. Очередь: ~~1a~~ (`f95bbd2`) → ~~1c~~ (`08f37c4`) →
 > ~~1b~~ (`1fdc21e`) → ~~1d~~ (`f52f156`) — **P2-1 (1a–1d) в `main`** → **1e** (добор тестов/
 > верификация/приёмка P2, `MANUAL_TEST_P2.md`); **P2-2:** ~~2a~~ (`a666dee`) → ~~2c~~ (`56ca1ba`,
-> рецепт v5) → ~~2b~~ (`8ea56b9`, write-on-move) → **2d** UI lane picker/FX ParamRow → **2e** → P4 → P5 → P0.5b → R → агент.
+> рецепт v5) → ~~2b~~ (`8ea56b9`, write-on-move) → ~~2d~~ (`4735bd4`, plugin parameter UI) → **2e**
+> docs (этот пакет) → P2-1e → P4 → P5 → P0.5b → R → агент (owner decision 2026-12-22: гейт =
+> инкрементальная ASan-сборка + полный `ctest` 12/12 на Linux-105, Release-сборки сейчас не
+> обязательны, Mac fast-set опционален; см. `DEVELOPMENT.md` §1).
 > **Dmg/install из `main` `f52f156` (P2 1a–1d) — DONE (devops, 2026-12-21), installed — awaiting
 > owner acceptance**; новая dmg — после 2d / по решению. Факты/ревью/тесты/follow-up'ы — `EPIC9_GAPS.md` §5.4z–§5.4z4, `STUDIO_SPEC.md`
 > §3.9/§3.12.
@@ -828,7 +858,9 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
   `Track::automationMode`; master plugin write запрещён; touch/write punch-out, latch до stop,
   play-start punch-in; refusals master/clip/instrument/protected/inactive/missing/no param,
   второй target, volume/pan↔plugin, mutation API при пассе; linked-pair member plugin write
-  разрешён) → **2d** UI (lane picker / FX ParamRow) → **2e** верификация/приёмка.
+  разрешён) → **2d** plugin parameter UI (доставлено `4735bd4`: FX-чип `FX ▾` + поповер, plugin-лейн,
+  master-plugin без write, `ParamRow` `AUTO`/`WR` + write-on-move drag, external `Editor`/`Automation`,
+  микшер `AUTO` 24/54, 10 ключей #40–#49) → **2e** docs (этот пакет) → P2-1e верификация/приёмка.
 - Тесты в существующих бинарях (unit: конвертер pan, round-trip; integration: «рендер с
   автоматизацией отличается ≥1 дБ RMS», undo-пасс, reopen); designer — лейн/режимы; docs-writer —
   `USAGE*`, спека. **Оценка:** XL (резать на подпакеты). **Зависимости:** P1-2 (v3 поля), P3-1 (не
@@ -1244,7 +1276,7 @@ mono-safe).
 | 4 | P1-3 точные сцены + persist=false | P1 | P1-2 | XL | **доставлено `e12d9f2`**; ядро «плагины посценно»; резать на a/b |
 | 5 | P1-4 bypass (per-plugin + monitoring) | P1 | P1-2, P1-3 | L | **доставлено `e12d9f2`** (API + UI FxPanel/MixerPanel); миноры — HANDOFF §7.10 |
 | 5 | P1-5 перенос настроек/цепей (API) | P1 | P1-2, P1-3 | M/L | **доставлено `e12d9f2`**; UI-команды/пикер — P3-3 |
-| 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | **P2-2a plugin parameter automation core — доставлено merge `a666dee`** (ветка `feat/p2-2a-plugin-automation-core` от `becd934`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1450), регресс 100/100 (4846)), §3: `PluginParameterMap.h`, listing builtin/external на треках/bus/мастере, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, render ≥ 1 дБ; scope v1 — эффекты, clip-плагины/инструменты вне; **P2-2c recipe v5 (`pluginAutomation[]`) — доставлено merge `56ca1ba`** (ветка `feat/p2-2c-recipe-v5` от `main` `11fed4f` (код-база `a666dee`): `985aac9` + фикс `1fdba0d`; ревью `approve with comments` на `985aac9` → дельта `approve with comments` на `1fdba0d`; гейт 2 на `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1831), `automation:*` 29/29 (1451), `plugin transfer*` 13/13 (462)), §3: `pluginAutomation[]` scope track/bus/master, builtin/external identity, 10 000 точек/1000 entries, minimal writer v1–v4 байт-в-байт, capture, apply keep-set/deferred-проверка, сцены v5, `--apply-mix`/`MixFileModel` v1..v5; далее **2b** write-on-move → **2d** UI → **2e**; новая dmg — после 2d/решения. **P2-2b plugin parameter write-on-move — доставлено merge `8ea56b9`** (ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee`; ревью `approve with comments` на `c355aee`; гейт 2 на `c355aee` Release 12/12 `385.04 s` + ASan 12/12 `444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1741), `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1831), `plugin transfer*` 13/13 (462)), §3: `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; пасс = одна undo `Automation pass` + один save; трек-плагин делит `Track::automationMode`; master plugin write запрещён; touch/write punch-out, latch до stop, play-start punch-in; linked-pair member plugin write разрешён; далее **2d** UI → **2e**. **P2-1d lane UI — доставлено merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + фикс `553e40c` от `689e42c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §3: лейн 64 px + master-лейн, snap, точки/Bézier, point API, live-пасс, `AUTO`/`WR`-бейджи, 39 ключей `Auto_*`; **P2-1 (1a–1d) в `main`**; далее **1e** верификация/приёмка → P2-2; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1b modes/write-on-move — доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §3: per-track режимы, write-on-move (пасс = одна undo `Automation pass`), offset-жесты pan/мастера, WR-бейдж, 4 ключа `Auto_*`; далее **1d** lane UI → **1e** → P2-2; install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1c recipe v4 — доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §3: `panAutomation[]`/`masterAutomation`/`pairAutomation[]`, дубли запрещены, захват пары, cheap P2-1a fixes; далее **1b** режимы/write-on-move → **1d** lane UI → **1e** → P2-2; install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1a automation core — доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §3: track volume/pan, master volume/pan, linked-pair, master mute wins, orphan warning, static guards, undo/redo fix; далее **1c** рецепт v4 → **1b** режимы/write-on-move → **1d** lane UI → **1e**; P2-2 plugin-параметры — позже; install новой сборки — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance |
+| 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | **P2-2a plugin parameter automation core — доставлено merge `a666dee`** (ветка `feat/p2-2a-plugin-automation-core` от `becd934`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1450), регресс 100/100 (4846)), §3: `PluginParameterMap.h`, listing builtin/external на треках/bus/мастере, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, render ≥ 1 дБ; scope v1 — эффекты, clip-плагины/инструменты вне; **P2-2c recipe v5 (`pluginAutomation[]`) — доставлено merge `56ca1ba`** (ветка `feat/p2-2c-recipe-v5` от `main` `11fed4f` (код-база `a666dee`): `985aac9` + фикс `1fdba0d`; ревью `approve with comments` на `985aac9` → дельта `approve with comments` на `1fdba0d`; гейт 2 на `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1831), `automation:*` 29/29 (1451), `plugin transfer*` 13/13 (462)), §3: `pluginAutomation[]` scope track/bus/master, builtin/external identity, 10 000 точек/1000 entries, minimal writer v1–v4 байт-в-байт, capture, apply keep-set/deferred-проверка, сцены v5, `--apply-mix`/`MixFileModel` v1..v5; далее **2b** write-on-move → **2d** UI → **2e**; новая dmg — после 2d/решения. **P2-2b plugin parameter write-on-move — доставлено merge `8ea56b9`** (ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee`; ревью `approve with comments` на `c355aee`; гейт 2 на `c355aee` Release 12/12 `385.04 s` + ASan 12/12 `444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1741), `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1831), `plugin transfer*` 13/13 (462)), §3: `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; пасс = одна undo `Automation pass` + один save; трек-плагин делит `Track::automationMode`; master plugin write запрещён; touch/write punch-out, latch до stop, play-start punch-in; linked-pair member plugin write разрешён; **P2-2d plugin parameter UI — доставлено merge `4735bd4`** (ветка `feat/p2-2d-plugin-ui` от `main` `e5ec6f4` (UX-спека `docs/UX_AUTOMATION.md`): `added2b` + `a727faf` + `e9cd17a` + `e9184eb`; ревью `changes requested` на `a727faf` (B1, M1 54 px, миноры) → `approve with comments` на `e9cd17a`; гейт 2 на `e9184eb` Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`; unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx picker:*` 1/1 (41)), §3: FX-чип `FX ▾` + поповер, plugin-лейн (normalized 0..1, 2-строк. gutter, readout), master-plugin без write/`WR` (`Auto_MasterPluginNoWrite`), builtin `ParamRow` 54 px + `AUTO`/`WR` + write-on-move drag (B1 — отказ не проваливается в static), external `[Editor][Automation]` (редактор hide, не destroy) + строки 28 px, микшер `AUTO` min 24 px / скрыт < 54 px, 10 новых ключей #40–#49 (49 `Auto_*`); **P2-2a–2d доставлены, 2e — docs-пакет**; далее **2e** → P2-1e; новая dmg — по решению (после 2d/2e). **P2-1d lane UI — доставлено merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + фикс `553e40c` от `689e42c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §3: лейн 64 px + master-лейн, snap, точки/Bézier, point API, live-пасс, `AUTO`/`WR`-бейджи, 39 ключей `Auto_*`; **P2-1 (1a–1d) в `main`**; далее **1e** верификация/приёмка → P2-2; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1b modes/write-on-move — доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §3: per-track режимы, write-on-move (пасс = одна undo `Automation pass`), offset-жесты pan/мастера, WR-бейдж, 4 ключа `Auto_*`; далее **1d** lane UI → **1e** → P2-2; install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1c recipe v4 — доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §3: `panAutomation[]`/`masterAutomation`/`pairAutomation[]`, дубли запрещены, захват пары, cheap P2-1a fixes; далее **1b** режимы/write-on-move → **1d** lane UI → **1e** → P2-2; install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1a automation core — доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §3: track volume/pan, master volume/pan, linked-pair, master mute wins, orphan warning, static guards, undo/redo fix; далее **1c** рецепт v4 → **1b** режимы/write-on-move → **1d** lane UI → **1e**; P2-2 plugin-параметры — позже; install новой сборки — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance |
 | 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | **доставлено `4bc00dc`** (2026-12-19): шины/посылы/return, мастер + LUFS/TP, `mix.json` Save/Load; миноры §7.12 |
 | 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | **доставлено**: base `4bc00dc` (P3-4 pure `SceneBadgeModel`, ключи P3-3) + остаток P3-3/P3-4 UI merge **`76cbf02`** (`14d4f7c` + фикс `0f4b37d`), ревью 1 `changes requested` (B1, M1–M8) → дельта **`approve with comments`** на `0f4b37d`; гейт 2 на `0f4b37d`: Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`); локально fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; **P3 полностью закрыт**; follow-up'ы (M-A пустая цепь-очистка и др.) — `EPIC9_GAPS.md` §5.4v, `HANDOFF_MIX_MASTERING.md` §7.13; dmg/install P3+concert-prep — выполнено devops (2026-12-19), installed — awaiting owner acceptance |
 | 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |

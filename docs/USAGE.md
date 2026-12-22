@@ -861,10 +861,10 @@ are an error; the writer emits version 3 only when v3 data exists):
 > - **Render lock:** during export the lane and its controls are disabled with the `Fx_BusyText`
 >   scrim (`Offline render in progress - editing locked`).
 > - **App settings** (not in the project): `ui.automationLaneOpen`, `ui.automationMasterLaneOpen`,
->   `ui.automationParam` (`vol`/`pan`), `ui.automationMasterParam`, `ui.automationSnap`; curves and
->   modes live in `.tracktionedit`.
-> - **EN/RU keys:** **39** `Auto_*` in total (4 from 1b + 35 in branch 1d); RU strings in
->   `UiTranslationsRu.cpp`. Manual check — `MANUAL_TEST_P2.md` `[1d]`, UX spec — `UX_AUTOMATION.md`.
+>   `ui.automationParam` (`vol`/`pan`/`fx`), `ui.automationMasterParam`, `ui.automationFxTarget`,
+>   `ui.automationMasterFxTarget`, `ui.automationSnap`; curves and modes live in `.tracktionedit`.
+> - **EN/RU keys:** **49** `Auto_*` in total (4 from 1b + 35 in branch 1d + 10 in 2d); RU strings
+>   are in `UiTranslationsRu.cpp`. Manual check — `MANUAL_TEST_P2.md` `[1d]`, UX spec — `UX_AUTOMATION.md`.
 > Details — `STUDIO_SPEC.md` §3.11/§3.12, `EPIC9_GAPS.md` §5.4z4.
 
 > **Plugin-parameter automation — P2-2a core delivered in `main` (merge `a666dee`, 2026-12-21;
@@ -884,9 +884,66 @@ are an error; the writer emits version 3 only when v3 data exists):
 > (`setPluginParameterValue`/`ExternalPluginParameterUndoAction`) keep a live curve untouched. A
 > track plugin shares `Track::automationMode` with volume/pan; a master plugin curve/read/recipe
 > works without write/mode. **Scope v1:** effects on tracks/bus/master; **clip plugins and
-> instruments are out of v1**; **write-on-move plugin parameters (2b), recipe v5 (2c), UI lane
-> picker/FX ParamRow (2d) — pending**. Details — `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z5,
-> `MANUAL_TEST_P2.md` `[2-2a]`.
+> instruments are out of v1**. Delivered later in `main`: **2b write-on-move** (`8ea56b9`), **2c
+> recipe v5** (`56ca1ba`), **2d plugin parameter UI** (`4735bd4`) — see the section below; not in
+> the installed `f52f156`. Details — `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z5–§5.4z8,
+> `MANUAL_TEST_P2.md` `[2-2a]`–`[2-2d]`.
+
+> **Plugin-parameter automation UI (P2-2d, FR-AUT-6/8 phase 2) — delivered in `main` (merge
+> `4735bd4`, 2026-12-22; branch `feat/p2-2d-plugin-ui` from `e5ec6f4`: `added2b` + `a727faf` +
+> `e9cd17a` + `e9184eb`; review `changes requested` on `a727faf` (B1, M1 54 px) → `approve with
+> comments` on `e9cd17a`; gate 2 on `e9184eb` Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`;
+> not in the installed `f52f156` — new dmg by owner decision).** How to use it in the UI (build
+> from `main` `4735bd4`+):
+> - **FX chip in the lane:** the track-lane header has `[Vol][Pan][FX ▾]` (master —
+>   `[Master Vol][Master Pan][FX ▾]`; a pair lane has no `FX`). Clicking `FX ▾` opens a parameter
+>   picker: built-in and external effect groups in chain order (same display names get ` (k)`), a
+>   check mark on the active one, scrolling for long lists, `Up/Down/Enter/Esc`, close on
+>   outside click / second click; empty state `No automatable plugin parameters.`
+>   (`Auto_FxPickerEmpty`). Bypassed/inactive/missing plugins, instruments, protected nodes and
+>   clip plugins are not listed.
+> - **Plugin lane:** after picking a parameter the lane shows its curve; the axis is normalised
+>   `0..1` (grid 0/0.5/1, no labels), the gutter has two lines (`AUTO TRK n` / `FX <param>`), and
+>   the readout shows the plugin's native text (fallback `0.37`) with a cache. Points: double-
+>   click/menu adds, drag moves time/value (`Alt` — no snap, `Shift` — fine, `Esc` — cancel),
+>   `Delete`/menu removes, `Delete curve` clears, the Bézier handle/`Linear` shapes the segment;
+>   one action = one undo, as for `Vol`/`Pan`. Write-on-move comes from the FX-window slider drag
+>   (below); `WR` in the header/lane while recording/in a pass; the 30 Hz live poll runs only
+>   while recording. The target persists in `ui.automationFxTarget`/`ui.automationMasterFxTarget`
+>   (old `ui.automationParam`/`ui.automationMasterParam` remain compatible); if the plugin is
+>   removed/disabled the lane falls back to `Vol` without rewriting keys and resolves again when
+>   the plugin returns.
+> - **Master plugin:** the curve can be viewed, read and edited (points/curves), but the mode
+>   selector is always disabled (tooltip `Master plugin: no write-on-move`), no `WR`, no live
+>   recording; the master mode (`volume`/`pan`) and `Track::automationMode` do not change.
+> - **FX window, builtin `ParamRow`:** row 54 px stays; under the label there is an `AUTO`/`WR`
+>   badge (`Auto_FxRowAutoTip`/`Auto_FxRowWriteTip`). Clicking `AUTO` opens the lane on that
+>   track/master and parameter (mode unchanged). Dragging the slider while playing in
+>   `Touch`/`Latch`/`Write` records a pass (one undo `Automation pass` + one save, `WR`, live
+>   curve; on error — EN/`Could not record automation.`); in `Read` or while stopped it applies
+>   the static value (+ hint `Stopped: automation is not recorded.`). Master plugin — static only
+>   + tooltip/hint `Master plugin: no write-on-move`. If the write `begin` is refused (another
+>   parameter's pass is open / locked), the edit does not fall through to the static path: the
+>   value does not change, no undo/save is created.
+> - **FX window, external effect:** the right header has view chips `[Editor][Automation]`.
+>   `Automation` shows normalised 28 px rows (`AUTO`/`WR`, 150 px label, 0..1 slider, 88 px
+>   readout, tooltip `paramID`), `Editor` returns to the native editor — it is **not recreated**
+>   (hidden/shown). Default is `Editor` when the editor is available, otherwise `Automation`.
+>   Empty catalogue — `No automatable parameters.` (`Auto_FxParamsEmpty`). A clip source keeps
+>   only the plain editor, with no `AUTO` and no `Automation`.
+> - **Mixer:** `AUTO`/`WR` badge is at least 24 px and hidden on strips **< 54 px**
+>   (`autoBadgeMinStripWidth = 24 + 2 + 12 + 2 + 14`; visible on 54–61 px). `AUTO` is accented
+>   when the lane is open, the mode is not Read or the track has a plugin curve; `WR` shows
+>   while recording volume/pan or any track plugin parameter (master — volume/pan only). Click
+>   behaves as before: open/close the lane.
+> - **Recipe v5 (`--apply-mix`, scenes):** `pluginAutomation[]` for effects on tracks/bus/master
+>   (`scope`, builtin `builtin`+`index` or external `vendor`+`name`+`ordinal`, `paramId`,
+>   normalised `points` 0..1, empty `points` clears the curve). Master plugin — read/recipe only
+>   (write refused). See `MIXING_GUIDE.md` §7.
+> - **v1 limits:** clip plugins and instruments are not automated/listed; master plugin has no
+>   write/`WR`; the pair lane has no `FX` chip; recipe v5 is not edited in the GUI; 10 new keys
+>   (#40–#49, 49 `Auto_*` total), existing 39 not renamed. Manual check — `MANUAL_TEST_P2.md`
+>   §4e `[2-2d]`, UX — `UX_AUTOMATION.md` §2.6/§4.7.
 
 > **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
 > `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session

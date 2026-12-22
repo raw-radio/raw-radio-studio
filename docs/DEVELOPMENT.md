@@ -22,6 +22,21 @@ automatic merge block.
 merge/acceptance gate again; CI is optional evidence only — recommended: one `workflow_dispatch` run
 per candidate.**
 
+**Owner decision 2026-12-22 — gate speed-up without lowering quality (adds to, does not erase, the
+history above).** Release builds and a full Release smoke are **not required on every package for
+now**. The gate is: **incremental ASan build** (touch only the changed files — the rest of
+`build-asan/` stays warm) **+ full `ctest` 12/12 on the Linux-105 box** (same 12 CTests, same
+`--output-on-failure`; `-DCMAKE_BUILD_TYPE=RelWithDebInfo -DRAW_RADIO_STUDIO_ENABLE_ASAN=ON`). The Mac
+fast-set (`scripts/local-macos-build.sh --test`) is **optional and non-blocking** for a package; the
+final Mac build happens at dmg packaging. Gate 2 may run **in parallel** with the delta review of
+the final commit (review reads the frozen sha; a red gate blocks the merge, not the review). Independent
+packages (P4 / P5 / P0.5b) may proceed **in parallel in separate worktrees**. Review (`approve`),
+DCO (`-s`) and owner acceptance are unchanged. The Release numbers recorded in earlier gate notes
+(1a–2d, including P2-2d `e9184eb`: Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`) remain as
+historical facts of those packages — Release was part of the gate at that time; from this decision on
+only the ASan 12/12 run is the canonical per-package gate evidence (a Release run stays optional
+evidence, e.g. before a release/dmg).
+
 | # | Gate | Who | Evidence |
 |---|------|-----|----------|
 | 1 | The change is made and self-checked — scoped, one logical change, RT-safety kept | author | diff |

@@ -1,6 +1,71 @@
 # P2 — автоматизация громкости и панорамы (стадия R5): лейн, режимы, write-on-move. UX-спека
 
-> **Статус:** **P2-2b plugin parameter write-on-move доставлено в `main` (merge `8ea56b9`,
+> **Статус:** **P2-2d plugin parameter UI доставлено в `main` (merge `4735bd4`,
+> 2026-12-22; ветка `feat/p2-2d-plugin-ui` от `main` `e5ec6f4` (эта UX-спека): `added2b`
+> (`backend follow-ups and lane target model`) + `a727faf` (`FX parameter lane picker, FX
+> ParamRow AUTO/WR badges and mixer plugin badges`) + `e9cd17a` (`P2-2d review — refuse FX-row
+> gesture fallback, mixer AUTO 54 px threshold, minors`) + `e9184eb` (`test(studio): isolate
+> P2-2d FX-row refusal test from external plugin state-flush undo stray`) → merge `4735bd4`
+> (`merge: P2-2d plugin parameter UI — lane FX picker, FX ParamRow, AUTO/WR badges (FR-AUT-6/8)`;
+> `--no-ff --signoff`). Ревью: 1-й раунд **`changes requested`** на `a727faf` (блокер B1 —
+> отказ `beginPluginAutomationWrite` в FX-строке проваливался в статический путь/ломал
+> `Automation pass`; мажор M1 — порог `AUTO` 62 px vs канон 54; миноры) → фикс `e9cd17a` →
+> дельта-ревью **`approve with comments`** (B1/M1 закрыты; миноры в follow-up) → на гейте ASan
+> выявлен over-constrained тест B1 (`getUndoDescription` после `save()` с external-кривой:
+> `ExternalPlugin::flushPluginStateToValueTree` добавляет пустое undo-действие — pre-existing) →
+> фикс теста `e9184eb` (разделение builtin/external сессий) → гейт 2 на `e9184eb` (105):
+> Release 12/12 `387.21 s` + ASan 12/12 `448.98 s` (ASan-сборка полная 1309 s; Release build
+> 146 s). Числа (Release): unit **245 / 185 437**; `automation:*` 37/37 (2 032); `fx panel*`
+> 2/2 (174); `automation fx picker:*` 1/1 (41); `mix recipe v5:*` 5/5 (368); `plugin transfer*`
+> 13/13 (462); `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831); Mac fast-set 3/3;
+> `python3 tools/check_ui_ascii.py src --i18n` OK; `add_test=12`. Что вошло (19 файлов): новые
+> `src/studio/PluginAutomationTarget.h`, `src/ui/AutomationFxPicker.h`; изменены
+> `src/studio/Session.{h,cpp}`, `src/ui/{AutomationLaneLayout,AutomationLaneModel,MixerLayout,FxWindowModel}.h`,
+> `src/ui/MainComponent.{h,cpp}`, `src/ui/FxPanel.{h,cpp}`, `src/ui/MixerPanel.{h,cpp}`,
+> `src/ui/UiText.{h,cpp}`, `src/ui/UiTranslationsRu.cpp`, `tests/test_studio.cpp`,
+> `tests/test_integration.cpp`. Backend/follow-ups: no-op `set/clearPluginParameterAutomation`
+> (ε time 1e-9/value,curve 1e-6) без undo/save/restart; ε `valuesClose` (Inf/NaN → false) в
+> `setPluginParameterValue`/builtin/master setter; external identity в `resolvePluginForAutomation`
+> trim + case-insensitive; `ExternalPluginParameterUndoAction::perform == false` → ошибка без
+> save/notify; `formatPluginParameterValue`, `serializePluginParameterTarget`/
+> `resolvePersistedPluginParameterTarget` (строгий percent-кодек: `%FF`/`%00`/invalid UTF-8 →
+> отказ), `curveTargetForLane`, mixer-хелперы (`hasTrackPluginAutomationCurve`/
+> `hasMasterPluginAutomationCurve`/`isAnyTrackPluginParameterRecording`); `!isRendering()` guard
+> в `pause()/stop()/suspendAutomationWriteForRecording()` (+ таймер); double-toast throttle
+> 300 мс (`shouldReportPassRecorded`); инвалидация lane-кэша после сцены
+> (`sceneChangeInvalidatesLaneCache`). UI: чип `FX ▾` (трек/master; pair — нет; overflow
+> `FX→Pan→Vol`), поповер 280×≤320 (группы builtin/external, дизамбигуация `(k)`, галочка,
+> скролл, клавиатура, Esc/клик-вне, empty; bypassed/inactive/missing/instrument отфильтрованы);
+> normalized-ось 0..1 (сетка 0/0.5/1), 2-строк. gutter, readout из `formatPluginParameterValue` с
+> кэшем; жесты/undo plugin-kind (как Vol/Pan); live `WR`/30 Hz poll только при записи/пассе;
+> persist `ui.automationFxTarget`/`ui.automationMasterFxTarget` (старые `ui.automationParam`/
+> `ui.automationMasterParam` совместимы; нерезолв → fallback `Vol` без перезаписи ключей);
+> master-plugin — кривые/точки можно, режим disabled + тултип `Auto_MasterPluginNoWrite`, `WR`
+> нет; track-plugin делит `Track::automationMode`. FX-окно/ParamRow/микшер: builtin `ParamRow`
+> 54 px + бейджи `AUTO`/`WR` под label, клик → лейн на этом треке/master и параметре,
+> write-on-move drag через `begin/update/endPluginAutomationWrite` (иначе статика +
+> `Auto_NotPlayingHint`; master — статика + тултип); external — view-toggle
+> `[Editor][Automation]` в right header (редактор hide, не destroy), строки 28 px (normalized
+> slider/readout, `AUTO`/`WR`, `Auto_FxParamsEmpty`), master-plugin — без `WR`/записи; микшер
+> `AUTO` min **24 px**, скрыт на стрипах **< 54 px** (порог 24+2+12+2+14), armed при
+> plugin-кривой/режиме трека, `WR` при plugin-записи трека (мастер — только vol/pan); **10
+> новых ключей #40–#49** — всего **49** `Auto_*`, существующие 39 не тронуты. Фикс `e9cd17a`:
+> B1 — `RowGestureStart { write, staticPath, refused }`, при отказе не открывается static, нет
+> save/undo/смены значения, пасс A жив; M1 — `autoBadgeMinStripWidth = 54`; миноры m1 тик
+> FX-цели после FX→Vol→FX, m2 `fxPluginParamLabel` два прохода, m3 фильтр bypassed, m4
+> occurrence не в `pluginIndex`, m5 строгий percent-декодер, m6 Inf-guard, m7 тултипы
+> слайдеров + hover, m8 external readout live в write-drag, m9 `samePluginWriteTarget`
+> (typeId/vendor/name trim+ignore-case), m11 чистки; тест-хуки/новые тесты (B1 70 assertions,
+> picker 41). **P2-2a–2e: 2a–2d доставлены (`a666dee`/`56ca1ba`/`8ea56b9`/`4735bd4`), 2e — этот
+> docs-пакет.** **В установленную сборку `f52f156` не входит** — awaiting owner acceptance; новая
+> dmg — по решению владельца (после 2d/2e). Follow-up'ы 2d — `EPIC9_GAPS.md` §5.4z8 (n1
+> статус-ошибка `locked`-отказа; n3 мёртвая декларация `endRowGestureFor`; n4 ужесточить
+> static-ветку `applyParameterLive`; n5 nit `fxPluginParamLabel`; m10 кэш обходов в
+> `MixerPanel::paint`/`FxPanel` 5 Гц; тесты: сохранение `embeddedEditor` при Editor↔Automation,
+> `WR` микшера через панель, end-to-end double-toast, UI-тест тика m1); ранее открытые
+> follow-up'ы 2a/2b/2c сохраняются (§5.4z5–§5.4z7).
+>
+> Ранее — **P2-2b plugin parameter write-on-move доставлено в `main` (merge `8ea56b9`,
 > 2026-12-22; ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee`; ревью `approve with
 > comments` на `c355aee` — блокеров/мажоров нет, миноры в follow-up; гейт 2 на `c355aee`:
 > Release 12/12 `385.04 s` (build 132 s) + ASan 12/12 `444.56 s` (configure→build ~1046 s;
@@ -24,7 +89,7 @@
 > взаимоисключение, mutation API при открытом пассе; **linked-pair member plugin write разрешён**
 > (pair-API только volume/pan), volume/pan pair-refusal сохранён; 4 новых integration-кейса (33
 > `automation:*`; старые тесты не изменены). **В установленную сборку `f52f156` не входит** —
-> новая dmg после 2d/решения; **2d UI lane picker/FX ParamRow / 2e — pending.**
+> новая dmg после 2d/решения; **2d UI lane picker/FX ParamRow — доставлено `4735bd4` (см. выше), 2e — этот docs-пакет.**
 > Ранее — **P2-2c recipe v5 (`pluginAutomation[]`) доставлено в `main` (merge `56ca1ba`,
 > 2026-12-22; ветка `feat/p2-2c-recipe-v5` от `main` `11fed4f` (код-база `a666dee`): `985aac9` +
 > фикс `1fdba0d`; ревью `approve with comments` на `985aac9` → дельта `approve with comments`
@@ -41,7 +106,7 @@
 > phase 2 `persist=false`, `sameCurve`-skip только при `pluginsExact`), сцены v5, `--apply-mix`/
 > `MixFileModel` v1..v5; CLI/GUI счётчик `pluginAutomation` не добавлялся. **В установленную
 > сборку `f52f156` не входит** — новая dmg после 2b–2d/решения; **2b write-on-move доставлено
-> `8ea56b9` (см. выше); 2d UI lane picker/FX ParamRow / 2e — pending.**
+> `8ea56b9` (см. выше); 2d — доставлено `4735bd4` (см. выше); 2e — этот docs-пакет.**
 > Ранее — **P2-2a plugin parameter automation core доставлено в `main` (merge `a666dee`,
 > 2026-12-21; ветка `feat/p2-2a-plugin-automation-core` от `main` `becd934`: `0ee88b9` core +
 > test fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на
@@ -51,8 +116,9 @@
 > эффекты на треках/bus/мастере через `PluginParameterTarget` + `PluginParameterMap.h`
 > (normalized↔native, `validatePoints`, 10k), listing builtin/external, `get/set/
 > clearPluginParameterAutomation` (normalized 0..1), plugin-kind point CRUD, static guards;
-> **clip-плагины и инструменты вне v1**; **write-on-move plugin-параметров (2b), рецепт v5 (2c),
-> UI lane picker / FX ParamRow (2d) — pending.** **P2-1 (1a+1b+1c+1d) доставлено в `main`; установлено в сборке `f52f156` (devops,
+> **clip-плагины и инструменты вне v1**; **write-on-move plugin-параметров (2b доставлено
+> `8ea56b9`), рецепт v5 (2c доставлено `56ca1ba`), UI lane picker / FX ParamRow (2d доставлено
+> `4735bd4`).** **P2-1 (1a+1b+1c+1d) доставлено в `main`; установлено в сборке `f52f156` (devops,
 > 2026-12-21; dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3,
 > GUI не запускался — installed — awaiting owner acceptance; rollback `…20261221T151534Z/` =
 > прежняя `5bec73a`).** **P2-1a automation core** — доставлено merge `f95bbd2` (`feat/p2-1a-
@@ -120,9 +186,9 @@
 > нынешним **1d**, **1b** и **1e** соответственно. Разбиение и статусы — §8.
 >
 > **UX-спека P2-2d (этот документ):** UI выбора plugin-параметра в лейне + `FX ParamRow` +
-> бейджи `AUTO`/`WR` — **spec ready** (разделы §1.4, §2.2, §2.3, §2.6, §3, §4.7, §5, §6, §7, §8);
-> **реализация pending** (в установленную сборку `f52f156` не входит; кода и новых ключей `Auto_*` в
-> дереве на момент этой спеки ещё нет — 39 существующих ключей не переименовываются).
+> бейджи `AUTO`/`WR` — **реализовано и доставлено в `main` (merge `4735bd4`)** (разделы §1.4,
+> §2.2, §2.3, §2.6, §3, §4.7, §5, §6, §7, §8; в установленную сборку `f52f156` не входит; в
+> дереве все **49** ключей `Auto_*`: 39 существующих не переименованы + 10 новых #40–#49).
 
 ---
 
@@ -352,7 +418,7 @@ master-plugin лейне всегда disabled с тултипом `Auto_MasterP
 
 | Где | Геометрия | Состояния | Клик |
 |---|---|---|---|
-| Стрип трека | новый прямоугольник `StripControls::auto` в существующей `fxRow` (14 px), **слева** от `B`/`L` и `FX`: ширина `jlimit(24, 34, fxRow.getWidth()/3)`, высота 12 (`reduced(1,1)`), шрифт `uiSemiBold(8)`, текст по центру. **P2-2d:** минимальная полезная ширина бейджа — **24 px** (полу-бейджи 16–23 px не рисуются); бейдж скрывается на стрипах **< 54 px** (и если после резерва `B ≥ 12` / `FX ≥ 14` + gap 2+2 на бейдж не остаётся ≥ 24 px — практически < 62 px, §5.3/§8); пустой rect = не рисуется и не кликается, `B`/`FX` сохраняют минимумы | `idle`: `bgPanel` + `border` + `textSecondary`, текст `AUTO`; `armed` (лейн этого трека открыт **или** `getAutomationMode(target) != Read` **или** у цели есть plugin-кривая хотя бы одного plugin-параметра, `getTrackPluginAutomatableParameters` → `hasCurve` / Session-хелпер): `accentMuted` + `accent` рамка/текст, `AUTO`; `writing` (`isAutomationRecording` по volume/pan **или** `isPluginParameterAutomationRecording` любого plugin-параметра трека): фон `brand::record` @22 %, текст/рамка `brand::record`, текст `WR`; `busy` (render lock): `textDisabled` | переключает лейн под этим треком: если лейн открыт на этом треке — закрыть, иначе открыть и **выбрать трек** (`selectedTrackIndex = index`, снять выделение клипа, перестроить лейауты). Тултип `Auto_BadgeTip` с названием режима (`Automation: Read. Click to show the lane.`) |
+| Стрип трека | новый прямоугольник `StripControls::auto` в существующей `fxRow` (14 px), **слева** от `B`/`L` и `FX`: ширина `jlimit(24, 34, fxRow.getWidth()/3)`, высота 12 (`reduced(1,1)`), шрифт `uiSemiBold(8)`, текст по центру. **P2-2d:** минимальная полезная ширина бейджа — **24 px** (полу-бейджи 16–23 px не рисуются); бейдж скрывается на стрипах **< 54 px** (канон: 24 + 2 + 12 + 2 + 14 = 54 px — `autoBadgeMinStripWidth`; на стрипах 54–61 px бейдж виден, §5.3/§8); пустой rect = не рисуется и не кликается, `B`/`FX` сохраняют минимумы | `idle`: `bgPanel` + `border` + `textSecondary`, текст `AUTO`; `armed` (лейн этого трека открыт **или** `getAutomationMode(target) != Read` **или** у цели есть plugin-кривая хотя бы одного plugin-параметра, `getTrackPluginAutomatableParameters` → `hasCurve` / Session-хелпер): `accentMuted` + `accent` рамка/текст, `AUTO`; `writing` (`isAutomationRecording` по volume/pan **или** `isPluginParameterAutomationRecording` любого plugin-параметра трека): фон `brand::record` @22 %, текст/рамка `brand::record`, текст `WR`; `busy` (render lock): `textDisabled` | переключает лейн под этим треком: если лейн открыт на этом треке — закрыть, иначе открыть и **выбрать трек** (`selectedTrackIndex = index`, снять выделение клипа, перестроить лейауты). Тултип `Auto_BadgeTip` с названием режима (`Automation: Read. Click to show the lane.`) |
 | Стрип мастера | новая строка 14 px **над** `pan` (после `limiterCeiling`), полная ширина внутренней области, та же отрисовка (стрип мастера ≥ 56 px — бейдж не скрывается) | те же; `writing` при записи master volume или pan (**не** при plugin-параметрах: master-plugin write запрещён, `WR` для него не бывает); `armed` дополнительно при наличии master plugin-кривой | переключает master-лейн (`ui.automationMasterLaneOpen`); тултип тот же |
 | Return/шин-стрип | бейджа нет (как и в 1d; вне scope); plugin-параметры return-трека доступны в его трек-лейне, когда трек выбран (§2.6) | — | — |
 
@@ -445,7 +511,7 @@ snap — вертикальные линии по сетке шага `brand::bo
 
 ### 2.6 Plugin-параметр в лейне: `FX ▾`, поповер и семантика (P2-2d, FR-AUT-8 phase 2)
 
-> **Статус:** UX-спека (spec ready; реализация pending). Движковая основа — P2-2a/2b
+> **Статус:** реализовано и доставлено в `main` (P2-2d, merge `4735bd4`). Движковая основа — P2-2a/2b
 > (`getTrackPluginAutomatableParameters` / `getMasterPluginAutomatableParameters`,
 > `PluginParameterTarget`, point CRUD через `AutomationCurveTarget::plugin`, `begin/update/end
 > PluginAutomationWrite`, `isPluginParameterAutomationRecording`,
@@ -822,7 +888,7 @@ plugin-kind. `isRecording()` (концертная запись) точки не
 
 ### 4.7 Plugin-параметры в FX-окне и микшере (P2-2d, FR-AUT-8 phase 2)
 
-> **Статус:** UX-спека (spec ready; реализация pending). Все параметры ниже — только для
+> **Статус:** реализовано и доставлено в `main` (P2-2d, merge `4735bd4`). Все параметры ниже — только для
 > plugin-параметров эффектов: builtin/external на треке (включая return/bus) и мастере, кроме
 > clip-плагинов и инструментов. Значения API — normalized `0..1` (`PluginParameterMap.h`);
 > преобразование native ↔ normalized — только через `NormalisableRange` параметра (не линейно из
@@ -977,9 +1043,9 @@ plugin-kind. `isRecording()` (концертная запись) точки не
 > см. §5.1. EN — дословно из таблиц §5.1, RU — в `UiTranslationsRu.cpp` (RU-бюджеты unit); ошибки
 > движка `src/studio` остаются EN.
 >
-> **P2-2d (спека; реализация pending):** добавляются **10 новых ключей** `Auto_*` (#40–#49, §5.1);
-> существующие **39 не переименовываются и не меняют текст** (в коде их пока 39 — новые появятся
-> в 2d вместе с UI; этот документ — контракт для реализации).
+> **P2-2d (доставлено `4735bd4`):** добавлены **10 новых ключей** `Auto_*` (#40–#49, §5.1);
+> существующие **39 не переименованы и не меняют текст** — в коде всего **49** ключей `Auto_*`
+> (`grep -o Auto_ src/ui/UiText.h | sort -u | wc -l` = 49).
 
 ### 5.1 Новые ключи (`Auto_*`, каталог `TextKey`/`RRS_UI_TEXT_KEYS`)
 
@@ -1136,7 +1202,7 @@ plugin-kind. `isRecording()` (концертная запись) точки не
 | 15 | **2d:** формат readout при отсутствии движкового текста | **Normalized с 2 знаками** (`0.37`, точка-разделитель, clamp `0..1`); при наличии — движковый `valueToString(native)` как есть (единицы плагина); кэш вне `paint()` (§2.6) |
 | 16 | **2d:** порядок/overflow FX-чипа в заголовке | **`[Vol][Pan][FX ▾]`** / `[Master Vol][Master Pan][FX ▾]`; чипы раскладываются справа налево `FX → Pan → Vol`, чип скрывается, если не помещается текст (+8 px padding), левее gutter+4 не заходят; pair — без FX |
 | 17 | **2d:** write и режим master-plugin | **Запись запрещена всегда** (P2-2b); `WR` не показывается; селектор режима в master-plugin лейне disabled + `Auto_MasterPluginNoWrite`; режим мастера (volume/pan) не меняется; drag в строках — только статический setter + подсказка/тултип |
-| 18 | **2d:** порог бейджа `AUTO` в микшере | **min 24 px** (бейджи 16–23 px не рисуются), скрыт на стрипах **< 54 px** и когда после резерва `B ≥ 12`/`FX ≥ 14` + gap 2+2 на бейдж остаётся < 24 px (практически < 62 px); `B`/`FX` сохраняют минимумы (§2.3/§8) |
+| 18 | **2d:** порог бейджа `AUTO` в микшере | **min 24 px** (бейджи 16–23 px не рисуются), скрыт на стрипах **< 54 px** (`autoBadgeMinStripWidth = 24 + 2 + 12 + 2 + 14 = 54`, §2.3/§8; на 54–61 px бейдж виден); `B`/`FX` сохраняют минимумы |
 
 ---
 
@@ -1148,13 +1214,13 @@ plugin-kind. `isRecording()` (концертная запись) точки не
 | **P2-1c** — рецепт v4 | `panAutomation[]` `{trackIndex, points[{time,pan,curve}]}`, `masterAutomation {volume,pan}` (пустой `{}` отвергается; отсутствующий подобъект — не трогать), `pairAutomation[]` `{pairId, optional?, volume?, pan?}`; v4-поля в `<4` отвергаются; минимальный writer (v1–v3 байт-в-байт); дубли `automation[]`/`panAutomation[]`/`pairAutomation[]` запрещены (`automation[]` — ужесточение и для v1–v3); capture — пара один раз в `pairAutomation[]` (`optional:true`); apply — `panAutomation` участника пары и member `automation[]` + pair `volume` — ошибка; unknown `pairId`: optional → warning/skip; cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472) | **доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`); входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) (install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance) |
 | **P2-1b** — режимы + write-on-move | режимы `read/touch/latch/write` на цель (`Track::automationMode`; volume и pan трека делят один; у мастера свой; persist в Edit); запись громкости/панорамы трека, мастера (пары — 1d/FR-MX-4) из микшера (drag + колесо); пасс = одна undo `Automation pass`; punch-out touch/latch/write (`write → latch`: трек — движок, мастер — только если реально писал); read+play+кривая — trim (volume трека) / обобщённый offset-жест (pan трека, master volume/pan, от точки нажатия); `isRecording()` guard; pair refusal; WR-бейдж `Auto_BadgeWrite`; ключи `Auto_NotPlayingHint`, `Auto_WriteFailed`, `Auto_PassRecorded`; offline render resume; `persist=false`; одна undo `Automation mode`. **Live-область пасса и селектор режима в лейне — 1d** | **доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`); unit 233 / 84 450, `automation:*` 20/20 (737); входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) |
 | **P2-1d** — лейн и точки (UI) | `AutomationLaneLayout.h`/`AutomationSnap.h`/`AutomationLaneModel.h`, Session point API (`AutomationCurveTarget`, add/move/setCurve/delete/clear/get, `getIgnoredOrphanAutomationCount()`, `getAutomationPassStartSeconds()`), лейн в `MainComponent` (64 px + master-лейн, точки/Bézier/Linear/Clear, Vol/Pan/режимы, snap/Alt, live-пасс `WR`, orphan hint, `EditActionLock` `"automation"` 6→7, busy scrim, `isRecording()` guard, pair-лейн через pair API без режима/live), `MixerPanel` `AUTO`/`WR`-бейджи, все 39 ключей `Auto_*`, RU-бюджеты unit; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702); fix `553e40c` — M1/M2 (engine-parity 75 assertions, `layoutTrackFxRow`), minors | **доставлено merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + фикс `553e40c` от `689e42c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`); **P2-1 (1a–1d) в `main`**; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance; входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) |
-| **P2-2a** — plugin parameter automation core | `PluginParameterMap.h` (normalized↔native через `NormalisableRange`, `validatePoints`, max 10 000 points); `PluginParameterTarget`/`PluginParameterInfo`; listing builtin/external эффектов на треках (вкл. return/bus) и мастере (protected `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter`, инструменты/clip-плагины исключены); `get/set/clearPluginParameterAutomation` (normalized 0..1; undo `Plugin parameter automation`/`Clear plugin parameter automation`; `persist=false`; `bypass=false`); plugin-kind point CRUD; static guards; orphan; render ≥ 1 дБ RMS (~8.5/8.5/9.54 dB); scope v1 — эффекты, clip-плагины/инструменты вне; unit 243 / 183 904, `automation:*` 29/29 (1450), регресс 100/100 (4846) | **доставлено merge `a666dee`** (`feat/p2-2a-plugin-automation-core`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`); в установленную `f52f156` не входит; **2b** write-on-move → **2c** рецепт v5 → **2d** UI lane picker/FX ParamRow → **2e** pending |
-| **P2-2d** — UI lane picker / FX ParamRow + бейджи `AUTO`/`WR` | UX-спека (этот документ, §2.2/§2.3/§2.6/§3/§4.7/§5/§7): FX-чип `FX ▾` + поповер выбора plugin-параметра в трек/master-лейне (не pair), serialized target keys, fallback `Vol`; plugin-ось normalized `0..1`, точки/жесты/undo через plugin-kind, readout `valueToString`+кэш/fallback; master-plugin — только чтение/правка точек, mode disabled + `Auto_MasterPluginNoWrite`, без `WR`; builtin `ParamRow` — бейдж `AUTO`/`WR` + write-on-move drag; external — view-чипы `Editor`/`Automation`, строки 28 px (бейдж, label 150, slider 0..1, readout 88), нативный редактор сохраняется; микшер — `AUTO` min 24 px / скрыт < 54 px, armed при plugin-кривой, `WR` при plugin-записи; 10 новых ключей `Auto_*` (#40–#49); `EditActionLock` busy scrim; clip/instrument/pair/узкие стрипы/orphan — ограничения v1 | **spec ready** (эта спека; код НЕ начат — **impl pending**; в установленную `f52f156` не входит; 2b/2c доставлены `8ea56b9`/`56ca1ba`); приёмка — `MANUAL_TEST_P2.md` `[2-2d]` (дописать в 2e); попутные фиксы — §8.1 |
+| **P2-2a** — plugin parameter automation core | `PluginParameterMap.h` (normalized↔native через `NormalisableRange`, `validatePoints`, max 10 000 points); `PluginParameterTarget`/`PluginParameterInfo`; listing builtin/external эффектов на треках (вкл. return/bus) и мастере (protected `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter`, инструменты/clip-плагины исключены); `get/set/clearPluginParameterAutomation` (normalized 0..1; undo `Plugin parameter automation`/`Clear plugin parameter automation`; `persist=false`; `bypass=false`); plugin-kind point CRUD; static guards; orphan; render ≥ 1 дБ RMS (~8.5/8.5/9.54 dB); scope v1 — эффекты, clip-плагины/инструменты вне; unit 243 / 183 904, `automation:*` 29/29 (1450), регресс 100/100 (4846) | **доставлено merge `a666dee`** (`feat/p2-2a-plugin-automation-core`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`); в установленную `f52f156` не входит; **2b** write-on-move (`8ea56b9`) → **2c** рецепт v5 (`56ca1ba`) → **2d** UI lane picker/FX ParamRow (`4735bd4`) → **2e** — этот docs-пакет |
+| **P2-2d** — UI lane picker / FX ParamRow + бейджи `AUTO`/`WR` | FX-чип `FX ▾` + поповер выбора plugin-параметра в трек/master-лейне (не pair), serialized target keys (`ui.automationFxTarget`/`ui.automationMasterFxTarget`), fallback `Vol`; plugin-ось normalized `0..1`, точки/жесты/undo через plugin-kind, readout `formatPluginParameterValue`+кэш/fallback `0.37`; master-plugin — кривые/точки можно, mode disabled + `Auto_MasterPluginNoWrite`, без `WR`; builtin `ParamRow` (54 px) — бейдж `AUTO`/`WR` + write-on-move drag (отказ не проваливается в static, B1); external — view-чипы `Editor`/`Automation`, строки 28 px (бейдж, label 150, slider 0..1, readout 88), нативный редактор сохраняется (hide, не destroy); микшер — `AUTO` min 24 px / скрыт < 54 px (`autoBadgeMinStripWidth=54`), armed при plugin-кривой, `WR` при plugin-записи; 10 новых ключей `Auto_*` (#40–#49, всего 49); `EditActionLock` busy scrim; clip/instrument/pair/узкие стрипы/orphan — ограничения v1 | **доставлено merge `4735bd4`** (`feat/p2-2d-plugin-ui` от `e5ec6f4`: `added2b` + `a727faf` + `e9cd17a` + `e9184eb`; 1-й раунд ревью `changes requested` на `a727faf` (B1, M1 54 px, миноры) → фикс `e9cd17a` → дельта `approve with comments` → фикс теста `e9184eb`; гейт 2 на `e9184eb` (105): Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`; unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx picker:*` 1/1 (41), `mix recipe v5:*` 5/5 (368), `plugin transfer*` 13/13 (462)); в установленную `f52f156` не входит; ручная приёмка — `MANUAL_TEST_P2.md` `[2-2d]`; **P2-2a–2d доставлены, 2e — docs-пакет**; попутные фиксы — §8.1 |
 | **P2-1e** — верификация и приёмка | integration: рендер с автоматизацией ≥ 1 дБ RMS, reopen/relocation, orphan curve, undo пасса, master mute при master-volume кривой (часть уже в 1a-тестах); синхронизация доков (`USAGE_RU`/`USAGE`, `STUDIO_SPEC` §3.12 статусы, `EPIC9_GAPS` §5.5); прохождение [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md); ревью `code-reviewer` | после 1b/1d |
 
-### 8.1 P2-2d — UX-спека (spec ready; impl pending)
+### 8.1 P2-2d — реализовано (merge `4735bd4`); ручные проверки — `MANUAL_TEST_P2.md` `[2-2d]`
 
-**Что реализовать по этой спеке (ориентир для `cpp-audio-dev`, файлы/типы — предложение):**
+**Что вошло (реализовано merge `4735bd4`; файлы/типы — фактические):**
 - `src/ui/AutomationLaneLayout.h` — `HeaderPart::fxChip`, `HeaderMetrics::fxChipWidth`, раскладка
   3 чипов (`[Vol][Pan][FX ▾]`) и хит-зона; линейная ось plugin-параметра (normalized `0..1`) в
   `valueToAxisPosition`/`yForValue`/`valueForY`, сетка 0/0.5/1 без подписей.
@@ -1177,8 +1243,7 @@ plugin-kind. `isRecording()` (концертная запись) точки не
 - `src/ui/UiText.h` / `UiTranslationsRu.cpp` — 10 ключей §5.1 #40–#49 (EN ASCII; RU в
   `UiTranslationsRu.cpp`), unit-тест бюджетов §5.3; существующие 39 ключей не трогать.
 
-**Ручные проверки (в [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) — `[2-2d]`, раздел дописывается в 2e;
-здесь — что именно проверить на сборке):**
+**Ручные проверки — перенесены в [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) `[2-2d]` (P2-2e; ниже — ориентир из спеки):**
 - [ ] Трек-лейн: `[Vol][Pan][FX ▾]`; клик по FX — поповер (группы builtin/external, отметка,
       скролл, Esc/клик вне, пустое состояние); выбор → plugin-параметр активен, `Vol`/`Pan` off,
       выбранная точка сброшена, режим не изменился; переключение обратно на `Vol`/`Pan`; повторное
@@ -1213,8 +1278,8 @@ plugin-kind. `isRecording()` (концертная запись) точки не
    (участник linked-pair пишет/редактирует свой plugin-параметр в своём трек-лейне).
 4. **Ширина/узкие стрипы:** FX-чип и обычные чипы могут скрываться в очень узком заголовке
    (порог `< текст + 8`), gutter не перекрывается; бейдж `AUTO` микшера скрыт на стрипах
-   < 54 px (и когда 24 px не помещаются с `B ≥ 12`/`FX ≥ 14` — практически < 62 px); бейджи
-   16–23 px не рисуются; отсутствие бейджа = нет точки входа с этого стрипа (лейн открывается из
+   < 54 px (`autoBadgeMinStripWidth = 24 + 2 + 12 + 2 + 14 = 54`; на 54–61 px бейдж виден);
+   бейджи 16–23 px не рисуются; отсутствие бейджа = нет точки входа с этого стрипа (лейн открывается из
    другого места/широкого окна).
 5. **Orphan/fallback:** неразрешимая сохранённая цель (`ui.automation*Param=fx`) → эффективный
    `Vol` без перезаписи ключей и без тоста; осиротевшие кривые в `.tracktionedit` — существующий
@@ -1228,8 +1293,9 @@ plugin-kind. `isRecording()` (концертная запись) точки не
    темпо-кривые, лимитер/monitoring-path, редактирование `MixRecipe` из UI (рецепт v5 — P2-2c,
    без нового GUI-счётчика).
 
-**Попутно с 2d (поведение, не визуал; исправить/покрыть тестами в том же пакете, без изменения
-спеки):** no-op `set/clearPluginParameterAutomation` (пустая/равная кривая) без undo/save;
+**Попутно с 2d (сделано в `4735bd4`: no-op, ε-сравнение, external identity trim/ignore-case, проверка
+`ExternalPluginParameterUndoAction::perform`, guard `!isRendering()`, throttle 300 мс, инвалидация
+lane-кэша после сцены; тесты — B1 70 assertions, picker 41):** no-op `set/clearPluginParameterAutomation` (пустая/равная кривая) без undo/save;
 ε-сравнение в статическом plugin-setter'е; case/trim-независимая идентичность external-плагина
 (vendor/name, как в recipe v5) и проверка результата `ExternalPluginParameterUndoAction::perform`;
 двойной toast/status при остановке во время write-жеста; guard `!isRendering()` в begin/update/

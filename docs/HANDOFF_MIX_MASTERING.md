@@ -1,6 +1,23 @@
 # HANDOFF — эпик 9: разметка концерта → сведение и мастеринг
 
-> Снимок на **2026-12-22** (**P2-2b plugin parameter write-on-move — доставлено merge `8ea56b9`**;
+> Снимок на **2026-12-22** (**P2-2d plugin parameter UI — доставлено merge `4735bd4`**;
+> ветка `feat/p2-2d-plugin-ui` от `main` `e5ec6f4` (UX-спека `docs/UX_AUTOMATION.md`): `added2b`
+> + `a727faf` + `e9cd17a` + `e9184eb` → merge `4735bd4` (`merge: P2-2d plugin parameter UI —
+> lane FX picker, FX ParamRow, AUTO/WR badges (FR-AUT-6/8)`; `--no-ff --signoff`); ревью: 1-й
+> раунд **`changes requested`** на `a727faf` (B1 — отказ `beginPluginAutomationWrite` в FX-строке
+> проваливался в static/ломал `Automation pass`; M1 — порог `AUTO` 62 px vs канон 54; миноры) →
+> фикс `e9cd17a` → дельта **`approve with comments`** (B1/M1 закрыты; миноры в follow-up) →
+> гейт ASan выявил over-constrained тест B1 (`flushPluginStateToValueTree` добавляет пустое
+> undo-действие — pre-existing) → фикс теста `e9184eb` → гейт 2 на `e9184eb` (Linux-105): Release
+> 12/12 `387.21 s` + ASan 12/12 `448.98 s` (ASan-сборка полная 1309 s; Release build 146 s);
+> unit **245 / 185 437**, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx
+> picker:*` 1/1 (41), `mix recipe v5:*` 5/5 (368), `plugin transfer*` 13/13 (462), `mix recipe*,mix
+> scenes*,clipEdits:*` 40/40 (1 831); Mac fast-set 3/3, `--i18n` OK, `add_test=12`; 19 файлов
+> (новые `src/studio/PluginAutomationTarget.h`, `src/ui/AutomationFxPicker.h`); 10 новых ключей
+> #40–#49 (всего **49** `Auto_*`); `STUDIO_SPEC.md` **1.28.0**, `EPIC9_GAPS.md` §5.4z8, §7.24;
+> установленная `f52f156` не менялась — P2-2 (2a–2d) в неё не входит, awaiting owner acceptance;
+> новая dmg — по решению владельца (после 2d/2e); **P2-2a–2d доставлены, 2e — этот docs-пакет**);
+> ранее — **P2-2b plugin parameter write-on-move — доставлено merge `8ea56b9`**;
 > ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee` (`feat(studio): plugin parameter
 > write-on-move (P2-2b, FR-AUT-8)`) → merge `8ea56b9` (`merge: P2-2b plugin parameter write-on-move
 > (FR-AUT-8)`; `--no-ff --signoff`); ревью `approve with comments` на `c355aee` (блокеров и
@@ -76,7 +93,7 @@
 > (бинарь `1538df7d…`).
 > Компактный handoff для новой сессии — [`HANDOFF_NEXT_SESSION.md`](HANDOFF_NEXT_SESSION.md).
 > Источник истины по **требованиям** —
-> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.23.0), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
+> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.28.0), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
 > по **процессу** — [`DEVELOPMENT.md`](DEVELOPMENT.md) §1. Этот файл — оперативный снимок «где мы
 > сейчас»; он устаревает быстрее обоих и не пересказывает спеку.
 > **План следующей стадии** (GUI-инструменты, R6, агент) — [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md);
@@ -90,7 +107,7 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | **`main` HEAD `8ea56b9`** — `merge: P2-2b plugin parameter write-on-move (FR-AUT-8)` (`--no-ff --signoff`; ветка `feat/p2-2b-plugin-write` @ `c355aee`, от `374a057`); + текущий docs-коммит (локальный, не запушен). В `main`: P3 (`76cbf02`), concert-prep (`4f71621`), retake/collapse (`061a89e`), recorder hotfix (`5bec73a`), P2-1a (`f95bbd2`), P2-1c (`08f37c4`), P2-1b (`1fdc21e`), P2-1d (`f52f156`), P2-2a (`a666dee`), P2-2c (`56ca1ba`), P2-2b (`8ea56b9`). Ранее: `56ca1ba`, `374a057`, `a666dee`, `11fed4f`, `becd934`, `a837905`, `689e42c` [git] |
+| Ветка / HEAD кода | **`main` HEAD `4735bd4`** — `merge: P2-2d plugin parameter UI — lane FX picker, FX ParamRow, AUTO/WR badges (FR-AUT-6/8)` (`--no-ff --signoff`; ветка `feat/p2-2d-plugin-ui` @ `e9184eb`, от `e5ec6f4`); + текущий docs-коммит (P2-2e, локальный, не запушен). В `main`: P3 (`76cbf02`), concert-prep (`4f71621`), retake/collapse (`061a89e`), recorder hotfix (`5bec73a`), P2-1a (`f95bbd2`), P2-1c (`08f37c4`), P2-1b (`1fdc21e`), P2-1d (`f52f156`), P2-2a (`a666dee`), P2-2c (`56ca1ba`), P2-2b (`8ea56b9`), P2-2d (`4735bd4`). Ранее: `8ea56b9`, `374a057`, `56ca1ba`, `a666dee`, `11fed4f`, `becd934`, `a837905`, `689e42c` [git] |
 | Recorder hotfix (delivered) | Ветка `feat/recorder-hotfix`, `d1a2588` + фикс `6de3bc3` → **merge `5bec73a`**: **FR-CAP-30** — `reserveFileSpace(file, reservedBefore, deltaBytes)` (macOS `F_PREALLOCATE`+`F_PEOFPOSMODE`, `fst_length=delta`, `F_ALLOCATEALL`; Linux `fallocate(KEEP_SIZE,0,reservedBefore+delta)` идемпотентный total), low-water `step/4` + top-up до `written+step` (5 мин), `reclaimFilePrealloc()` в `assembleChannel` (`ftruncate(size+1)`→`ftruncate(size)`, SHA не меняется; Windows no-op); замеры: mac до finalize `allocated=8 658 944` → после `16 384`, Linux `16 384`; 2 ч симуляция — max хвост 15 мин/канал (`129 600 000 B`), 13 каналов ≈ 1.569 GiB. **FR-CAP-31** — lock активного `concertRecorder` (`begin`/Open → finalize), guard'ы на `setInputTrackModel` (diff enabled/armed/role/hardwareInput, add/remove input/track), `setTrackArmed(false)`, `setTrackInputMapping`, `removeInput`, `removeUnusedInputs`, `removeAudioTrack`, `addAudioTrack`, `createTrackFromInput`, `convertTrackToMidi`, `updateRoutingSend(REC)`; разрешены Stop/trim/mute/solo/pan/gain/markers/MON/MAIN/rename/model volume-pan; ключи `Concert_ChannelLockedStatus`; файлы `src/studio/ConcertGuards.h`, `src/ui/SessionStatusText.h`. Тесты: unit 4× prealloc + `concert guards: lock lifetime…`; integration lock 88 assertions + UI lock 29 assertions. Локально/105: Mac fast-set 3/3, `--i18n` OK, `add_test=12`; Linux 105 Release — unit **226 / 83 969**, полный `ctest -C Release` **12/12 (353.89 s)**; ASan — в гейте 2. **Дельта-ревью `approve with comments` на `6de3bc3` (блокеров/мажоров нет; Nit/Info + follow-up `setRoutingModel`/submix под lock); гейт 2 на `6de3bc3`: Release 12/12 `352.61 s` + ASan 12/12 `401.86 s` (первый ASan — stale `test_studio.cpp.o` со старым enum, не код); DELIVERED.** **Dmg/установка новой сборки — DONE (devops, 2026-12-20):** dmg `76a148de…` (14 936 030 B, mtime 21:52:15 MSK), бинарь `f1a69853…` (32 225 024 B, `--version` 0.1.3, quarantine снят), GUI не запускался — installed — awaiting owner acceptance; rollback `…20261220T185225Z/` = `061a89e` (`4ce12769…`). **Фикс `6de3bc3`:** Major — `Session::undo()/redo()` под channel-lock → false + locked-ошибка (стек не тронут); `beginConcertRecording` после setup делает `clearUndoHistory()` + `beginNewTransaction()`; `MainComponent::undoEdit()/redoEdit()` показывают локализованный `Concert_ChannelLockedStatus`; тест channel-lock расширен до **108 assertions** (canUndo==false после begin, undo/redo false под lock, транспорт не остановлен, после finalize без потери треков/mapping). Minor — `reclaimFilePrealloc` best-effort: сбой `open()/fstat()/первого ftruncate` → warning, канал остаётся `completed` (байты целы), fail-closed только если size остался `size+1`; новый тест `concert finalize keeps the channel when the prealloc tail cannot be reclaimed (best effort)`; комментарий `ConcertGuards.h` исправлен; nit'ы тестов (`== want`, `<= 900s*rate=129 600 000 B`, `*13 <= bytesForSeconds(13,900)`, SHA с эталоном до prealloc/finalize, порог `size + 64 KiB`). Прежний ключ-заголовок удалён — остаётся только `Concert_ChannelLockedStatus`. Числа `6de3bc3`: Mac fast-set 3/3; unit prealloc/guard 5/183; channel-lock 108/108; panel 29/29; Linux Release unit **227 / 83 921**, `--i18n` OK, `add_test=12`; полный гейт 2/ASan — будет. Follow-up: `setRoutingModel` не блокируется (REC-ячейки — аудит; diff-guard при функциональном REC); `reclaim` меняет `size→size+1→size` (APFS/Linux ок); полный integration на Mac невозможен (CoreAudio headless). `EPIC9_GAPS.md` §5.4y [отчёт] |
 | P3.6a/b (delivered) | `feat/concert-retake-collapse` @ `be13c87` (от `f616862`) → **merge `061a89e`** в `main`: **retake** (FR-CAP-29 — Record/`R` после финализированного тейка → `Start recording again?`/«Начать запись заново?», `Old clips will be overwritten.`/«Старые клипы будут перезаписаны.»; OK → предпроверки до удаления (устройство/каналы, план, `checkFreeSpace`, `hasWriteAccess`), удаляются только `record.json`/`journal.jsonl`/плановые `audiofiles/NN_<role>.wav`/`audiofiles/.take/` (чужие файлы целы), `beginConcertRecording(storedRequest)` → Edit без клипов/курсор 0, общий `startConcertTakeWhenReady(false)`; `Open`/студийные — без диалога; hash-pass guard по `sessionId`) и **сворачивание Inputs/Tracks** (FR-MX-10 — шеврон, 30 px `collapsedPanelHeight`, `inputsPanelHeight()` в `InputTrackLayout.h`, `ui.inputsCollapsed`, оба режима). **Ревью `approve with comments` на `be13c87` (блокеров нет); гейт 2 на `be13c87`: Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`. DELIVERED**; open follow-up'ы — §7.15; локально: fast-set 3/3, `--i18n` OK, `add_test=12`; integration на 105: `concert retake*` 2 passed/89 assertions, `Inputs/Tracks panel: manual collapse*` 1 passed/13 assertions. `EPIC9_GAPS.md` §5.4x [git + отчёт] |.
 
@@ -102,7 +119,8 @@
 | P2-2a plugin parameter automation core (delivered) | Ветка `feat/p2-2a-plugin-automation-core` от `becd934`: `0ee88b9` core + test fixes `dcb3063`/`2b07f75` → **merge `a666dee`**: ревью **`approve with comments`** на `0ee88b9` (блокеров/мажоров нет; minor follow-ups — §7.21); **гейт 2 на `2b07f75`:** Release **12/12** (`375.97 s`) + ASan **12/12** (`434.23 s`) на 105 (ASan-прогоны `0ee88b9`/`dcb3063` падали из-за UAF в тесте — не прод-код); локально unit **243 / 183 904**, `automation:*` **29/29 (1450)**, регресс **100/100 (4846)**; Mac fast-set 3/3, `--i18n` OK, `add_test=12` | **FR-AUT-8 фаза 2, ядро (partial):** `PluginParameterMap.h` (normalized↔native через `NormalisableRange`, `validatePoints`, лимит 10 000 точек); `Session::PluginParameterTarget`/`PluginParameterInfo`; listing builtin/external эффектов на треках (вкл. return/bus) и мастере (`getTrackPluginAutomatableParameters`/`getMasterPluginAutomatableParameters`, inactive/дубли пропускаются, защищённые `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter`, инструменты/clip-плагины исключены); `get/set/clearPluginParameterAutomation` (normalized 0..1, undo `Plugin parameter automation`/`Clear plugin parameter automation`, `persist=false`, `bypass=false`, `updateToFollowCurve`, `restartPlayback`, save); point CRUD через plugin-kind `AutomationCurveTarget` (те же undo-имена); static guards builtin/master/generic `setPluginParameterValue` + `ExternalPluginParameterUndoAction`; трек-плагин делит `Track::automationMode` с volume/pan, master-плагин — кривые/read/recipe без write/режима (**2b**); orphan-тесты (paramID исчез/плагин удалён/clip-plugin ghost); ошибки EN (`No such plugin parameter.`, clip/instrument/protected not supported); render builtin/external/master ≥ 1 дБ RMS (факт ~8.5/8.5/9.54 dB); state+curve/reopen/relocation. **Scope v1:** эффекты на треках/bus/мастере; clip-плагины и инструменты вне v1; write-on-move (**2b**), recipe v5 (**2c**), UI lane picker/FX ParamRow (**2d**) — следующие. **Install:** установленная `f52f156` (`51fd6e04…`/dmg `3335bcd6…`) не менялась — awaiting owner acceptance; новая dmg — после 2b–2d/решения. Детали — §7.21, `EPIC9_GAPS.md` §5.4z5 |
 | P2-2c recipe v5 (`pluginAutomation[]`) (delivered) | Ветка `feat/p2-2c-recipe-v5` от `main` `11fed4f` (код-база `a666dee`): `985aac9` + фикс `1fdba0d` → **merge `56ca1ba`**: 1-й раунд ревью **`approve with comments`** на `985aac9` (блокеров нет; 2 мажора — M1 контракт/тест deferred `paramId` планового external, M2 keep-set для skipped-optional в `pluginsExact` — + миноры) → дельта-ревью **`approve with comments`** на `1fdba0d` (блокеров/мажоров нет; M1/M2 закрыты, миноры в follow-up); **гейт 2 на `1fdba0d` (Linux-105):** Release **12/12** (`381.80 s`) + ASan **12/12** (`438.99 s`); локально unit **244 / 184 132**, integration `mix recipe v5:*` **5/5 (368)**, `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*` 29/29 (1 451), `plugin transfer*` 13/13 (462); Mac fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test=12` | **FR-AUT-7/8 phase 2 recipe v5:** `MixRecipe` v5 поле `pluginAutomation[]` (корень и сцены) — `scope` `track`/`bus`/`master` (`trackIndex` 1-based, возвратный трек допустим как track; `bus` exact cue-mix имя; `master` — без них), идентификация плагина ровно одна ветка — **builtin** (`builtin` + `index` ≥ 0, 0-based среди того же `typeId`, default 0) **или** **external** (`vendor`+`name` trim non-empty + `ordinal` ≥ 0, 0-based среди hosted external, default 0), `params`/`state`/`enabled` запрещены; `paramId` non-empty; `points` обязателен (пустой = clear): `time` ≥ 0 finite non-decreasing, `value` normalized 0..1 finite, `curve` −1..1 finite default 0; лимиты **10 000 точек / 1000 entries**; неизвестные ключи и дубли ключа `(scope, trackIndex|bus, identity, paramId)` → ошибка; `optional` bool default false; `version < 5` с `pluginAutomation` → `requires version 5`, версия 6 → `expected 1 .. 5`. Writer минимальный (v1–v4 байт-в-байт; `pluginAutomation` только при непустом; пустые `points` → `[]`; `index`/`ordinal` только >0; `needsVersion5`/`effectiveVersion`). Capture: только непустые кривые; track builtin/external (не return), cue-return → `scope:"bus"` (без дубля как track), master; `optional:true`; пустые vendor/name → warning+skip; protected/instrument/clip не листятся. Apply: phase 1 (до мутаций) — валидация/резолв, учёт плановых инсертов (`plugins[]`/`buses[].plugins`/`masterPlugins`) и exact removals, keep-set `pluginsExact` только для достижимых целей с существующим параметром, кап 1000 и для hand-built `Recipe`; missing plugin/parameter: `optional` → warning+skip, required → ошибка; protected/instrument/clip → ошибка (instrument — даже optional). Плановый **external** `paramId` проверяется отложенно сразу после блока вставки плагинов; structural-записи подавлены (`writesSuppressed`) до успеха, при провале этой проверки файл/аудит не пишутся; в памяти до проверки применены формы и вставка плагина (исключение задокументировано в `MixRecipeApply.h`). Phase 2: `sameCurve`-skip только при `pluginsExact` (sparse-повтор идентичной кривой применяется как форма-рекорд), clear/set с `persist=false`, `++Outcome::pluginAutomation`, `pluginAutomationChanged` в `anythingChanged`, `onlyExternalRecipe` учитывает `pluginAutomation`; sparse-рецепт с только-optional пропусками делает один save; `persist=false`/no-op — без записи. Сцены v5 и region snapshot/restore (`RegionSceneGuard`) работают через тот же parse/apply; `--apply-mix` понимает v1..v5; `MixFileModel` парсит v5. **Next:** 2b write-on-move → 2d UI lane picker/FX ParamRow → 2e. **Install:** установленная `f52f156` не менялась; P2-2c в неё не входит; новая dmg — после 2b–2d/решения. Детали — §7.22, `EPIC9_GAPS.md` §5.4z6 |
 | P2-2b plugin parameter write-on-move (delivered) | Ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee` (`feat(studio): plugin parameter write-on-move (P2-2b, FR-AUT-8)`) → **merge `8ea56b9`** (`merge: P2-2b plugin parameter write-on-move (FR-AUT-8)`; `--no-ff --signoff`): ревью **`approve with comments`** на `c355aee` (блокеров/мажоров нет; миноры в follow-up — §7.23); **гейт 2 на `c355aee` (Linux-105):** Release **12/12** (`385.04 s`, build 132 s) + ASan **12/12** (`444.56 s`) (configure→build ~1046 s; первичный локальный ssh оборвался по 900-секундному лимиту инструмента во время ASan-сборки, удалённый процесс продолжился, лог `ctest` подтвердил 12/12, exit 0 — не падение гейта); локально unit **244 / 184 132**, integration `automation:*` **33/33 (1 741)**, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `plugin transfer*` 13/13 (462); Mac fast-set 3/3, `--i18n` OK, `add_test=12` | **FR-AUT-8 фаза 2, write-on-move plugin-параметров:** Session API `beginPluginAutomationWrite(target, error, persist=true)` / `updatePluginAutomationWrite(target, normalisedValue, error)` / `endPluginAutomationWrite(target, error)`, `isPluginParameterAutomationRecording(target)`, `getPluginParameterAutomationValue(target)` (normalised 0..1); `AutomationWritePass` расширен plugin-целью, один пасс = одна undo-транзакция `Automation pass`, dirty по `getNumActionsInCurrentTransaction() > 0` + `sawRecording`, пустой пасс (движок ничего не записал) — без undo/save, `persist=false` — без записи, один save в конце; запись через движок (`parameterChangeGestureBegin/End` + `setParameter(pluginparam::normalisedToNative(valueRange, v), sendNotification)`, flush 10 Hz движка); валидация NaN/±Inf и выход за 0..1 — отказ с EN-ошибкой (не clamp). Режим: трек-плагин делит `Track::automationMode` с volume/pan; `read`/не-playing/`isRecording`/`isRendering` — отказ; смена режима точки не удаляет; **master plugin write запрещён** (`Master plugin parameters do not support write-on-move.`), master-кривые read/recipe работают без write. Punch-in/out: touch/write — punch-out на gesture end (`write→latch` движком); latch — пасс до stop; plugin-carrying play-start punch-in в `beginAutomationPassForPlayStart`; расширены `recordAutomationPassActivity`, `endAutomationPassEngineGestures`, `finishAutomationPassAfterTransportStop`, `abortAutomationPassForUndoRedo`/`EditReplacement`, `suspend/restoreAutomationWriteForRecording`, offline-render resume; `!edit->isRendering()` в finish-таймере и guard'ах begin/update. Refusals: master/clip (`clipIndex>=0`)/instrument/protected/inactive/missing/no param (ошибки резолва 2a), второй target при открытом пассе, volume/pan↔plugin пасс взаимоисключение, mutation API (`set/clearPluginParameterAutomation`, point CRUD) при открытом пассе отказывают. **Linked-pair member plugin write разрешён** (решение: pair-API покрывает только volume/pan, plugin-кривые трековые; отдельный тест), volume/pan pair-refusal сохранён. 4 новых integration-кейса (33 `automation:*` всего; старые тесты не изменены/не ослаблены — 0 удалённых строк). **Next:** 2d UI lane picker/FX ParamRow → 2e. **Install:** установленная `f52f156` не менялась; P2-2b в неё не входит; новая dmg — после 2d/решения. Детали — §7.23, `EPIC9_GAPS.md` §5.4z7 |
-| Следующий шаг / очередь (2026-12-22) | **1. Приёмка владельцем установленной сборки `f52f156`** (P2 1a–1d + всё ранее; dmg `3335bcd6…` 15 024 934 B, mtime 2026-12-21 18:37:34 MSK, verify VALID; бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, **installed — awaiting owner acceptance**, GUI не запускался; rollback `…20261221T151534Z/` = прежняя `5bec73a` `f1a69853…`) по `MANUAL_TEST_P2.md` (`[1a]`–`[1d]`/§3b–§3c/§4a + `[2-2a]` API/тесты + `[2-2c]` API/тесты + `[2-2b]` API/тесты; `[2-2d]` pending) + `MANUAL_TEST_CONCERT_PREP.md` (base + §3a + §6 hotfix), `MANUAL_TEST_C4.md` §3a, `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`. **2. P2-2 (фаза 2):** 2a доставлено `a666dee`, **2c** рецепт v5 доставлено `56ca1ba`, **2b** write-on-move plugin-параметров доставлено `8ea56b9` → **2d** UI lane picker/FX ParamRow → **2e** верификация/приёмка; затем P2-1e (добор тестов/приёмка P2). **3.** P4 → P5 → P0.5b → пакет R → агент; **фикс macOS-раннера — после концерта отдельной строкой**; open follow-up'ы: P2-2b (§7.23: m1 зеркалировать детект play-start punch-in с движком, m2 `samePluginWriteTarget` не учитывает `typeId`/`vendor`/`name`, m3 тест «protected» — осмысленная проверка, m4 формулировка «пустой пасс», m5 тест-гэпы latch re-arm/adoption auto-punch, m6 nit `isRendering()` guard для прямых stop/pause/suspend, m7 хрупкость тестов на подстроки ошибок), P2-2c (§7.22: m2 кэш listing builtin в phase 1, external undo/redo `state`-чанк/пустые undo-действия — предсуществующее, миноры дельта-ревью `MixRecipeApply.h:64-77`/`deferredPluginAutomationFailed`/тест external keep-set/дубль warning, CLI/GUI счётчик), P2-2a (§7.21: no-op set/clear пустой кривой даёт undo/save, ε-сравнение static setter, case/trim identity external, проверка результата `ExternalPluginParameterUndoAction::perform`, nit active/конвертер лейна для 2b), P2-1d (§7.20), P2-1b (§7.19), P2-1c (§7.18), P2-1a (§7.17), hotfix (§7.16), retake/collapse (§7.15), concert-prep (§7.14), P3-3/P3-4 UI (§7.13) — отдельной строкой. Кандидаты на доп. очистку (`concert-19-12-2026`, `lissa-day-041226`, `rap-*`) — по решению владельца [git + отчёт] |
+| P2-2d plugin parameter UI (delivered) | Ветка `feat/p2-2d-plugin-ui` от `main` `e5ec6f4` (UX-спека `docs/UX_AUTOMATION.md`): `added2b` (`backend follow-ups and lane target model`) + `a727faf` (`FX parameter lane picker, FX ParamRow AUTO/WR badges and mixer plugin badges`) + `e9cd17a` (`P2-2d review — refuse FX-row gesture fallback, mixer AUTO 54 px threshold, minors`) + `e9184eb` (`test(studio): isolate P2-2d FX-row refusal test from external plugin state-flush undo stray`) → **merge `4735bd4`** (`merge: P2-2d plugin parameter UI — lane FX picker, FX ParamRow, AUTO/WR badges (FR-AUT-6/8)`; `--no-ff --signoff`): ревью 1-й раунд **`changes requested`** на `a727faf` (B1 — отказ `beginPluginAutomationWrite` в FX-строке проваливался в static/ломал `Automation pass`; M1 — порог `AUTO` 62 px vs канон 54; миноры) → фикс `e9cd17a` → дельта **`approve with comments`** (B1/M1 закрыты; миноры в follow-up) → гейт ASan выявил over-constrained тест B1 (`getUndoDescription` после `save()` с external-кривой: `ExternalPlugin::flushPluginStateToValueTree` добавляет пустое undo-действие — pre-existing) → фикс теста `e9184eb` (разделение builtin/external сессий) → **гейт 2 на `e9184eb` (Linux-105):** Release **12/12** (`387.21 s`) + ASan **12/12** (`448.98 s`) (ASan-сборка полная 1309 s; Release build 146 s); локально (Release) unit **245 / 185 437**, integration `automation:*` **37/37 (2 032)**, `fx panel*` **2/2 (174)**, `automation fx picker:*` **1/1 (41)**, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `plugin transfer*` 13/13 (462); Mac fast-set 3/3, `--i18n` OK, `add_test=12` | **FR-AUT-6/8 фаза 2, plugin parameter UI:** 19 файлов — новые `src/studio/PluginAutomationTarget.h`, `src/ui/AutomationFxPicker.h`; изменены `src/studio/Session.{h,cpp}`, `src/ui/{AutomationLaneLayout,AutomationLaneModel,MixerLayout,FxWindowModel}.h`, `src/ui/MainComponent.{h,cpp}`, `src/ui/FxPanel.{h,cpp}`, `src/ui/MixerPanel.{h,cpp}`, `src/ui/UiText.{h,cpp}`, `src/ui/UiTranslationsRu.cpp`, `tests/test_studio.cpp`, `tests/test_integration.cpp`. Backend: no-op set/clear (ε time 1e-9/value,curve 1e-6) без undo/save/restart; ε `valuesClose` в `setPluginParameterValue`/builtin/master setter; external identity trim+case-insensitive; `ExternalPluginParameterUndoAction::perform == false` → ошибка; `formatPluginParameterValue`; `serializePluginParameterTarget`/`resolvePersistedPluginParameterTarget` (строгий percent-кодек `%FF`/`%00`/invalid UTF-8 → отказ); `curveTargetForLane`; mixer-хелперы; `!isRendering()` guard в `pause()/stop()/suspendAutomationWriteForRecording()`; double-toast throttle 300 мс (`shouldReportPassRecorded`); `sceneChangeInvalidatesLaneCache`. UI: чип `FX ▾` (трек/master; pair — нет; overflow `FX→Pan→Vol`), поповер 280×≤320 (группы builtin/external, `(k)`, галочка, скролл, клавиатура, Esc/клик-вне, empty; bypassed/inactive/missing/instrument отфильтрованы); normalized-ось 0..1 (сетка 0/0.5/1), 2-строк. gutter, readout с кэшем; жесты/undo plugin-kind; live `WR`/30 Hz poll только при записи/пассе; persist `ui.automationFxTarget`/`ui.automationMasterFxTarget` (старые `ui.automationParam`/`ui.automationMasterParam` совместимы; нерезолв → fallback `Vol` без перезаписи ключей); master-plugin — кривые/точки можно, режим disabled + тултип `Auto_MasterPluginNoWrite`, `WR` нет; track-plugin делит `Track::automationMode`. FX-окно: builtin `ParamRow` 54 px + бейджи `AUTO`/`WR` под label (клик → лейн; write-on-move drag через `begin/update/endPluginAutomationWrite`, иначе статика + `Auto_NotPlayingHint`; master — статика + тултип); external — view-toggle `[Editor][Automation]` в right header (редактор hide, не destroy), строки 28 px, `Auto_FxParamsEmpty`; master-plugin — без `WR`/записи; микшер `AUTO` min **24 px**, скрыт на стрипах **< 54 px** (`autoBadgeMinStripWidth = 24+2+12+2+14`), armed при plugin-кривой/режиме трека, `WR` при plugin-записи трека (мастер — только vol/pan); 10 новых ключей #40–#49 (всего 49 `Auto_*`, 39 не тронуты). Фикс `e9cd17a`: B1 — `RowGestureStart { write, staticPath, refused }` (отказ не проваливается в static, пасс A жив, 70 assertions); M1 — `autoBadgeMinStripWidth = 54`; миноры m1–m9, m11. **P2-2a–2d доставлены, 2e — docs-пакет.** Установленная `f52f156` не менялась; новая dmg — по решению (после 2d/2e). Детали — §7.24, `EPIC9_GAPS.md` §5.4z8 |
+| Следующий шаг / очередь (2026-12-22) | **1. Приёмка владельцем установленной сборки `f52f156`** (P2 1a–1d + всё ранее; dmg `3335bcd6…` 15 024 934 B, mtime 2026-12-21 18:37:34 MSK, verify VALID; бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, **installed — awaiting owner acceptance**, GUI не запускался; владелец 2026-12-22 бегло проверил, всё ок; полная приёмка по чек-листам — pending; rollback `…20261221T151534Z/` = прежняя `5bec73a` `f1a69853…`) по `MANUAL_TEST_P2.md` (`[1a]`–`[1d]`/§3b–§3c/§4a + `[2-2a]` API/тесты + `[2-2c]` API/тесты + `[2-2b]` API/тесты; `[2-2d]` — §4e, проверяется на сборке из `main` `4735bd4`+ или новой dmg) + `MANUAL_TEST_CONCERT_PREP.md` (base + §3a + §6 hotfix), `MANUAL_TEST_C4.md` §3a, `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`. **2. P2-2 (фаза 2):** 2a `a666dee`, 2c `56ca1ba`, 2b `8ea56b9`, **2d `4735bd4` — доставлены**; **2e** — docs/синхронизация (этот пакет); затем P2-1e (добор тестов/приёмка P2); новая dmg — по решению владельца (после 2d/2e). **3.** P4 → P5 → P0.5b → пакет R → агент; **фикс macOS-раннера** — после концерта отдельной строкой; open follow-up'ы: P2-2d (§7.24: n1, n3, n4, n5, m10, тесты), P2-2b (§7.23: m1–m7), P2-2c (§7.22), P2-2a (§7.21), P2-1d (§7.20), P2-1b (§7.19), P2-1c (§7.18), P2-1a (§7.17), hotfix (§7.16), retake/collapse (§7.15), concert-prep (§7.14), P3-3/P3-4 UI (§7.13) — отдельной строкой. Кандидаты на доп. очистку (`concert-19-12-2026`, `lissa-day-041226`, `rap-*`) — по решению владельца [git + отчёт] |
 | Пакеты 2026-12-15 | R6-рендер: `adb74ea`, `8ea9a25`; экспорт: `b06c660`, `f3ea9fb`; сцены: `be29fa0`, `b22a2af`; FX-панель: `dca0e55`, `3fd93f3` — §6.6, `EPIC9_GAPS.md` §5.4k. **Позже в тот же день:** live-сцены `58f0a49`, `ea6a72a` (merge `e354ccc`); fader trim `e368593`, `bec17cf` (merge `5ef016a`) — `EPIC9_GAPS.md` §5.4l [git] |
 | Пакет 2026-12-16 | **C1 пакета (a) «Внешние плагины как встроенные», часть 1/3** — `403a195` (feat), `a0f95d0`, `2ad48e3` (ревью-фиксы), merge `4a82e98`: MixRecipe v2 (`ordinal`/`state`), capture warnings, Session API external state трека/шин/мастера, `MixRecipeApply` фазы 1/2, pre-scan в CLI — §6.6, `EPIC9_GAPS.md` §5.4m [git] |
 | C2 пакета (a) (2026-12-16) | **C2 «Внешние плагины как встроенные», часть 2/3 — клип-плагины** — `4cad291` (feat), `189fded`, `5f0e029` (ревью-фиксы), `a70936e` (GCC-фикс тестового helper), `f413652` (UAF-фикс теста), merge `b6ed2b8`: Session API клип-плагинов (`AudioClipBase::pluginList`, лимит 5, адресация `clipId`), `clipPlugins[]` в MixRecipe v2, capture с `optional: true` и warnings, `MixRecipeApply` фазы 1/2 (точная симуляция capacity, `capacitySkip`), сцены/рендеры и pre-scan `main.cpp` — §6.6, `EPIC9_GAPS.md` §5.4n [git] |
@@ -117,7 +135,7 @@
 | Стадия R3/R4/R4b (история) | `d91b3b2`, `0a3d9ee`, `0142bac` (R3/R4b), `5a5a04c`/`52dc88a`/`97ecc83`/`d46fa2c`/`cb97db9`/`8ed2175` (S1/P0 Inputs), `7691d63`/`660b3fa`/`915bb86`/`94d5906`/`3c2e925` (R4b) [git] |
 | Дерево / пуш | рабочее дерево чисто на `be80300`; docs-коммиты (`1a1a0df`, `be80300`) — локальные в `main`, **не запушены** (push не делался); ветка `feat/concert-prep` смержена `4f71621` [git] |
 | Ревью (гейт 3) | **последний записанный вердикт — `approve` на `2caa5d0`** (concert-prep: `d390741` + фикс `2caa5d0`, merge `4f71621`; на `d390741` — `approve with comments`: Major `deviceLost` на idle-подготовленной сессии + 2 minor; follow-up'ы — §7.14 / `EPIC9_GAPS.md` §5.4w); ранее дельта `approve with comments` на `0f4b37d` (P3-3/P3-4 UI, merge `76cbf02`; 1-й раунд `changes requested` — B1 wrong-scope Clip/Master paste, M1–M8; follow-up'ы — §7.13 / `EPIC9_GAPS.md` §5.4v), `approve with comments` на `edfc364` (P3 база, §5.4u; §7.12), `approve with comments` на `0d6f930` (§7.11), **`approve` на `24e326e`** (§7.10), `approve with comments` на `5716431`, `2827807`, `0917fb7`, `approve` на `f413652`, `approve with comments` на `2ad48e3`, `approve` на `a1e4077`, `approve with comments` на `46f2549`. **Вердикты по пакетам C8–C12 и 2026-12-15 в доках не записаны — уточнить у владельца/ревьюера** [файл] |
-| Гейт 2 (Linux-бокс) | **последний записанный — на `2caa5d0` (concert-prep, merge `4f71621`): Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`) на 105**; ранее **на `0f4b37d` (P3-3/P3-4 UI, merge `76cbf02`): Release 12/12 (`334.23 s`) + ASan 12/12 (`384.92 s`)**; **P3 база `4bc00dc`**: Release 12/12 (`331.69 s`) + ASan 12/12 (`380.10 s`); на `14d4f7c` был зелёный: Release 12/12 (`331.46 s`), ASan 12/12 (`380.09 s`); **на `d390741`** гейт был запущен (числа не записаны — заменены прогоном на `2caa5d0`); **FX-фикс `833cf2f`**: Release 12/12 (`326.87 s`) + ASan 12/12 (`371.54 s`), P1 (`327.69 s`/`369.75 s`), P0.5, P0, C3 (`307.90 s`/`347.06 s`), C2 (`306.0 s`/`346.1 s`), C1 (`4a82e98`), `a1e4077` и `46f2549`; для пакетов C8–C12 и 2026-12-15 прогон **не записан** — перед приёмкой прогнать [отчёт] |
+| Гейт 2 (Linux-бокс) | **последний записанный — на `e9184eb` (P2-2d, merge `4735bd4`): Release 12/12 (`387.21 s`) + ASan 12/12 (`448.98 s`) на 105** (ASan-сборка полная 1309 s; Release build 146 s; gate policy 2026-12-22 — ASan+ctest 12/12 обязателен, Release-сборки сейчас не обязательны, см. §8); ранее — на `c355aee` (P2-2b): Release 12/12 (`385.04 s`) + ASan 12/12 (`444.56 s`); `1fdba0d` (P2-2c): `381.80 s`/`438.99 s`; `2b07f75` (P2-2a): `375.97 s`/`434.23 s`; `553e40c` (P2-1d): `370.91 s`/`427.92 s`; `5e77759` (P2-1b): `371.60 s`/`421.95 s`; `85f0e63` (P2-1c): `363.30 s`/`415.24 s`; `b8fd611` (P2-1a): `361.49 s`/`413.34 s`; **на `2caa5d0` (concert-prep, merge `4f71621`): Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`) на 105**; ранее **на `0f4b37d` (P3-3/P3-4 UI, merge `76cbf02`): Release 12/12 (`334.23 s`) + ASan 12/12 (`384.92 s`)**; **P3 база `4bc00dc`**: Release 12/12 (`331.69 s`) + ASan 12/12 (`380.10 s`); на `14d4f7c` был зелёный: Release 12/12 (`331.46 s`), ASan 12/12 (`380.09 s`); **на `d390741`** гейт был запущен (числа не записаны — заменены прогоном на `2caa5d0`); **FX-фикс `833cf2f`**: Release 12/12 (`326.87 s`) + ASan 12/12 (`371.54 s`), P1 (`327.69 s`/`369.75 s`), P0.5, P0, C3 (`307.90 s`/`347.06 s`), C2 (`306.0 s`/`346.1 s`), C1 (`4a82e98`), `a1e4077` и `46f2549`; для пакетов C8–C12 и 2026-12-15 прогон **не записан** — перед приёмкой прогнать [отчёт] |
 | CI (необязателен, **рекомендуем**) | политика — local-first (`DEVELOPMENT.md` §1, 2026-12-15): CI **не гейт** мержа/приёмки, но **рекомендуется** один `gh workflow run ci.yml --ref main` (`workflow_dispatch`) на кандидата (~6 мин warm, бесплатно, self-hosted 105 box + Mac; даёт Linux + macOS + упаковку + ASan на чистых окружениях); триггеры только dispatch/`v*`; вопросы CI закрыты — не переоткрывать. **Для P3:** run **`50450653832`** — на момент записи `status: queued`, `conclusion` пуст; джобы: `build + package (ubuntu-24.04)` — `in_progress`, `build + package (macos-latest)` — `queued`, `asan (linux)` — `queued` (**не завершён/не зелёный**, проверить позже) [gh]. **Для FX-фикса:** run **`50373614280`** — на момент записи `status: queued` (ubuntu `in_progress`, macOS/asan `queued`) — перепроверить [gh]. **Для P1:** run **`50354049465`** — **completed / cancelled**: ubuntu/asan success, macOS/publish cancelled (не блок) [gh]. **Для P0.5:** run **`50312197689`** — **completed / cancelled**: ubuntu/asan success, macOS/publish cancelled [gh]. **Для P0:** run **`50287023067`** — `status: queued` (ubuntu `completed/success`, macOS `queued`, asan `in_progress`) — перепроверить [gh]. **Для C3:** run **`49848620280`** — **completed / success** [gh]. Для C2 run `49796371892` — статус в доках не записан |
 | CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) — C3/P0/P0.5/P1/FX-фикс/P3 новых не добавляли [файл] |
 | Кейсы | последний замер — **concert-prep (`2caa5d0`, 2026-12-19):** автор — fast-set **3/3**, unit **219 / 83 231**, integration `concert Open*,concert recording*` **8/172**, `check_ui_ascii.py src --i18n` OK, `add_test` = 12; ревьюер — integration `concert Open*` **4/4 (76)** (на `d390741`: unit 219 / 83 191, `concert Open*` 2/46) [прогон + отчёт]. Ранее **P3-3/P3-4 UI** (`0f4b37d`): автор fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; ревьюер — 216 / 82 768, 8 новых ключей, 6 удалено. Ранее **P3**: fast-set 3/3, unit 214 / 82 434, targeted integration 88/88 (3724); **FX-фикс** 1/1 + 28/28; **P1**: unit 210 / 77 791; **P0.5**: 204 / 77 026; C3: 193 / 27 641. **Канонические числа — гейт 2 (Linux, `ctest` 12/12)** |
@@ -1688,7 +1706,8 @@ apply-предупреждений в статус; reorder треков/clip dr
   no-save + ранняя очистка `automation[]` в перечне мутаций; при required failed-resolve на
   deferred-шаге выставлять `deferredPluginAutomationFailed`; интеграционный тест external
   keep-set с отсутствующим параметром; возможный дубль warning); CLI/GUI счётчик
-  `pluginAutomation` не добавлялся; 2b/2d/2e — pending.
+  `pluginAutomation` не добавлялся; 2b/2d/2e — pending на тот момент (2b доставлен `8ea56b9`,
+  2d — `4735bd4`, см. §7.23/§7.24; 2e — docs-пакет).
 - Детали — `EPIC9_GAPS.md` §5.4z6/§5.5 (R5-8), `STUDIO_SPEC.md` §3.9/§3.12,
   `PLAN_STUDIO_LEVEL.md` §3; чек-лист — `MANUAL_TEST_P2.md` `[2-2c]`, UX — `UX_AUTOMATION.md`,
   гайд — `MIXING_GUIDE.md`.
@@ -1750,7 +1769,99 @@ apply-предупреждений в статус; reorder треков/clip dr
   `PLAN_STUDIO_LEVEL.md` §3; чек-лист — `MANUAL_TEST_P2.md` `[2-2b]`, UX — `UX_AUTOMATION.md`,
   гайд — `MIXING_GUIDE.md`. Полная синхронизация `UX_AUTOMATION`/`USAGE*`/`MANUAL_TEST` — в 2e.
 
+### 7.24 2026-12-22 P2-2d plugin parameter UI — **delivered (FR-AUT-6/8 phase 2, merge `4735bd4`)**
+
+- **Ветка/ревью/гейт/мерж:** UX-спека `e5ec6f4` (`docs/UX_AUTOMATION.md` — §1.4, §2.6, §4.7 и
+  др.; 10 новых ключей #40–#49). Ветка `feat/p2-2d-plugin-ui` от `main` `e5ec6f4`: `added2b`
+  (`backend follow-ups and lane target model`) + `a727faf` (`FX parameter lane picker, FX
+  ParamRow AUTO/WR badges and mixer plugin badges`) + `e9cd17a` (`P2-2d review — refuse FX-row
+  gesture fallback, mixer AUTO 54 px threshold, minors`) + `e9184eb` (`test(studio): isolate
+  P2-2d FX-row refusal test from external plugin state-flush undo stray`) → **merged `4735bd4`**
+  (`merge: P2-2d plugin parameter UI — lane FX picker, FX ParamRow, AUTO/WR badges (FR-AUT-6/8)`;
+  `--no-ff --signoff`). Ревью: 1-й раунд **`changes requested`** на `a727faf` (блокер B1 — отказ
+  `beginPluginAutomationWrite` в FX-строке проваливался в статический путь/ломал `Automation
+  pass`; мажор M1 — порог `AUTO` 62 px vs канон 54; миноры) → фикс `e9cd17a` → дельта-ревью
+  **`approve with comments`** (B1/M1 закрыты; миноры в follow-up) → на гейте ASan выявлен
+  over-constrained тест B1 (`getUndoDescription` после `save()` с external-кривой:
+  `ExternalPlugin::flushPluginStateToValueTree` добавляет пустое undo-действие — pre-existing) →
+  фикс теста `e9184eb` (разделение builtin/external сессий) → **гейт 2 на `e9184eb` (Linux-105):**
+  Release 12/12 `387.21 s` + ASan 12/12 `448.98 s` (ASan-сборка полная 1309 s; Release build
+  146 s). Установленная сборка `f52f156` не менялась; P2-2 (2a–2d) в неё не входит; новая dmg —
+  по решению владельца (после 2d/2e).
+- **Файлы (19):** новые `src/studio/PluginAutomationTarget.h`, `src/ui/AutomationFxPicker.h`;
+  изменены `src/studio/Session.{h,cpp}`, `src/ui/{AutomationLaneLayout,AutomationLaneModel,
+  MixerLayout,FxWindowModel}.h`, `src/ui/MainComponent.{h,cpp}`, `src/ui/FxPanel.{h,cpp}`,
+  `src/ui/MixerPanel.{h,cpp}`, `src/ui/UiText.{h,cpp}`, `src/ui/UiTranslationsRu.cpp`,
+  `tests/test_studio.cpp`, `tests/test_integration.cpp`.
+- **Backend/follow-ups:** no-op `setPluginParameterAutomation` при идентичной кривой (ε time
+  1e-9/value,curve 1e-6) и `clearPluginParameterAutomation` на пустой — без undo/save/restart;
+  ε `valuesClose` (Inf/NaN → false) в `setPluginParameterValue`/builtin/master builtin setter;
+  external identity в `resolvePluginForAutomation` trim + case-insensitive;
+  `ExternalPluginParameterUndoAction::perform == false` → ошибка без save/notify;
+  `formatPluginParameterValue(target, normalized)` (native `valueToString` через
+  `NormalisableRange`, fallback `0.37`); `serializePluginParameterTarget`/
+  `resolvePersistedPluginParameterTarget` (строгий percent-кодек: `%FF`/`%00`/invalid UTF-8 →
+  отказ; builtin occurrence↔индекс, external trim/ignore-case+ordinal); `curveTargetForLane`;
+  mixer-хелперы (`hasTrackPluginAutomationCurve`/`hasMasterPluginAutomationCurve`/
+  `isAnyTrackPluginParameterRecording`); `!isRendering()` guard в
+  `pause()/stop()/suspendAutomationWriteForRecording()` (+ таймер); double-toast throttle 300 мс
+  (`shouldReportPassRecorded`); инвалидация lane-кэша после сцены
+  (`sceneChangeInvalidatesLaneCache`).
+- **UI:** чип `FX ▾` (трек/master; pair — нет; overflow `FX→Pan→Vol`), поповер 280×≤320 (группы
+  builtin/external, дизамбигуация `(k)`, галочка, скролл, клавиатура, Esc/клик-вне, empty;
+  bypassed/inactive/missing/instrument отфильтрованы); normalized-ось 0..1 (сетка 0/0.5/1),
+  2-строк. gutter, readout из `formatPluginParameterValue` с кэшем; жесты/undo plugin-kind (как
+  Vol/Pan); live `WR`/30 Hz poll только при записи/пассе; persist `ui.automationFxTarget`/
+  `ui.automationMasterFxTarget` (старые `ui.automationParam`/`ui.automationMasterParam`
+  совместимы; нерезолв → fallback `Vol` без перезаписи ключей); master-plugin — кривые/точки
+  можно, режим disabled + тултип `Auto_MasterPluginNoWrite`, `WR` нет; track-plugin делит
+  `Track::automationMode`.
+- **FX-окно/ParamRow/микшер:** builtin `ParamRow` 54 px + бейджи `AUTO`/`WR` под label (клик →
+  лейн на этом треке/master и параметре; write-on-move drag через
+  `begin/update/endPluginAutomationWrite`, иначе статика + `Auto_NotPlayingHint`; master —
+  статика + тултип); external — view-toggle `[Editor][Automation]` в right header (редактор
+  скрывается, не уничтожается), строки 28 px (normalized slider/readout, `AUTO`/`WR`,
+  `Auto_FxParamsEmpty`), master-plugin — без `WR`/записи; микшер `AUTO` min **24 px**, скрыт на
+  стрипах **< 54 px** (порог 24+2+12+2+14), armed при plugin-кривой/режиме трека, `WR` при
+  plugin-записи трека (мастер — только vol/pan); **10 новых ключей #40–#49** (`Auto_ParamFx`,
+  `Auto_FxChipTip`, `Auto_FxPickerTitle`, `Auto_FxPickerEmpty`, `Auto_FxRowAutoTip`,
+  `Auto_FxRowWriteTip`, `Auto_MasterPluginNoWrite`, `Auto_FxViewEditor`, `Auto_FxViewAutomation`,
+  `Auto_FxParamsEmpty`) — всего **49 `Auto_*`**, существующие 39 не тронуты.
+- **Фикс `e9cd17a`:** B1 — `RowGestureStart { write, staticPath, refused }`: при отказе
+  (открытый пасс/`locked`/резолв) static не открывается, нет save/undo/смены значения, пасс A
+  жив; M1 — `autoBadgeMinStripWidth = 54`; миноры: m1 тик FX-цели после FX→Vol→FX, m2
+  `fxPluginParamLabel` два прохода, m3 фильтр bypassed, m4 occurrence не в `pluginIndex`, m5
+  строгий percent-декодер, m6 Inf-guard, m7 тултипы слайдеров + hover, m8 external readout live
+  в write-drag, m9 `samePluginWriteTarget` (typeId/vendor/name trim+ignore-case), m11 чистки;
+  тест-хуки/новые тесты (B1 70 assertions, picker 41).
+- **Тесты/числа (Release, автор, `[прогон]`):** unit **245 / 185 437**; integration
+  `automation:*` **37/37 (2 032)**, `fx panel*` **2/2 (174)**, `automation fx picker:*`
+  **1/1 (41)**, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196),
+  `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `plugin transfer*` 13/13 (462); Mac
+  fast-set 3/3, `python3 tools/check_ui_ascii.py src --i18n` OK, `add_test=12`.
+- **Open follow-ups (ревью, не блокеры):** n1 статус-ошибка для `locked`-отказа; n3 мёртвая
+  декларация `endRowGestureFor`; n4 ужесточить static-ветку `applyParameterLive`; n5 nit
+  `fxPluginParamLabel`; m10 кэш обходов в `MixerPanel::paint`/`FxPanel` 5 Гц; тесты: сохранение
+  `embeddedEditor` при Editor↔Automation (нет external с редактором), `WR` микшера через
+  панель, end-to-end double-toast, UI-тест тика m1. Наблюдение:
+  `ExternalPlugin::flushPluginStateToValueTree` пишет state-чанк через `UndoManager` и добавляет
+  пустые undo-действия (pre-existing, учтено в тесте `e9184eb`). Ранее открытые follow-up'ы
+  2a/2b/2c сохраняются (§7.21–§7.23).
+- Детали — `EPIC9_GAPS.md` §5.4z8/§5.5 (R5-10), `STUDIO_SPEC.md` §3.12/§3.9 (1.28.0),
+  `PLAN_STUDIO_LEVEL.md` §3; чек-лист — `MANUAL_TEST_P2.md` §4e `[2-2d]`, UX — `UX_AUTOMATION.md`
+  (P2-2d delivered, 49 `Auto_*` keys), гайд — `MIXING_GUIDE.md` §7, `USAGE*` §13.
+
 ## 8. Сборка, гейты, установка
+
+> **Решение владельца 2026-12-22 (процесс, ускорение без ущерба качеству).** Release-сборки и
+> полный Release-смоук на каждом пакете сейчас **не обязательны**. **Гейт** = **ASan-сборка**
+> (инкрементальная, `touch` только изменённых файлов) + полный `ctest` **12/12** на Linux-105.
+> Mac fast-set (`scripts/local-macos-build.sh --test`) — опционально, не блокирует (финальная
+> Mac-сборка — при dmg). Гейт 2 может идти **параллельно** дельта-ревью финального коммита;
+> независимые пакеты (P4/P5/P0.5b) можно вести параллельно в отдельных worktree. Запись в
+> [`DEVELOPMENT.md`](DEVELOPMENT.md) §1 — owner decision 2026-12-22. Release-числа в прежних
+> записях (1a–2d, включая `e9184eb`: Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`) —
+> **исторические** (на момент тех пакетов Release входил в гейт).
 
 ```bash
 # смоук на Mac (не гейт): быстрый device-free набор, секунды
@@ -1909,6 +2020,76 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
 ## 11. Стартовый промпт для следующей сессии (сведение/мастеринг)
 
 ```text
+Repo: raw-radio-studio, main HEAD 4735bd4 (merge: P2-2d plugin parameter UI — lane FX picker, FX
+ParamRow, AUTO/WR badges (FR-AUT-6/8); branch feat/p2-2d-plugin-ui from main e5ec6f4 (UX spec
+docs/UX_AUTOMATION.md): added2b (backend follow-ups and lane target model) + a727faf (FX parameter
+lane picker, FX ParamRow AUTO/WR badges and mixer plugin badges) + e9cd17a (P2-2d review — refuse
+FX-row gesture fallback, mixer AUTO 54 px threshold, minors) + e9184eb (test(studio): isolate
+P2-2d FX-row refusal test from external plugin state-flush undo stray) -> merged 4735bd4; review
+round 1 changes requested on a727faf (B1 refused beginPluginAutomationWrite in an FX row fell
+through to static/broke an Automation pass; M1 AUTO threshold 62 px vs canon 54; minors) -> fix
+e9cd17a -> delta approve with comments (B1/M1 closed; minors in follow-ups) -> on the ASan gate an
+over-constrained B1 test was found (getUndoDescription after save() with an external curve:
+ExternalPlugin::flushPluginStateToValueTree adds an empty undo action — pre-existing) -> test fix
+e9184eb (separate builtin/external sessions) -> gate 2 on e9184eb (Linux-105): Release 12/12
+387.21 s + ASan 12/12 448.98 s (full ASan build 1309 s; Release build 146 s)) + current docs commit
+(P2-2e, local, not pushed). P2-2d DELIVERED (FR-AUT-6/8 phase 2, plugin parameter UI; 19 files):
+new src/studio/PluginAutomationTarget.h, src/ui/AutomationFxPicker.h; changed
+src/studio/Session.{h,cpp}, src/ui/{AutomationLaneLayout,AutomationLaneModel,MixerLayout,
+FxWindowModel}.h, src/ui/MainComponent.{h,cpp}, src/ui/FxPanel.{h,cpp}, src/ui/MixerPanel.{h,cpp},
+src/ui/UiText.{h,cpp}, src/ui/UiTranslationsRu.cpp, tests/test_studio.cpp,
+tests/test_integration.cpp. Backend/follow-ups: no-op set/clearPluginParameterAutomation (epsilon
+time 1e-9/value,curve 1e-6) without undo/save/restart; epsilon valuesClose (Inf/NaN -> false) in
+setPluginParameterValue/builtin/master setter; external identity in resolvePluginForAutomation
+trim + case-insensitive; ExternalPluginParameterUndoAction::perform == false -> error without
+save/notify; formatPluginParameterValue(target, normalized); serializePluginParameterTarget/
+resolvePersistedPluginParameterTarget (strict percent codec: %FF/%00/invalid UTF-8 refused;
+builtin occurrence<->index, external trim/ignore-case+ordinal); curveTargetForLane; mixer helpers
+hasTrackPluginAutomationCurve/hasMasterPluginAutomationCurve/isAnyTrackPluginParameterRecording;
+!isRendering() guard in pause()/stop()/suspendAutomationWriteForRecording() (+ timer); double-toast
+throttle 300 ms (shouldReportPassRecorded); lane-cache invalidation after a scene
+(sceneChangeInvalidatesLaneCache). UI: FX chip FX (v) (track/master; pair none; overflow
+FX->Pan->Vol), popover 280x<=320 (builtin/external groups, (k) disambiguation, check mark, scroll,
+keyboard, Esc/click-out, empty; bypassed/inactive/missing/instrument filtered out); normalised
+axis 0..1 (grid 0/0.5/1), 2-line gutter, readout from formatPluginParameterValue with cache;
+gestures/undo plugin-kind (like Vol/Pan); live WR/30 Hz poll only while recording/in a pass;
+persist ui.automationFxTarget/ui.automationMasterFxTarget (old ui.automationParam/
+ui.automationMasterParam compatible; unresolvable -> fallback Vol without rewriting keys);
+master plugin — curves/points allowed, mode disabled + tooltip Auto_MasterPluginNoWrite, no WR;
+track plugin shares Track::automationMode. FX window/ParamRow/mixer: builtin ParamRow 54 px +
+AUTO/WR badges under label (click -> lane on that track/master and parameter; write-on-move drag
+via begin/update/endPluginAutomationWrite, otherwise static + Auto_NotPlayingHint; master —
+static + tooltip); external — view toggle [Editor][Automation] in right header (editor hidden,
+not destroyed), 28 px rows (normalised slider/readout, AUTO/WR, Auto_FxParamsEmpty), master
+plugin — no WR/write; mixer AUTO min 24 px, hidden on strips < 54 px (threshold 24+2+12+2+14),
+armed on a plugin curve/track mode, WR on track plugin recording (master — volume/pan only); 10
+new keys #40-#49 (Auto_ParamFx, Auto_FxChipTip, Auto_FxPickerTitle, Auto_FxPickerEmpty,
+Auto_FxRowAutoTip, Auto_FxRowWriteTip, Auto_MasterPluginNoWrite, Auto_FxViewEditor,
+Auto_FxViewAutomation, Auto_FxParamsEmpty) — 49 Auto_* total, existing 39 untouched. Fix e9cd17a:
+B1 — RowGestureStart { write, staticPath, refused }: on refusal (open pass/locked/resolve) static
+is not opened, no save/undo/value change, pass A stays alive; M1 — autoBadgeMinStripWidth = 54;
+minors m1-m9, m11 (FX-target reticle, fxPluginParamLabel two passes, bypassed filter, occurrence
+not in pluginIndex, strict percent decoder, Inf guard, slider tooltips + hover, external readout
+live in a write drag, samePluginWriteTarget typeId/vendor/name trim+ignore-case, cleanups); test
+hooks/tests (B1 70 assertions, picker 41). Tests (Release): unit 245 / 185 437; automation:*
+37/37 (2 032); fx panel* 2/2 (174); automation fx picker:* 1/1 (41); mix recipe v5:* 5/5 (368);
+mix recipe v4:* 2/2 (196); mix recipe*,mix scenes*,clipEdits:* 40/40 (1 831); plugin transfer*
+13/13 (462); Mac fast-set 3/3, check_ui_ascii --i18n OK, add_test=12. Open follow-ups (2d): n1
+error status for a locked refusal; n3 dead declaration endRowGestureFor; n4 tighten the static
+branch of applyParameterLive; n5 nit fxPluginParamLabel; m10 cache walks in MixerPanel::paint /
+FxPanel 5 Hz; tests — keeping embeddedEditor across Editor<->Automation, mixer WR through the
+panel, end-to-end double-toast, UI test of the m1 reticle; observation:
+ExternalPlugin::flushPluginStateToValueTree adds empty undo actions (pre-existing, test e9184eb).
+P2-2a-2e: 2a (a666dee), 2c (56ca1ba), 2b (8ea56b9), 2d (4735bd4) delivered; 2e — this docs
+package. Installed build f52f156 (P2-1 1a-1d + everything earlier) unchanged — awaiting owner
+acceptance; P2-2 (2a-2d) is not in it; new dmg by owner decision (after 2d/2e). Spec 1.28.0.
+Gate policy (owner decision 2026-12-22): Release builds/full Release smoke are not required per
+package now; gate = incremental ASan build (touch only changed files) + full ctest 12/12 on
+Linux-105; Mac fast-set optional/non-blocking (final Mac build at dmg); gate 2 may run in parallel
+with the delta review of the final commit; independent packages (P4/P5/P0.5b) may proceed in
+parallel worktrees (docs/DEVELOPMENT.md §1, HANDOFF_MIX_MASTERING §8). Details EPIC9_GAPS
+§5.4z8 / HANDOFF §7.24.
+Previously P2-2b DELIVERED (merge 8ea56b9) + P2-2c (56ca1ba) + P2-2a (a666dee):
 Repo: raw-radio-studio, main HEAD a666dee (merge: P2-2a plugin parameter automation core; branch
 feat/p2-2a-plugin-automation-core from becd934: 0ee88b9 core + test fixes dcb3063/2b07f75 — UAF
 in test only; review approve with comments on 0ee88b9 — no blockers/majors, minor follow-ups;

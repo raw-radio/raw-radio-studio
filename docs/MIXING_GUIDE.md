@@ -25,7 +25,7 @@ plugin parameter write-on-move доставлены в `main` (P2-2a merge `a666
 v5:*` 5/5 (368), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1831)) — эффекты на
 треках/bus/мастере через Session API, рецепт v5 и write-on-move (master plugin write запрещён),
 но в установленную `f52f156` не входит**;
-UI lane picker/FX ParamRow (2d) — pending; brickwall-лимитер с настраиваемым потолком — `[НЕТ]`, потолок задаёт
+UI lane picker/FX ParamRow (2d) — доставлено `4735bd4` (в установленную `f52f156` не входит); brickwall-лимитер с настраиваемым потолком — `[НЕТ]`, потолок задаёт
 только true-peak hold-back движка плюс плагин `AUPeakLimiter` (sample-peak 0 dBFS).
 ---
 
@@ -52,7 +52,7 @@ UI lane picker/FX ParamRow (2d) — pending; brickwall-лимитер с нас�
 | Отдельного гейта | Секция экспансии `AUDynamicsProcessor` (`Expansion Ratio`/`Expansion Threshold`) `[ПРОВЕРИТЬ]` |
 | Динамического EQ / де-эссера | Статический вырез `AUNBandEQ`/`4bandEq`, верхняя полоса `AUMultibandCompressor` `[ПРОВЕРИТЬ]`, ручная автоматизация |
 | Time-align дальних микрофонов | `AUSampleDelay` `[ПРОВЕРИТЬ]` или сознательно оставить задержку (§5) |
-| Автоматизации параметров плагинов | **FR-AUT-8**: **P2-2a core** доставлен в `main` (`a666dee`: эффекты на треках/bus/мастере через Session API — builtin/external, normalized 0..1, plugin-kind point CRUD; clip-плагины и инструменты вне v1), **P2-2c recipe v5** (`pluginAutomation[]`) доставлен в `main` (`56ca1ba`: `985aac9` + фикс `1fdba0d`; ревью `approve with comments` → дельта `approve with comments`; гейт 2 на `1fdba0d` 12/12 `381.80 s`/`438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368); scope track/bus/master, builtin/external identity, 10 000 точек/1000 entries, minimal writer v1–v4 байт-в-байт, apply keep-set + отложенная проверка планового external `paramId`) и **P2-2b plugin parameter write-on-move** доставлен в `main` (`8ea56b9`: ветка `feat/p2-2b-plugin-write` от `374a057`: `c355aee`; ревью `approve with comments`; гейт 2 на `c355aee` 12/12 `385.04 s` (build 132 s)/`444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1741); `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; пасс = одна undo `Automation pass` + один save; трек-плагин делит `Track::automationMode`, master write запрещён, touch/write punch-out, latch до stop, play-start punch-in; linked-pair member plugin write разрешён; в установленную `f52f156` не входит); UI lane picker/FX ParamRow (2d) — pending; в установленной `f52f156` P2-1 есть, P2-2 — нет (§7) |
+| Автоматизации параметров плагинов | **FR-AUT-8**: **P2-2a core** доставлен в `main` (`a666dee`: эффекты на треках/bus/мастере через Session API — builtin/external, normalized 0..1, plugin-kind point CRUD; clip-плагины и инструменты вне v1), **P2-2c recipe v5** (`pluginAutomation[]`) доставлен в `main` (`56ca1ba`: `985aac9` + фикс `1fdba0d`; ревью `approve with comments` → дельта `approve with comments`; гейт 2 на `1fdba0d` 12/12 `381.80 s`/`438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368); scope track/bus/master, builtin/external identity, 10 000 точек/1000 entries, minimal writer v1–v4 байт-в-байт, apply keep-set + отложенная проверка планового external `paramId`), **P2-2b plugin parameter write-on-move** доставлен в `main` (`8ea56b9`: ветка `feat/p2-2b-plugin-write` от `374a057`: `c355aee`; ревью `approve with comments`; гейт 2 на `c355aee` 12/12 `385.04 s` (build 132 s)/`444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1741); `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; пасс = одна undo `Automation pass` + один save; трек-плагин делит `Track::automationMode`, master write запрещён, touch/write punch-out, latch до stop, play-start punch-in; linked-pair member plugin write разрешён) и **P2-2d plugin parameter UI** доставлен в `main` (`4735bd4`: ветка `feat/p2-2d-plugin-ui` от `e5ec6f4`: `added2b` + `a727faf` + `e9cd17a` + `e9184eb`; ревью `changes requested` на `a727faf` (B1, M1 54 px) → `approve with comments` на `e9cd17a`; гейт 2 на `e9184eb` 12/12 `387.21 s`/`448.98 s`; unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx picker:*` 1/1 (41); FX-чип `FX ▾` + поповер, plugin-лейн, builtin `ParamRow` `AUTO`/`WR` + write-on-move drag, external `Editor`/`Automation`, микшер `AUTO` 24/54, 10 ключей #40–#49); **P2-2a–2d доставлены, 2e — docs-пакет**; в установленной `f52f156` P2-1 есть, P2-2 — нет (§7) |
 
 **Жёсткие правила работы:**
 
@@ -135,7 +135,7 @@ brickwall-лимитер**: он снижает громкость, чтобы �
 2. Порядок в канале `[ОРИЕНТИР]`: **HPF → EQ (сначала срезы) → де-эсс → компрессор → автоматизация
    → посылы/панорама**. HPF убирает гул до компрессора (он иначе триггерит порог); де-эсс/срез
    шипящих — после бустов ВЧ/компрессии; в студии параметры плагинов пока не автоматизируются
-   в UI/рецепте (P2-2a core + 2c recipe v5 + 2b write-on-move — в `main`; 2d pending), поэтому
+   в UI/рецепте (P2-2a core + 2c recipe v5 + 2b write-on-move + 2d UI — в `main`, `4735bd4`; в установленную `f52f156` не входят), поэтому
    автоматизация громкости трека работает «после» цепочки (точную позицию — `[ПРОВЕРИТЬ]`).
 3. **«Меньше — лучше»**: EQ-движения ±2–4 дБ (на мастере 0.5–1.5 дБ), если шине нужно > 3 дБ
    glue-компрессии — чинить выше (треки). После каждого шага сравнивать с bypass **при выровненной
@@ -277,7 +277,7 @@ width 0.8–1.0.
   **автоматизируют** (поднимают в аплодисментах/начале-конце, приглушают в песнях) — в `main`
   P2-1a доставлено (API для громкости/панорамы трека, мастера и linked-pair; в установленной
   сборке `f52f156` P2-1 (1a–1d) есть; GUI-лейн — P2-1d), параметры плагинов не
-  в UI/рецепте автоматизируются только в P2-2a core (API) + 2c recipe v5 + 2b write-on-move (все в `main`; 2d pending); поэтому для пары пока статический уровень/панорама или кривая громкости
+  в UI/рецепте автоматизируются в P2-2a core (API) + 2c recipe v5 + 2b write-on-move + 2d UI (все в `main`, `4735bd4`; в установленную `f52f156` не входят); поэтому для пары пока статический уровень/панорама или кривая громкости
   участника.
 - **Когда включать**: если в канале есть музыка/эфир (проверка — LUFS/peak/RMS против пола сигнала,
   корреляция, прослушивание). Если в регионе **шум/цифровой ноль** — явный **`mute: true`**, не
@@ -433,6 +433,53 @@ write-on-move (`8ea56b9`, ветка `feat/p2-2b-plugin-write` от `374a057`: `
   0 dBFS clamp по-прежнему bypass в render.
 - Автоматизация громкости в Tracktion применяется **после** плагинов `[ПРОВЕРИТЬ]` → она не меняет
   вход компрессора. Если нужен рейдинг до компрессора — поднять порог/смягчить компрессор.
+
+### 7.1 Параметры плагинов (FR-AUT-8 фаза 2, P2-2a–2d — delivered `a666dee`/`56ca1ba`/`8ea56b9`/`4735bd4`)
+
+**Статус.** 2a core, 2c recipe v5 (`pluginAutomation[]`), 2b write-on-move и 2d plugin parameter UI
+доставлены в `main`; **в установленную `f52f156` не входят** (новая dmg — по решению владельца,
+после 2d/2e). Ручная проверка — `MANUAL_TEST_P2.md` §4e `[2-2d]`, UX-контракт —
+`UX_AUTOMATION.md` §2.6/§4.7, требования — `STUDIO_SPEC.md` §3.12 (FR-AUT-8).
+
+**Workflow в студии (2d):**
+1. Откройте лейн трека (бейдж `AUTO` на стрипе) или master-лейн; в заголовке выберите **`FX ▾`**
+   и параметр плагина из поповера (встроенные/external эффекты в порядке цепи; bypassed/
+   inactive/missing/инструменты/clip-плагины не листятся).
+2. Ось параметра — normalized `0..1` (сетка 0/0.5/1); значения readout — в единицах плагина
+   (fallback `0.37`). Точки/кривые/Безье/`Linear`/`Delete curve` — как у `Vol`/`Pan`, по одной
+   undo на действие; выбор цели запоминается в `ui.automationFxTarget`/`ui.automationMasterFxTarget`
+   (нерезолв → fallback `Vol` без перезаписи ключей).
+3. **Запись:** трек-плагин делит `Track::automationMode` с volume/pan. В `Touch`/`Latch`/`Write`
+   при play drag слайдера в FX-окне (`ParamRow` builtin или нормализованная строка external-вида
+   `Automation`) пишет пасс через `begin/update/endPluginAutomationWrite`: один пасс = одна undo
+   `Automation pass` + один save, пустой пасс без undo/save; `Touch`/`Write` — punch-out на
+   отпускании, `Latch` — до Stop. `AUTO`-бейдж строки открывает лейн на этом параметре; `WR` —
+   индикация записи. В `Read`/при остановленном — статическое значение (подсказка
+   `Auto_NotPlayingHint`). При `isRecording()`/`isRendering()` запись отклоняется.
+4. **Master-plugin:** кривые и точки можно редактировать/читать, но запись и `WR` запрещены
+   (`Master plugin parameters do not support write-on-move.`); селектор режима disabled + тултип
+   `Auto_MasterPluginNoWrite`. Режим мастера (volume/pan) не меняется.
+5. **Рецепт v5 / `--apply-mix` / сцены:** `pluginAutomation[]` (корень и сцены) — `scope`
+   `track`/`bus`/`master`, identity builtin (`builtin`+`index`) или external
+   (`vendor`+`name`+`ordinal`), `paramId`, `points` normalized `0..1` (пустой `points` = clear);
+   `optional` пропускает отсутствующий плагин/параметр с warning. Захват пишет только непустые
+   кривые (`optional:true`), cue-return — `scope:"bus"`. A/B сцен — через обычный apply сцены/
+   рецепта; идентичная кривая при `pluginsExact` — no-op.
+6. **A/B и откат:** `Cmd/Ctrl+Z` снимает весь пасс/точку/кривую (одна транзакция); сцены
+   применяются/снимаются как раньше; before/after — прослушиванием с включённым/выключенным
+   плагином или сценой.
+
+**Ограничения v1 (проверено в коде/тестах):**
+- Только эффекты на треках (вкл. return/bus) и мастере; **clip-плагины и инструменты вне v1**;
+  защищённые `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter` не листятся.
+- **Master plugin write запрещён**; `WR` не показывается; pair-лейн без `FX`-чипа (plugin-кривые
+  per-track; участник linked-pair пишет свой plugin-параметр в своём трек-лейне).
+- Значения нормализованы `0..1`; native ↔ normalized — через `NormalisableRange` параметра
+  (`PluginParameterMap.h`), не линейно из guidance.
+- Ошибка `ExternalPluginParameterUndoAction::perform` → ошибка без save/notify; наблюдение:
+  `ExternalPlugin::flushPluginStateToValueTree()` пишет state-чанк через `UndoManager` и добавляет
+  пустые undo-действия (pre-existing, учтено в тесте `e9184eb`).
+- В установленную `f52f156` P2-2 не входит; open follow-ups 2d — `EPIC9_GAPS.md` §5.4z8.
 
 Что автоматизировать `[ОРИЕНТИР]`: вокал — пословно/пофразно (±2…4 дБ на фразу, секции ±1–3 дБ; в
 паузах приглушать, не глушить); аномально горячую секцию баса/канала — срез до −6…−8 дБ; интро/аутро

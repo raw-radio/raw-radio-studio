@@ -851,9 +851,9 @@ applies after the take stops»). **Маршрутизация канала пр�
 > - **Render lock:** при экспорте лейн и контролы disabled, поверх — scrim `Fx_BusyText`
 >   (`Offline render in progress - editing locked`).
 > - **Настройки приложения** (не в проекте): `ui.automationLaneOpen`, `ui.automationMasterLaneOpen`,
->   `ui.automationParam` (`vol`/`pan`), `ui.automationMasterParam`, `ui.automationSnap`;
->   кривые и режимы — в `.tracktionedit`.
-> - **Ключи EN/RU:** всего **39** `Auto_*` (4 из 1b + 35 в ветке 1d); RU-строки — в
+>   `ui.automationParam` (`vol`/`pan`/`fx`), `ui.automationMasterParam`, `ui.automationFxTarget`,
+>   `ui.automationMasterFxTarget`, `ui.automationSnap`; кривые и режимы — в `.tracktionedit`.
+> - **Ключи EN/RU:** всего **49** `Auto_*` (4 из 1b + 35 в ветке 1d + 10 в 2d); RU-строки — в
 >   `UiTranslationsRu.cpp`. Ручная проверка — `MANUAL_TEST_P2.md` `[1d]`, UX-спека — `UX_AUTOMATION.md`.
 > Подробности — `STUDIO_SPEC.md` §3.11/§3.12, `EPIC9_GAPS.md` §5.4z4.
 
@@ -874,9 +874,65 @@ applies after the take stops»). **Маршрутизация канала пр�
 > (`setPluginParameterValue`/`ExternalPluginParameterUndoAction`) не двигают кривую. Трек-плагин
 > делит `Track::automationMode` с volume/pan; master-плагин — кривые/read/recipe без
 > write/режима. **Scope v1:** эффекты на треках/bus/мастере; **clip-плагины и инструменты вне
-> v1**; **write-on-move plugin-параметров (2b), рецепт v5 (2c), UI lane picker/FX ParamRow (2d)
-> — pending**. Детали — `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z5,
-> `MANUAL_TEST_P2.md` `[2-2a]`.
+> v1**. Дальше доставлено в `main`: **2b write-on-move** (`8ea56b9`), **2c рецепт v5** (`56ca1ba`),
+> **2d plugin parameter UI** (`4735bd4`) — см. раздел ниже; в установленную `f52f156` не входит.
+> Детали — `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z5–§5.4z8, `MANUAL_TEST_P2.md` `[2-2a]`–`[2-2d]`.
+
+> **Автоматизация параметров плагинов (P2-2d, FR-AUT-6/8 фаза 2) — доставлено в `main` (merge
+> `4735bd4`, 2026-12-22; ветка `feat/p2-2d-plugin-ui` от `e5ec6f4`: `added2b` + `a727faf` +
+> `e9cd17a` + `e9184eb`; ревью `changes requested` на `a727faf` (B1, M1 54 px) → `approve with
+> comments` на `e9cd17a`; гейт 2 на `e9184eb` Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`;
+> в установленную `f52f156` не входит — новая dmg по решению владельца).** Как пользоваться в
+> UI (сборка из `main` `4735bd4`+):
+> - **FX-чип в лейне:** в заголовке трек-лейна чипы `[Vol][Pan][FX ▾]` (мастер — `[Master Vol]
+>   [Master Pan][FX ▾]`; в pair-лейне `FX` нет). Клик по `FX ▾` открывает поповер выбора
+>   параметра плагина: группы встроенных и внешних эффектов в порядке цепи (при одинаковых
+>   именах — суффикс `(k)`), отметка активного, скролл при длинном списке, клавиатура
+>   `Up/Down/Enter/Esc`, закрытие кликом вне/повторным кликом; пустой список — `No automatable
+>   plugin parameters.` (`Auto_FxPickerEmpty`). В список не попадают bypassed/inactive/missing
+>   плагины, инструменты, защищённые узлы и clip-плагины.
+> - **Plugin-лейн:** после выбора параметра лейн показывает его кривую; ось normalized `0..1`
+>   (сетка 0/0.5/1 без подписей), gutter в две строки (`AUTO TRK n` / `FX <param>`), readout —
+>   значение в единицах плагина (fallback `0.37`), обновляется с кэшем. Точки: двойной
+>   клик/меню — добавить, drag — время/значение (`Alt` — без snap, `Shift` — точно, `Esc` —
+>   отмена), `Delete`/меню — удалить, `Delete curve` — очистить, ручка Безье/`Linear` — форма;
+>   одно действие = одна undo, как для `Vol`/`Pan`. Запись движением — через drag слайдера в
+>   FX-окне (см. ниже), `WR` в заголовке/лейне при записи/пассе; live-опрос 30 Гц идёт только
+>   при записи. Выбор цели запоминается в `ui.automationFxTarget`/
+>   `ui.automationMasterFxTarget` (старые `ui.automationParam`/`ui.automationMasterParam`
+>   совместимы); если плагин удалён/отключён — лейн временно показывает `Vol`, ключи не
+>   затираются; при возврате плагина цель снова резолвится.
+> - **Master-plugin:** кривую можно смотреть, читать и редактировать точки/кривые, но селектор
+>   режима disabled (тултип `Master plugin: no write-on-move`), `WR` не появляется, live-записи
+>   нет; режим мастера (`volume`/`pan`) и `Track::automationMode` не меняются.
+> - **FX-окно, builtin `ParamRow`:** строка 54 px сохранена; под label — бейдж `AUTO`/`WR`
+>   (`Auto_FxRowAutoTip`/`Auto_FxRowWriteTip`). Клик по `AUTO` открывает лейн на этом треке/
+>   мастере и этом параметре (режим не меняется). Drag слайдера при play в `Touch`/`Latch`/
+>   `Write` пишет пасс (одна undo `Automation pass` + один save, `WR`, live-кривая; ошибка —
+>   EN/`Could not record automation.`); в `Read` или при остановленном транспорте — статическое
+>   значение (+ подсказка `Stopped: automation is not recorded.`). Master-plugin — только
+>   статика + тултип/подсказка `Master plugin: no write-on-move`. Если `begin` записи отклонён
+>   (открытый пасс другого параметра/блокировка), изменение не проваливается в статический
+>   путь: значение не меняется, undo/save не создаются.
+> - **FX-окно, external-эффект:** в правом заголовке — чипы вида `[Editor][Automation]`.
+>   `Automation` показывает нормализованные строки 28 px (`AUTO`/`WR`, имя 150 px, слайдер 0..1,
+>   readout 88 px, тултип `paramID`), `Editor` возвращает нативный редактор — он **не
+>   пересоздаётся** (скрывается/показывается). По умолчанию — `Editor`, если редактор доступен,
+>   иначе `Automation`. Пустой каталог — `No automatable parameters.` (`Auto_FxParamsEmpty`).
+>   Clip-источник — только обычный редактор, без `AUTO` и `Automation`.
+> - **Микшер:** бейдж `AUTO`/`WR` — не меньше 24 px; скрыт на узких стрипах **< 54 px**
+>   (`autoBadgeMinStripWidth = 24 + 2 + 12 + 2 + 14`; на 54–61 px виден). Акцент `AUTO` — если
+>   лейн открыт, режим ≠ Read или у трека есть plugin-кривая; `WR` — при записи volume/pan или
+>   любого plugin-параметра трека (у мастера — только volume/pan). Клик — как раньше: открыть/
+>   закрыть лейн.
+> - **Рецепт v5 (`--apply-mix`, сцены):** `pluginAutomation[]` для эффектов на треках/bus/мастере
+>   (`scope`, builtin `builtin`+`index` или external `vendor`+`name`+`ordinal`, `paramId`,
+>   `points` normalized `0..1`, пустой `points` = снять кривую). Master-plugin — только
+>   read/recipe (write запрещён). См. `MIXING_GUIDE.md` §7.
+> - **Ограничения v1:** clip-плагины и инструменты не автоматизируются и не листятся;
+>   master-plugin — без записи/`WR`; pair-лейн без `FX`-чипа; рецепт v5 не редактируется GUI;
+>   новые ключи — 10 (#40–#49, всего 49 `Auto_*`), существующие 39 не переименованы. Ручная
+>   проверка — `MANUAL_TEST_P2.md` §4e `[2-2d]`, UX — `UX_AUTOMATION.md` §2.6/§4.7.
 
 > **Правило read-only (жёсткое).** Студия **никогда** не пишет в `record.json`,
 > `audiofiles/`, `raw/`, `session.json`, `mix/`, `master/`, `delivery/` и `report/` —

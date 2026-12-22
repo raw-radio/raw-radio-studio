@@ -2958,7 +2958,8 @@ duplicated logic in `planPlugin`; all documented here.
   no-save scope + early `automation[]` clear in the mutation list; on a required failed resolve
   at the deferred step set `deferredPluginAutomationFailed`; integration test of the external
   keep-set with a missing parameter; possible duplicate warning). CLI/GUI `pluginAutomation`
-  counter was not added; 2b/2d/2e — pending.
+  counter was not added; 2b/2d/2e — pending at that time (2b delivered `8ea56b9`, 2d delivered
+  `4735bd4` — see §5.4z7/§5.4z8; 2e — docs package).
 - **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md), [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md)
   `[2-2c]`; [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.9/§3.12; [`MIXING_GUIDE.md`](MIXING_GUIDE.md).
 - **Update (2026-12-22):** **P2-2b** plugin parameter write-on-move — delivered (merge `8ea56b9`)
@@ -3024,6 +3025,90 @@ duplicated logic in `planPlugin`; all documented here.
   `[2-2b]`; [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.12; [`MIXING_GUIDE.md`](MIXING_GUIDE.md).
   (Full sync of `UX_AUTOMATION`/`USAGE*`/`MANUAL_TEST` — in P2-2e.)
 
+### 5.4z8 P2-2d plugin parameter UI — **delivered (FR-AUT-6/8 phase 2; merge `4735bd4`, 2026-12-22)**
+
+> **Status (2026-12-22): delivered in `main`.** UX spec `e5ec6f4` (`docs/UX_AUTOMATION.md` §1.4,
+> §2.6, §4.7 and others; 10 new keys #40–#49). Branch `feat/p2-2d-plugin-ui` from `main`
+> `e5ec6f4` — commits `added2b` (`backend follow-ups and lane target model`), `a727faf` (`FX
+> parameter lane picker, FX ParamRow AUTO/WR badges and mixer plugin badges`), `e9cd17a` (`P2-2d
+> review — refuse FX-row gesture fallback, mixer AUTO 54 px threshold, minors`), `e9184eb`
+> (`test(studio): isolate P2-2d FX-row refusal test from external plugin state-flush undo stray`)
+> → **merged `4735bd4`** (`merge: P2-2d plugin parameter UI — lane FX picker, FX ParamRow,
+> AUTO/WR badges (FR-AUT-6/8)`; `--no-ff --signoff`). Review: round 1 **`changes requested`**
+> on `a727faf` (blocker B1 — a refused `beginPluginAutomationWrite` in an FX row fell through to
+> the static path / broke an `Automation pass`; major M1 — `AUTO` threshold 62 px vs canon 54;
+> minors) → fix `e9cd17a` → delta review **`approve with comments`** (B1/M1 closed; minors in
+> follow-ups) → on the ASan gate an over-constrained B1 test was found (`getUndoDescription`
+> after `save()` with an external curve: Tracktion `ExternalPlugin::flushPluginStateToValueTree`
+> adds an empty undo action — pre-existing) → test fix `e9184eb` (separate builtin/external
+> sessions) → **gate 2 on `e9184eb` (Linux-105):** Release **12/12** `387.21 s` + ASan **12/12**
+> `448.98 s` (full ASan build `1309 s`; Release build `146 s`). **Numbers (Release):** unit
+> **245 / 185 437**; `automation:*` **37/37 (2 032)**; `fx panel*` **2/2 (174)**; `automation fx
+> picker:*` **1/1 (41)**; `mix recipe v5:*` **5/5 (368)**; `plugin transfer*` **13/13 (462)**;
+> `mix recipe*,mix scenes*,clipEdits:*` **40/40 (1 831)**; Mac fast-set **3/3**;
+> `python3 tools/check_ui_ascii.py src --i18n` OK; `add_test=12`. **Installed build `f52f156` is
+> unchanged — awaiting owner acceptance; P2-2 (2a–2d) is not in it; a new dmg is built by owner
+> decision (after 2d/2e).** **P2-2a–2e: 2a–2d delivered (`a666dee` / `56ca1ba` / `8ea56b9` /
+> `4735bd4`), 2e — docs package.**
+
+- **Files (19 changed):** new `src/studio/PluginAutomationTarget.h`, `src/ui/AutomationFxPicker.h`;
+  changed `src/studio/Session.{h,cpp}`, `src/ui/{AutomationLaneLayout,AutomationLaneModel,
+  MixerLayout,FxWindowModel}.h`, `src/ui/MainComponent.{h,cpp}`, `src/ui/FxPanel.{h,cpp}`,
+  `src/ui/MixerPanel.{h,cpp}`, `src/ui/UiText.{h,cpp}`, `src/ui/UiTranslationsRu.cpp`,
+  `tests/test_studio.cpp`, `tests/test_integration.cpp`.
+- **Backend / follow-ups:** no-op `setPluginParameterAutomation` for an identical curve (ε time
+  1e-9 / value,curve 1e-6) and `clearPluginParameterAutomation` on an empty curve — no
+  undo/save/restart; ε `valuesClose` (Inf/NaN → false) in `setPluginParameterValue` / builtin /
+  master builtin setter; external identity in `resolvePluginForAutomation` trimmed +
+  case-insensitive; `ExternalPluginParameterUndoAction::perform == false` → error without
+  save/notify; `formatPluginParameterValue(target, normalized)` (native `valueToString` via
+  `NormalisableRange`, fallback `0.37`); `serializePluginParameterTarget` /
+  `resolvePersistedPluginParameterTarget` (strict percent codec: `%FF` / `%00` / invalid UTF-8
+  refused; builtin occurrence ↔ index; external trim/ignore-case + ordinal); `curveTargetForLane`;
+  mixer helpers `hasTrackPluginAutomationCurve` / `hasMasterPluginAutomationCurve` /
+  `isAnyTrackPluginParameterRecording`; `!isRendering()` guard in
+  `pause()/stop()/suspendAutomationWriteForRecording()` (+ timer); double-toast throttle 300 ms
+  (`shouldReportPassRecorded`); lane-cache invalidation after a scene
+  (`sceneChangeInvalidatesLaneCache`).
+- **UI:** FX chip `FX ▾` (track/master; pair — none; overflow `FX→Pan→Vol`), popover 280 × ≤320
+  (builtin/external groups, `(k)` disambiguation, check mark, scroll, keyboard, Esc/click-out,
+  empty state; bypassed/inactive/missing/instrument filtered out); normalised axis 0..1 (grid
+  0/0.5/1), 2-line gutter, readout from `formatPluginParameterValue` with cache; gestures/undo
+  plugin-kind (as Vol/Pan); live `WR`/30 Hz poll only while recording/in a pass; persist
+  `ui.automationFxTarget` / `ui.automationMasterFxTarget` (old `ui.automationParam` /
+  `ui.automationMasterParam` compatible; unresolvable → fallback `Vol` without rewriting keys);
+  master plugin — curves/points allowed, mode disabled + tooltip `Auto_MasterPluginNoWrite`, no
+  `WR`; track plugin shares `Track::automationMode`.
+- **FX window / ParamRow / mixer:** builtin `ParamRow` 54 px + `AUTO`/`WR` badges under the
+  label (click opens the lane on that track/master and parameter; write-on-move drag via
+  `begin/update/endPluginAutomationWrite`, otherwise static + `Auto_NotPlayingHint`; master —
+  static + tooltip); external — view toggle `[Editor][Automation]` in the right header (editor
+  hidden, not destroyed), 28 px rows (normalised slider/readout, `AUTO`/`WR`,
+  `Auto_FxParamsEmpty`), master plugin — no `WR`/write; mixer `AUTO` min **24 px**, hidden on
+  strips **< 54 px** (threshold 24+2+12+2+14), armed on a plugin curve/track mode, `WR` on track
+  plugin recording (master — volume/pan only); **10 new keys #40–#49** (`Auto_ParamFx`,
+  `Auto_FxChipTip`, `Auto_FxPickerTitle`, `Auto_FxPickerEmpty`, `Auto_FxRowAutoTip`,
+  `Auto_FxRowWriteTip`, `Auto_MasterPluginNoWrite`, `Auto_FxViewEditor`, `Auto_FxViewAutomation`,
+  `Auto_FxParamsEmpty`) — **49 `Auto_*` in total**, existing 39 untouched.
+- **Fix `e9cd17a`:** B1 — `RowGestureStart { write, staticPath, refused }`: on refusal (open pass
+  / `locked` / resolve) the static path is not opened, no save/undo/value change, pass A stays
+  alive; M1 — `autoBadgeMinStripWidth = 54`; minors — m1 FX-target reticle after FX→Vol→FX, m2
+  `fxPluginParamLabel` two passes, m3 bypassed filter, m4 occurrence not in `pluginIndex`, m5
+  strict percent decoder, m6 Inf guard, m7 slider tooltips + hover, m8 external readout live in
+  a write drag, m9 `samePluginWriteTarget` (typeId/vendor/name trim+ignore-case), m11 cleanups;
+  test hooks/new tests (B1 70 assertions, picker 41).
+- **Open follow-ups (review, not blockers):** n1 error status for a `locked` refusal; n3 dead
+  declaration `endRowGestureFor`; n4 tighten the static branch of `applyParameterLive`; n5 nit
+  `fxPluginParamLabel`; m10 cache walks in `MixerPanel::paint` / `FxPanel` 5 Hz; tests — keeping
+  `embeddedEditor` across Editor↔Automation (no external with an editor), mixer `WR` through the
+  panel, end-to-end double-toast, UI test of the m1 reticle. Observation:
+  `ExternalPlugin::flushPluginStateToValueTree` writes a state chunk through `UndoManager` and
+  adds empty undo actions (pre-existing, accounted for in test `e9184eb`). Previously opened
+  2a/2b/2c follow-ups remain (§5.4z5–§5.4z7).
+- **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md) (P2-2d delivered; 49 `Auto_*` keys;
+  §8 row, §8.1), [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) §4e `[2-2d]`; [`STUDIO_SPEC.md`](STUDIO_SPEC.md)
+  §3.12/§3.9 (1.28.0); [`USAGE.md`](USAGE.md) / [`USAGE_RU.md`](USAGE_RU.md); [`MIXING_GUIDE.md`](MIXING_GUIDE.md) §7.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -3057,10 +3142,18 @@ duplicated logic in `planPlugin`; all documented here.
 > `approve with comments` on `c355aee`; gate 2 on `c355aee` Release 12/12 `385.04 s` + ASan 12/12
 > `444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1 741), `mix recipe v5:*` 5/5 (368),
 > `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831),
-> `plugin transfer*` 13/13 (462)) — see §5.4z7.** Decomposition:
+> `plugin transfer*` 13/13 (462)) — see §5.4z7; **P2-2d plugin parameter UI is delivered**
+> (merge `4735bd4`; branch `feat/p2-2d-plugin-ui` from `main` `e5ec6f4`: `added2b` +
+> `a727faf` + `e9cd17a` + `e9184eb`; review round 1 `changes requested` on `a727faf`
+> (B1, M1 54 px, minors) → fix `e9cd17a` → delta `approve with comments` → test fix
+> `e9184eb`; gate 2 on `e9184eb` (Linux-105) Release 12/12 `387.21 s` + ASan 12/12
+> `448.98 s`; unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174),
+> `automation fx picker:*` 1/1 (41), `mix recipe v5:*` 5/5 (368), `plugin transfer*`
+> 13/13 (462)) — see §5.4z8.** **P2-2 is complete in its 2a–2d scope (`a666dee` /
+> `56ca1ba` / `8ea56b9` / `4735bd4`); 2e (docs/sync) is this package.** Decomposition:
 > **1a** core API/model (delivered) → **1c** recipe v4 (delivered) → **1b** modes/write-on-move
 > (delivered) → **1d** lane UI + `Auto_*` keys (delivered) → **1e** verification/acceptance;
-> **P2-2** plugin parameters — phase 2.
+> **P2-2** plugin parameters — phase 2 (2a–2d delivered, 2e docs).
 >
 > **Partial delivery (2026-12-14, §5.4j C11):** **track volume** automation exists as a `Session` API
 > and a recipe field — `setTrackVolumeAutomation` / `clearTrackVolumeAutomation` /
@@ -3081,6 +3174,7 @@ duplicated logic in `planPlugin`; all documented here.
 | R5-7 — plugin parameter automation core (P2-2a) | FR-MM-6, **FR-AUT-8** | **delivered — merge `a666dee`** (`feat/p2-2a-plugin-automation-core`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`), §5.4z5: `PluginParameterMap.h`, listing builtin/external on tracks/master, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, orphan/render/reopen; scope v1 — effects on tracks/bus/master (clip plugins/instruments out); next **2b** write-on-move → **2c** recipe v5 → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
 | R5-8 — recipe v5 (`pluginAutomation[]`, P2-2c) | FR-MM-6, **FR-AUT-7/8** | **delivered — merge `56ca1ba`** (`feat/p2-2c-recipe-v5` from `main` `11fed4f` (code base `a666dee`): `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`), §5.4z6: `MixRecipe` v5 `pluginAutomation[]` (scope track/bus/master; builtin or external identity; 10 000 points/1000 entries), minimal writer (v1–v4 byte-identical), capture, apply (phase 1 + deferred planned-external `paramId` check, keep-set), scenes v5, `--apply-mix`/`MixFileModel` v1..v5; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `automation:*` 29/29 (1 451); next **2b** write-on-move → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
 | R5-9 — plugin parameter write-on-move (P2-2b) | FR-MM-6, **FR-AUT-3/4/5/8** | **delivered — merge `8ea56b9`** (`feat/p2-2b-plugin-write` from `main` `374a057`: `c355aee`; review `approve with comments` on `c355aee`; gate 2 on `c355aee` Release 12/12 `385.04 s` + ASan 12/12 `444.56 s`), §5.4z7: `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; pass = one undo `Automation pass`, one save, empty pass no undo/save; track plugin shares `Track::automationMode`; touch/write punch-out, latch to stop, play-start punch-in; master/clip/instrument/protected/inactive/missing/no-param refusal; second target and volume/pan↔plugin pass mutual exclusion; mutation API refused during an open pass; linked-pair member plugin write allowed (volume/pan pair refusal kept); unit 244 / 184 132, `automation:*` 33/33 (1 741); next **2d** UI lane picker/FX ParamRow → **2e**; install new build — after 2d / by decision |
+| R5-10 — plugin parameter UI lane picker / FX ParamRow (P2-2d) | FR-MM-6, **FR-AUT-6/8** | **delivered — merge `4735bd4`** (`feat/p2-2d-plugin-ui` from `main` `e5ec6f4`: `added2b` + `a727faf` + `e9cd17a` + `e9184eb`; review round 1 `changes requested` on `a727faf` (B1, M1 54 px) → delta `approve with comments` → test fix `e9184eb`; gate 2 on `e9184eb` Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`), §5.4z8: FX chip `FX ▾` + popover, plugin lane (normalised 0..1, 2-line gutter, readout cache), master plugin read/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), builtin `ParamRow` `AUTO`/`WR` + write-on-move drag (B1 refusal never falls into static), external `Editor`/`Automation` view with preserved editor + 28 px rows, mixer `AUTO` min 24 px / hidden < 54 px, 10 new keys #40–#49 (49 total); unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx picker:*` 1/1 (41); **P2-2a–2d delivered, 2e docs**; install new build — by owner decision (after 2d/2e) |
 
 ### 5.6 R6 — mastering, A/B, delivery
 
