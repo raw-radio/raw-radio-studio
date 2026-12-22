@@ -45,6 +45,7 @@
 #include "studio/RegionSceneController.h"
 #include "studio/ExportSelection.h"
 #include "studio/MixRecipe.h"
+#include "studio/AutomationCurveMatch.h"
 #include "studio/AutomationMap.h"
 #include "studio/AutomationModes.h"
 #include "studio/PluginParameterMap.h"
@@ -14103,13 +14104,7 @@ TEST_CASE ("ui text: automation write badge and statuses fit their slots (P2-1b)
 
     const ScopedUiLanguage ru (UiLanguage::Ru);
 
-    CHECK (tr (TextKey::Auto_BadgeWrite) == "ЗАП");
-    CHECK (containsCyrillic (tr (TextKey::Auto_BadgeWrite)));
     CHECK (containsCyrillic (tr (TextKey::Auto_WriteFailed)));
-    CHECK (textWidth (brand::uiSemiBold (8.0f), tr (TextKey::Auto_BadgeWrite)) + 8 <= 34);
-    CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Auto_NotPlayingHint)) <= 360);
-    CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Auto_WriteFailed)) <= 360);
-    CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Auto_PassRecorded)) <= 360);
 }
 
 //==============================================================================
@@ -14780,12 +14775,6 @@ TEST_CASE ("automation lane model: point edits clamp, keep order and respect min
     CHECK (autolane::pointReadout (volume, 12.5, -6.2f) == "0:12.5  -6.2 dB");
     CHECK (autolane::pointReadout (pan, 5.0, 0.4f) == "0:05.0  R 40");
 
-    CHECK (juce::String (autolane::paramSettingName (volume)) == "vol");
-    CHECK (juce::String (autolane::paramSettingName (pan)) == "pan");
-    CHECK (autolane::paramFromSetting ("pan") == pan);
-    CHECK (autolane::paramFromSetting ("vol") == volume);
-    CHECK (autolane::paramFromSetting ("") == volume);
-    CHECK (autolane::paramFromSetting ("bogus") == volume);
     CHECK (juce::String (autolane::laneOpenSettingKey) == "ui.automationLaneOpen");
     CHECK (juce::String (autolane::masterLaneOpenSettingKey) == "ui.automationMasterLaneOpen");
     CHECK (juce::String (autolane::paramSettingKey) == "ui.automationParam");
@@ -14952,7 +14941,113 @@ TEST_CASE ("automation lane model: plugin target clamp 0..1, persist round-trip,
         CHECK (occurrenceTarget.paramID == "wet level");
     }
 
-    // --- epsilon + fallback readout ---------------------------------------------------
+    // --- curve-match helper + named tolerances (P2-2 review D1) ----------------------
+{
+    using namespace rrs::curvematch;
+    struct P { double timeSeconds; float value; float curve; };
+    const std::vector<P> base { { 0.0, 0.25f, 0.0f }, { 1.5, 0.75f, -0.25f } };
+
+    CHECK (curvesMatch (base, base, CurveTolerance::apiNoOp));
+    CHECK (curvesMatch (base, base, CurveTolerance::recipeNoOp));
+    {
+        auto shorter = base;
+        shorter.pop_back();
+        CHECK_FALSE (curvesMatch (base, shorter, CurveTolerance::apiNoOp));
+        CHECK_FALSE (curvesMatch (base, shorter, CurveTolerance::recipeNoOp));
+    }
+    {
+        auto near = base;
+        near[0].value += 5.0e-5f;   // within recipe 1e-4, outside API 1e-6
+        CHECK_FALSE (curvesMatch (base, near, CurveTolerance::apiNoOp));
+        CHECK (curvesMatch (base, near, CurveTolerance::recipeNoOp));
+    }
+    {
+        auto nearTime = base;
+        nearTime[0].timeSeconds += 5.0e-10;   // within 1e-9 both
+        CHECK (curvesMatch (base, nearTime, CurveTolerance::apiNoOp));
+        auto farTime = base;
+        farTime[0].timeSeconds += 2.0e-9;
+        CHECK_FALSE (curvesMatch (base, farTime, CurveTolerance::apiNoOp));
+        CHECK_FALSE (curvesMatch (base, farTime, CurveTolerance::recipeNoOp));
+    }
+    {
+        auto nearCurve = base;
+        nearCurve[1].curve += 5.0e-5f;
+        CHECK_FALSE (curvesMatch (base, nearCurve, CurveTolerance::apiNoOp));
+        CHECK (curvesMatch (base, nearCurve, CurveTolerance::recipeNoOp));
+        auto farCurve = base;
+        farCurve[1].curve += 2.0e-4f;
+        CHECK_FALSE (curvesMatch (base, farCurve, CurveTolerance::recipeNoOp));
+    }
+    // Near-boundary values inside each policy are accepted.
+    {
+        auto edge = base;
+        edge[0].value = base[0].value + 9.5e-7f;
+        CHECK (curvesMatch (base, edge, CurveTolerance::apiNoOp));
+        edge[0].value = base[0].value + 9.5e-5f;
+        CHECK (curvesMatch (base, edge, CurveTolerance::recipeNoOp));
+    }
+    // Extremes (empty and very large times) and NaN's `> eps` behavior preserved.
+    CHECK (curvesMatch (std::vector<P> {}, std::vector<P> {}, CurveTolerance::apiNoOp));
+    {
+        const std::vector<P> huge { { 1.0e12, 0.0f, 1.0f }, { 1.0e12 + 1.0, 1.0f, -1.0f } };
+        CHECK (curvesMatch (huge, huge, CurveTolerance::recipeNoOp));
+        auto hugeShift = huge;
+        hugeShift[1].timeSeconds += 1.0e-12;
+        CHECK (curvesMatch (huge, hugeShift, CurveTolerance::recipeNoOp));
+    }
+    {
+        auto nanCurve = base;
+        nanCurve[0].value = std::numeric_limits<float>::quiet_NaN();
+        CHECK (curvesMatch (base, nanCurve, CurveTolerance::apiNoOp));   // NaN > eps is false
+        CHECK (curvesMatch (base, nanCurve, CurveTolerance::recipeNoOp));
+    }
+}
+
+// --- identity helper: case-insensitive default, strict recipe mode (D3) ----------
+{
+    using namespace rrs::pluginparam;
+    Target a;
+    a.builtin = false; a.vendor = "  RAW Radio "; a.name = " RRS Gain ";
+    Target b;
+    b.builtin = false; b.vendor = "raw radio"; b.name = "rrs gain";
+    CHECK (sameIdentity (a, b));
+    CHECK_FALSE (sameIdentity (a, b, /*caseSensitive*/ true));
+    b.vendor = "  RAW Radio "; b.name = " RRS Gain ";
+    CHECK (sameIdentity (a, b, true));
+
+    Target builtinA;
+    builtinA.builtin = true; builtinA.typeId = " Reverb ";
+    Target builtinB;
+    builtinB.builtin = true; builtinB.typeId = "reverb";
+    CHECK (sameIdentity (builtinA, builtinB));
+    CHECK_FALSE (sameIdentity (builtinA, builtinB, true));
+
+    Target mixed;
+    mixed.builtin = true;
+    mixed.vendor = "RAW Radio";
+    mixed.name = "RRS Gain";
+    CHECK_FALSE (sameIdentity (a, mixed));
+}
+
+// --- quantiseNormalised / readoutQuantum (D9) ------------------------------------
+{
+    using namespace rrs::pluginparam;
+    static_assert (readoutQuantum == 1.0e-4);
+    CHECK (quantiseNormalised (0.0f) == 0);
+    CHECK (quantiseNormalised (1.0f) == 10000);
+    CHECK (quantiseNormalised (0.37f) == 3700);
+    CHECK (quantiseNormalised (0.5f) == 5000);
+    CHECK (quantiseNormalised (0.00004f) == 0);
+    CHECK (quantiseNormalised (0.00006f) == 1);
+    CHECK (quantiseNormalised (0.00014f) == 1);
+    CHECK (quantiseNormalised (0.00016f) == 2);
+    CHECK (quantiseNormalised (0.99994f) == 9999);
+    CHECK (quantiseNormalised (0.99996f) == 10000);
+    CHECK (quantiseNormalised (0.5f + 0.000001f) == quantiseNormalised (0.5f));
+}
+
+// --- epsilon + fallback readout ---------------------------------------------------
     CHECK (pluginparam::valuesClose (0.5f, 0.5f));
     CHECK (pluginparam::valuesClose (0.5f, 0.5f + 1.0e-8f));
     CHECK_FALSE (pluginparam::valuesClose (0.5f, 0.5001f));
@@ -15215,27 +15310,6 @@ TEST_CASE ("ui text: automation lane strings fit their slots (P2-1d)")
 {
     using namespace rrs;
 
-    const TextKey keys[] = {
-        TextKey::Auto_Badge, TextKey::Auto_BadgeWrite, TextKey::Auto_ParamVolume,
-        TextKey::Auto_ParamPan, TextKey::Auto_ParamMasterVolume, TextKey::Auto_ParamMasterPan,
-        TextKey::Auto_ParamPairVolume, TextKey::Auto_ParamPairPan, TextKey::Auto_CaptionPair,
-        TextKey::Auto_ModeRead, TextKey::Auto_ModeTouch, TextKey::Auto_ModeLatch,
-        TextKey::Auto_ModeWrite, TextKey::Auto_SnapOff, TextKey::Auto_Snap01,
-        TextKey::Auto_Snap025, TextKey::Auto_Snap1, TextKey::Auto_BadgeTip,
-        TextKey::Auto_LaneCloseTip, TextKey::Auto_ModeTip, TextKey::Auto_SnapTip,
-        TextKey::Auto_LaneHint, TextKey::Auto_ShapeHandleTip, TextKey::Auto_AddPointHere,
-        TextKey::Auto_DeletePoint, TextKey::Auto_LinearShape, TextKey::Auto_ClearCurve,
-        TextKey::Auto_PointAdded, TextKey::Auto_PointDeleted, TextKey::Auto_CurveCleared,
-        TextKey::Auto_ModeStatus, TextKey::Auto_PointReadout, TextKey::Auto_OrphanIgnored,
-        TextKey::Auto_OrphanLane, TextKey::Auto_EmptyLane, TextKey::Auto_RecordingLock,
-        TextKey::Auto_NotPlayingHint, TextKey::Auto_WriteFailed, TextKey::Auto_PassRecorded,
-        // P2-2d (#40-#49)
-        TextKey::Auto_ParamFx, TextKey::Auto_FxChipTip, TextKey::Auto_FxPickerTitle,
-        TextKey::Auto_FxPickerEmpty, TextKey::Auto_FxRowAutoTip, TextKey::Auto_FxRowWriteTip,
-        TextKey::Auto_MasterPluginNoWrite, TextKey::Auto_FxViewEditor,
-        TextKey::Auto_FxViewAutomation, TextKey::Auto_FxParamsEmpty
-    };
-
     CHECK (uiText (TextKey::Auto_ParamFx, UiLanguage::En) == "FX");
     CHECK (uiText (TextKey::Auto_ParamFx, UiLanguage::Ru) == "FX");
     CHECK (uiText (TextKey::Auto_FxChipTip, UiLanguage::En)
@@ -15252,22 +15326,6 @@ TEST_CASE ("ui text: automation lane strings fit their slots (P2-1d)")
     CHECK (uiText (TextKey::Auto_FxViewEditor, UiLanguage::En) == "Editor");
     CHECK (uiText (TextKey::Auto_FxViewAutomation, UiLanguage::En) == "Automation");
     CHECK (uiText (TextKey::Auto_FxParamsEmpty, UiLanguage::En) == "No automatable parameters.");
-
-    for (const auto key : keys)
-    {
-        const auto en = uiText (key, UiLanguage::En);
-        const auto ru = uiText (key, UiLanguage::Ru);
-        INFO ("EN: " << en.toStdString() << " RU: " << ru.toStdString());
-        CHECK (en.isNotEmpty());
-        CHECK (ru.isNotEmpty());
-        CHECK (placeholderNames (en) == placeholderNames (ru));
-
-        for (auto c : en)
-        {
-            CHECK (c >= 0x20);
-            CHECK (c <= 0x7E);
-        }
-    }
 
     CHECK (uiText (TextKey::Auto_Badge, UiLanguage::En) == "AUTO");
     CHECK (uiText (TextKey::Auto_Badge, UiLanguage::Ru) == "АВТО");

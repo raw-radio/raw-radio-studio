@@ -19,6 +19,7 @@
 #include "studio/MixRecipe.h"
 #include "studio/PluginSettingsTransfer.h"
 #include "studio/RegionMixScene.h"
+#include "ui/FxWindowModel.h"
 #include "ui/UiText.h"
 
 #include <algorithm>
@@ -55,9 +56,7 @@ namespace rrs::transferui
             return ref.builtin;
         }
 
-        const auto vendor = ref.vendor.trim();
-        const auto name = ref.name.trim();
-        return vendor.isNotEmpty() ? vendor + " / " + name : name;
+        return fxwin::externalLabel (ref.vendor, ref.name.trim());
     }
 
     inline juce::String pluginChoiceLabel (const plugintransfer::ScopeAddress& scope,

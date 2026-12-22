@@ -538,11 +538,12 @@ namespace rrs
             repaint (readoutBounds);
         }
 
-        /** P2-2d m8: live-drag readout formatting cache (quantised 1e-4). Returns
-            true when the row should format a new readout string. */
+        /** P2-2d m8: live-drag readout formatting cache (quantised 1e-4 via the
+            shared `pluginparam::readoutQuantum`). Returns true when the row should
+            format a new readout string. */
         bool prepareLiveReadout (float normalised)
         {
-            const int quantised = (int) std::lround ((double) normalised * 10000.0);
+            const int quantised = pluginparam::quantiseNormalised (normalised);
 
             if (quantised == lastLiveReadoutQuantised)
                 return false;
@@ -2217,8 +2218,7 @@ namespace rrs
         {
             // Refused (render lock): never fall back to the static path.
             rowGestureRefused = true;
-            rowGestureStart = RowGestureStart::refused;
-            return rowGestureStart;
+            return RowGestureStart::refused;
         }
 
         if (target.master)
@@ -2229,16 +2229,14 @@ namespace rrs
 
             rowGestureActive = true;
             rowGestureExternal = external;
-            rowGestureStart = RowGestureStart::staticPath;
-            return rowGestureStart;
+            return RowGestureStart::staticPath;
         }
 
         if (source == fxwin::Source::Clip)
         {
             rowGestureActive = true;
             rowGestureExternal = external;
-            rowGestureStart = RowGestureStart::staticPath;
-            return rowGestureStart;
+            return RowGestureStart::staticPath;
         }
 
         if (automation::writesOnValueChange (session.isPlaying(),
@@ -2252,8 +2250,7 @@ namespace rrs
                 rowGestureActive = true;
                 rowGestureExternal = external;
                 rowGestureWrite = true;
-                rowGestureStart = RowGestureStart::write;
-                return rowGestureStart;
+                return RowGestureStart::write;
             }
 
             // P2-2d review B1: a refused write gesture (another pass open, resolve
@@ -2261,8 +2258,7 @@ namespace rrs
             // that would change the value and seal the other target's pass.
             setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed), true);
             rowGestureRefused = true;
-            rowGestureStart = RowGestureStart::refused;
-            return rowGestureStart;
+            return RowGestureStart::refused;
         }
 
         if (! session.isPlaying() && ! session.isRecording()
@@ -2271,8 +2267,7 @@ namespace rrs
 
         rowGestureActive = true;
         rowGestureExternal = external;
-        rowGestureStart = RowGestureStart::staticPath;
-        return rowGestureStart;
+        return RowGestureStart::staticPath;
     }
 
     void FxPanel::beginParameterGesture (const juce::String& paramId)
@@ -2283,7 +2278,6 @@ namespace rrs
         rowGestureRefused = false;
         rowGestureStaticOpen = false;
         rowGestureParamId = paramId;
-        rowGestureStart = RowGestureStart::staticPath;
 
         pluginparam::Target target;
 
@@ -2318,7 +2312,6 @@ namespace rrs
             rowGestureWrite = false;
             rowGestureExternal = false;
             rowGestureStaticOpen = false;
-            rowGestureStart = RowGestureStart::staticPath;
 
             if (isSelectedBuiltin())
                 updateParameterValues();
@@ -2336,7 +2329,6 @@ namespace rrs
             rowGestureWrite = false;
             rowGestureActive = false;
             rowGestureExternal = false;
-            rowGestureStart = RowGestureStart::staticPath;
 
             if (! ok)
                 setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
@@ -2360,7 +2352,6 @@ namespace rrs
 
             rowGestureActive = false;
             rowGestureExternal = false;
-            rowGestureStart = RowGestureStart::staticPath;
 
             // Static external gesture: ONE setPluginParameterValue (one undo /
             // save) for the whole drag, applied on release.
@@ -2390,7 +2381,6 @@ namespace rrs
         {
             rowGestureStaticOpen = false;
             rowGestureActive = false;
-            rowGestureStart = RowGestureStart::staticPath;
 
             if (paramClipScope)
                 session.endClipBuiltinPluginParameterGesture();
@@ -2502,11 +2492,6 @@ namespace rrs
     bool FxPanel::showingExternalAutomation() const
     {
         return selectedExternalSupportsAutomation() && externalAutomationView;
-    }
-
-    bool FxPanel::selectedParamIsMasterPlugin() const
-    {
-        return source == fxwin::Source::Master && isSelectedExternal();
     }
 
     void FxPanel::resetExternalViewForKey (const fxwin::EditorKey& key)

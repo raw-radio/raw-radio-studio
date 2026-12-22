@@ -8,6 +8,8 @@
 #include <optional>
 #include <set>
 
+#include "studio/AutomationCurveMatch.h"
+#include "studio/PluginAutomationTarget.h"
 #include "studio/PluginHost.h"
 #include "studio/Session.h"
 
@@ -20,13 +22,16 @@ namespace rrs::mixrecipe
             return "\"" + text + "\"";
         }
 
-        /** The scanned plugin with EXACTLY this vendor + name (trimmed). */
+        /** The scanned plugin with EXACTLY this vendor + name (trimmed).
+            Recipes are strict: the shared identity helper runs case-sensitive. */
         std::optional<juce::PluginDescription> findKnownPlugin (PluginHost& host,
                                                                 const PluginRef& reference)
         {
             for (auto& description : host.getKnownPlugins ({}, PluginHost::PluginFilter::all))
-                if (description.manufacturerName.trim() == reference.vendor
-                    && description.name.trim() == reference.name)
+                if (pluginparam::sameExternalIdentity (description.manufacturerName,
+                                                       description.name, reference.vendor,
+                                                       reference.name,
+                                                       /*caseSensitive*/ true))
                     return description;
 
             return std::nullopt;
@@ -75,21 +80,14 @@ namespace rrs::mixrecipe
             return out;
         }
 
-        /** Curve equality used for exact-snapshot idempotency and no-op clears: the
-            same tolerances as the legacy volume automation comparison. */
+        /** Curve equality used for exact-snapshot idempotency and no-op clears:
+            recipe tolerance `CurveTolerance::recipeNoOp` (1e-4 — wider than the
+            Session API 1e-6 no-op tolerance). */
         bool sameCurve (const std::vector<Session::AutomationPoint>& current,
                         const std::vector<Session::AutomationPoint>& wanted)
         {
-            if (current.size() != wanted.size())
-                return false;
-
-            for (size_t i = 0; i < current.size(); ++i)
-                if (std::abs (current[i].timeSeconds - wanted[i].timeSeconds) > 1.0e-9
-                    || std::abs (current[i].value - wanted[i].value) > 1.0e-4f
-                    || std::abs (current[i].curve - wanted[i].curve) > 1.0e-4f)
-                    return false;
-
-            return true;
+            return curvematch::curvesMatch (current, wanted,
+                                            curvematch::CurveTolerance::recipeNoOp);
         }
 
         /** v5 (P2-2c): recipe plugin-automation points -> the Session/engine point
@@ -107,22 +105,12 @@ namespace rrs::mixrecipe
         }
 
         /** Curve equality for plugin-parameter automation (normalized 0..1):
-            the same tolerances as `sameCurve`. */
+            the same recipe tolerance as `sameCurve`. */
         bool samePluginCurve (const std::vector<Session::PluginAutomationPoint>& current,
                               const std::vector<Session::PluginAutomationPoint>& wanted)
         {
-            if (current.size() != wanted.size())
-                return false;
-
-            for (size_t i = 0; i < current.size(); ++i)
-                if (std::abs (current[i].timeSeconds - wanted[i].timeSeconds) > 1.0e-9
-                    || std::abs ((double) current[i].value - (double) wanted[i].value)
-                           > 1.0e-4
-                    || std::abs ((double) current[i].curve - (double) wanted[i].curve)
-                           > 1.0e-4)
-                    return false;
-
-            return true;
+            return curvematch::curvesMatch (current, wanted,
+                                            curvematch::CurveTolerance::recipeNoOp);
         }
     }
 
@@ -1356,10 +1344,10 @@ namespace rrs::mixrecipe
                             const auto sameIdentity = [&] (int k)
                             {
                                 return ! externalUsed[(size_t) k]
-                                       && currentExternals[(size_t) k].vendor.trim()
-                                              == keep.vendor
-                                       && currentExternals[(size_t) k].name.trim()
-                                              == keep.name;
+                                       && pluginparam::sameExternalIdentity (
+                                           currentExternals[(size_t) k].vendor,
+                                           currentExternals[(size_t) k].name, keep.vendor,
+                                           keep.name, /*caseSensitive*/ true);
                             };
 
                             for (int k = 0; k < (int) currentExternals.size(); ++k)
@@ -2044,8 +2032,10 @@ namespace rrs::mixrecipe
 
                     for (int k = 0; k < (int) chain.externals.size(); ++k)
                         if (k == ref.ordinal.value
-                            && chain.externals[(size_t) k].vendor.trim() == vendor
-                            && chain.externals[(size_t) k].name.trim() == name)
+                            && pluginparam::sameExternalIdentity (
+                                chain.externals[(size_t) k].vendor,
+                                chain.externals[(size_t) k].name, vendor, name,
+                                /*caseSensitive*/ true))
                             return k;
 
                     return -1;
@@ -2057,8 +2047,10 @@ namespace rrs::mixrecipe
                     const auto name = ref.name.trim();
 
                     for (int k = 0; k < (int) chain.externals.size(); ++k)
-                        if (chain.externals[(size_t) k].vendor.trim() == vendor
-                            && chain.externals[(size_t) k].name.trim() == name)
+                        if (pluginparam::sameExternalIdentity (
+                                chain.externals[(size_t) k].vendor,
+                                chain.externals[(size_t) k].name, vendor, name,
+                                /*caseSensitive*/ true))
                             return k;
 
                     return -1;
@@ -2226,8 +2218,10 @@ namespace rrs::mixrecipe
 
                     for (int k = 0; k < (int) chain.externals.size(); ++k)
                         if (k == entry.ordinal
-                            && chain.externals[(size_t) k].vendor.trim() == entry.vendor
-                            && chain.externals[(size_t) k].name.trim() == entry.name)
+                            && pluginparam::sameExternalIdentity (
+                                chain.externals[(size_t) k].vendor,
+                                chain.externals[(size_t) k].name, entry.vendor, entry.name,
+                                /*caseSensitive*/ true))
                         {
                             match = k;
                             break;
@@ -2235,8 +2229,10 @@ namespace rrs::mixrecipe
 
                     if (match < 0)
                         for (int k = 0; k < (int) chain.externals.size(); ++k)
-                            if (chain.externals[(size_t) k].vendor.trim() == entry.vendor
-                                && chain.externals[(size_t) k].name.trim() == entry.name)
+                            if (pluginparam::sameExternalIdentity (
+                                    chain.externals[(size_t) k].vendor,
+                                    chain.externals[(size_t) k].name, entry.vendor, entry.name,
+                                    /*caseSensitive*/ true))
                             {
                                 match = k;
                                 break;
@@ -3666,8 +3662,9 @@ namespace rrs::mixrecipe
 
             for (auto& identity : identities)
                 if (identity.index == entry.ordinal
-                    && identity.vendor.trim() == entry.vendor
-                    && identity.name.trim() == entry.name)
+                    && pluginparam::sameExternalIdentity (identity.vendor, identity.name,
+                                                          entry.vendor, entry.name,
+                                                          /*caseSensitive*/ true))
                 {
                     match = identity.index;
                     break;
@@ -3675,8 +3672,9 @@ namespace rrs::mixrecipe
 
             if (match < 0)
                 for (auto& identity : identities)
-                    if (identity.vendor.trim() == entry.vendor
-                        && identity.name.trim() == entry.name)
+                    if (pluginparam::sameExternalIdentity (identity.vendor, identity.name,
+                                                           entry.vendor, entry.name,
+                                                           /*caseSensitive*/ true))
                     {
                         match = identity.index;
                         break;
@@ -4081,18 +4079,10 @@ namespace rrs::mixrecipe
                                     (float) point.curve });
 
             const auto currentCurve = session.getTrackVolumeAutomation (entry.trackIndex - 1);
-            bool sameCurve = currentCurve.size() == points.size();
-
-            if (sameCurve)
-                for (size_t p = 0; p < points.size(); ++p)
-                    if (std::abs (currentCurve[p].timeSeconds - points[p].timeSeconds)
-                            > 1.0e-9
-                        || std::abs (currentCurve[p].gainDb - points[p].gainDb) > 1.0e-4f
-                        || std::abs (currentCurve[p].curve - points[p].curve) > 1.0e-4f)
-                    {
-                        sameCurve = false;
-                        break;
-                    }
+            const auto gainDbAt = [] (const auto& point) { return point.gainDb; };
+            const bool sameCurve = curvematch::curvesMatchWith (
+                currentCurve, points, curvematch::CurveTolerance::recipeNoOp, gainDbAt,
+                gainDbAt);
 
             if (recipe.pluginsExact && sameCurve)
                 continue;   // exact repeat: no transaction, no change

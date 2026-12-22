@@ -51,11 +51,6 @@ namespace rrs::autolane
         fx
     };
 
-    inline const char* paramSettingName (automation::Parameter parameter) noexcept
-    {
-        return parameter == automation::Parameter::Pan ? "pan" : "vol";
-    }
-
     inline const char* paramSettingValue (LaneParam parameter) noexcept
     {
         switch (parameter)
@@ -66,11 +61,6 @@ namespace rrs::autolane
         }
 
         return "vol";
-    }
-
-    inline automation::Parameter paramFromSetting (const juce::String& text) noexcept
-    {
-        return text == "pan" ? automation::Parameter::Pan : automation::Parameter::Volume;
     }
 
     /** P2-2d strict-ish parser: `fx` -> fx, `pan` -> pan, anything else -> volume. */

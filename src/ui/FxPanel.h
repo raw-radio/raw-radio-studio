@@ -287,7 +287,6 @@ namespace rrs
         enum class RowGestureStart { write, staticPath, refused };
         RowGestureStart beginRowGestureFor (const juce::String& paramId, bool external,
                                             const pluginparam::Target& target);
-        void endRowGestureFor (const juce::String& paramId);
         void openLaneForAutomationTarget (const pluginparam::Target& target);
         bool builtinAutomationTargetForParam (const juce::String& paramId,
                                               pluginparam::Target& out) const;
@@ -297,7 +296,6 @@ namespace rrs
         bool showingExternalAutomation() const;
         void resetExternalViewForKey (const fxwin::EditorKey& key);
         void setExternalAutomationView (bool automation);
-        bool selectedParamIsMasterPlugin() const;
         void reportNotPlayingHint();
         void reportMasterPluginNoWriteHint();
 
@@ -468,7 +466,6 @@ namespace rrs
         std::vector<Session::PluginParameterInfo> builtinAutomatable;
         pluginparam::Target rowGestureTarget;
         juce::String rowGestureParamId;
-        RowGestureStart rowGestureStart = RowGestureStart::staticPath;
         bool rowGestureActive = false;
         bool rowGestureExternal = false;
         bool rowGestureWrite = false;

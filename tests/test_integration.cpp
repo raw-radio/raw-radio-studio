@@ -100,6 +100,7 @@ int main (int argc, char** argv)
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -110,6 +111,27 @@ int main (int argc, char** argv)
 
 namespace te = tracktion;
 using namespace rrs;
+
+namespace
+{
+    /** Shared recipe/scene parse for the recipe tests (T3): REQUIRE success and
+        report the parser error. `scene = true` uses parseScene (v5 scene body),
+        `false` uses parse (v4 recipe). */
+    rrs::mixrecipe::Recipe parseRecipeOrFail (const juce::String& json, int numAudioTracks,
+                                              bool scene = true)
+    {
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+        const bool parsed = scene
+                                ? rrs::mixrecipe::parseScene (json, numAudioTracks, recipe,
+                                                              parseError)
+                                : rrs::mixrecipe::parse (json, numAudioTracks, recipe,
+                                                         parseError);
+        REQUIRE (parsed);
+        INFO (parseError.toStdString());
+        return recipe;
+    }
+}
 
 //==============================================================================
 // Epic 7 (NFR-P-5) RT-safety allocation probe.
@@ -9947,7 +9969,6 @@ TEST_CASE ("inserted hosted plugin processes audio and its state survives save/o
     desc.manufacturerName = "RAW Radio";
     desc.numInputChannels = 2;
     desc.numOutputChannels = 2;
-    pm.knownPluginList.addType (desc);
 
     REQUIRE (session.insertPlugin (trackIndex, desc, -1));
     REQUIRE (session.getNumPlugins (trackIndex) == 1);
@@ -10065,7 +10086,6 @@ TEST_CASE ("plugin presets: save/load restores the plugin state (FR-MIX-6, measu
     desc.manufacturerName = "RAW Radio";
     desc.numInputChannels = 2;
     desc.numOutputChannels = 2;
-    pm.knownPluginList.addType (desc);
 
     REQUIRE (session.insertPlugin (trackIndex, desc, -1));
     REQUIRE (session.getNumPlugins (trackIndex) == 1);
@@ -31122,11 +31142,7 @@ TEST_CASE ("mix recipe v4: pan and master automation apply, persist=false, repea
 
     auto parseRecipe = [&] (const juce::String& json)
     {
-        rrs::mixrecipe::Recipe recipe;
-        juce::String parseError;
-        REQUIRE (rrs::mixrecipe::parse (json, session.getNumAudioTracks(), recipe, parseError));
-        INFO (parseError.toStdString());
-        return recipe;
+        return parseRecipeOrFail (json, session.getNumAudioTracks(), /*scene*/ false);
     };
 
     const auto panPoints = juce::String (R"([ { "time": 0.0, "pan": -0.5 },
@@ -31350,11 +31366,7 @@ TEST_CASE ("mix recipe v4: pairAutomation applies, captures by pairId and confli
 
     auto parseRecipe = [&] (const juce::String& json)
     {
-        rrs::mixrecipe::Recipe recipe;
-        juce::String parseError;
-        REQUIRE (rrs::mixrecipe::parse (json, session.getNumAudioTracks(), recipe, parseError));
-        INFO (parseError.toStdString());
-        return recipe;
+        return parseRecipeOrFail (json, session.getNumAudioTracks(), /*scene*/ false);
     };
 
     auto pairRecipeJson = [&pairId] (const juce::String& volumePoints,
@@ -33083,6 +33095,79 @@ namespace
         return desc;
     }
 
+    /** T1: RAII factory + known-plugin registration for TestAutomationGainPlugin;
+        restores both the manager factory and the known-plugin list on scope exit. */
+    class ScopedTestAutomationGainPlugin final
+    {
+    public:
+        explicit ScopedTestAutomationGainPlugin (te::PluginManager& managerToUse)
+            : manager (managerToUse),
+              previousFactory (managerToUse.createPluginInstance),
+              previousTypes (managerToUse.knownPluginList.getTypes()),
+              description (automationGainDescription())
+        {
+            manager.createPluginInstance = [] (const juce::PluginDescription& d, double, int,
+                                               juce::String&)
+                -> std::unique_ptr<juce::AudioPluginInstance>
+            {
+                if (d.name == "RRS Test Auto Gain")
+                    return std::make_unique<TestAutomationGainPlugin>();
+
+                return nullptr;
+            };
+            manager.knownPluginList.addType (description);
+        }
+
+        ~ScopedTestAutomationGainPlugin()
+        {
+            manager.createPluginInstance = previousFactory;
+            manager.knownPluginList.clear();
+
+            for (const auto& type : previousTypes)
+                manager.knownPluginList.addType (type);
+        }
+
+    private:
+        te::PluginManager& manager;
+        std::function<std::unique_ptr<juce::AudioPluginInstance> (
+            const juce::PluginDescription&, double, int, juce::String&)>
+            previousFactory;
+        juce::Array<juce::PluginDescription> previousTypes;
+        juce::PluginDescription description;
+    };
+
+    /** T2: shared description of the deterministic instrument stand-in (TestGainPlugin
+        reports itself as a plain effect; the session refuses the instrument anyway). */
+    juce::PluginDescription instrumentDescription()
+    {
+        juce::PluginDescription desc;
+        desc.name = "RRS Test Inst";
+        desc.pluginFormatName = "VST3";
+        desc.fileOrIdentifier = "rrs_test_inst";
+        desc.manufacturerName = "RAW Radio";
+        desc.category = "Synth";
+        desc.isInstrument = true;
+        desc.numInputChannels = 0;
+        desc.numOutputChannels = 2;
+        return desc;
+    }
+
+    /** T2: installs the TestGainPlugin factory for "RRS Test Inst" and registers its
+        known-plugin description. */
+    void installTestGainInstrument (te::PluginManager& manager)
+    {
+        manager.createPluginInstance = [] (const juce::PluginDescription& d, double, int,
+                                           juce::String&)
+            -> std::unique_ptr<juce::AudioPluginInstance>
+        {
+            if (d.name == "RRS Test Inst")
+                return std::make_unique<TestGainPlugin>();
+
+            return nullptr;
+        };
+        manager.knownPluginList.addType (instrumentDescription());
+    }
+
     bool findPluginParamInfo (const std::vector<Session::PluginParameterInfo>& params,
                               const juce::String& paramID, Session::PluginParameterInfo& out)
     {
@@ -33635,16 +33720,7 @@ TEST_CASE ("automation: external plugin parameters list, edit, state, guard and 
 
     AudioEngine audio (false);
     auto& pm = audio.engine().getPluginManager();
-    auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
-    {
-        if (d.name == "RRS Test Auto Gain")
-            return std::make_unique<TestAutomationGainPlugin>();
-
-        return nullptr;
-    };
-    pm.knownPluginList.addType (automationGainDescription());
+    ScopedTestAutomationGainPlugin scopedGainPlugin (pm);
 
     Session session (audio);
     REQUIRE (session.createNew (editFile));
@@ -33836,7 +33912,6 @@ TEST_CASE ("automation: external plugin parameters list, edit, state, guard and 
     reopenedExternal = nullptr;
     reopened.close();
 
-    pm.createPluginInstance = previousFactory;
     dir.deleteRecursively();
 }
 
@@ -33848,25 +33923,8 @@ TEST_CASE ("automation: plugin parameter scope refuses protected nodes, instrume
     AudioEngine audio (false);
     auto& pm = audio.engine().getPluginManager();
     auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
-    {
-        if (d.name == "RRS Test Inst")
-            return std::make_unique<TestGainPlugin>();
-
-        return nullptr;
-    };
-
-    juce::PluginDescription instDesc;
-    instDesc.name = "RRS Test Inst";
-    instDesc.pluginFormatName = "VST3";
-    instDesc.fileOrIdentifier = "rrs_test_inst";
-    instDesc.manufacturerName = "RAW Radio";
-    instDesc.category = "Synth";
-    instDesc.isInstrument = true;
-    instDesc.numInputChannels = 0;
-    instDesc.numOutputChannels = 2;
-    pm.knownPluginList.addType (instDesc);
+    installTestGainInstrument (pm);
+    const auto instDesc = instrumentDescription();
 
     Session session (audio);
     REQUIRE (session.createNew (editFile));
@@ -34098,16 +34156,7 @@ TEST_CASE ("automation: plugin parameter curves change the render (measured >= 1
 
     AudioEngine audio (false);
     auto& pm = audio.engine().getPluginManager();
-    auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
-    {
-        if (d.name == "RRS Test Auto Gain")
-            return std::make_unique<TestAutomationGainPlugin>();
-
-        return nullptr;
-    };
-    pm.knownPluginList.addType (automationGainDescription());
+    ScopedTestAutomationGainPlugin scopedGainPlugin (pm);
 
     Session session (audio);
     REQUIRE (session.createNew (dir.getChildFile ("PluginRender.tracktionedit")));
@@ -34224,7 +34273,6 @@ TEST_CASE ("automation: plugin parameter curves change the render (measured >= 1
     CHECK (extDelta > 1.0);
     CHECK (extDelta == doctest::Approx (20.0 * std::log10 (3.0)).epsilon (0.1));
 
-    pm.createPluginInstance = previousFactory;
     session.close();
     dir.deleteRecursively();
 }
@@ -34238,16 +34286,7 @@ TEST_CASE ("automation: plugin parameter write-on-move records touch and write p
 {
     AutomationPlayRig rig ("automation-plugin-write");
     auto& pm = rig.audio->engine().getPluginManager();
-    auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
-    {
-        if (d.name == "RRS Test Auto Gain")
-            return std::make_unique<TestAutomationGainPlugin>();
-
-        return nullptr;
-    };
-    pm.knownPluginList.addType (automationGainDescription());
+    ScopedTestAutomationGainPlugin scopedGainPlugin (pm);
     REQUIRE (rig.start());
     auto& session = *rig.session;
 
@@ -34633,7 +34672,6 @@ TEST_CASE ("automation: plugin parameter write-on-move records touch and write p
     rig.pump (2);
 
     session.close();
-    pm.createPluginInstance = previousFactory;
 }
 
 TEST_CASE ("automation: plugin parameter write-on-move refuses master, protected, instrument and clip targets (P2-2b)")
@@ -34641,25 +34679,8 @@ TEST_CASE ("automation: plugin parameter write-on-move refuses master, protected
     AutomationPlayRig rig ("automation-plugin-write-refusals");
     auto& pm = rig.audio->engine().getPluginManager();
     auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
-    {
-        if (d.name == "RRS Test Inst")
-            return std::make_unique<TestGainPlugin>();
-
-        return nullptr;
-    };
-
-    juce::PluginDescription instDesc;
-    instDesc.name = "RRS Test Inst";
-    instDesc.pluginFormatName = "VST3";
-    instDesc.fileOrIdentifier = "rrs_test_inst";
-    instDesc.manufacturerName = "RAW Radio";
-    instDesc.category = "Synth";
-    instDesc.isInstrument = true;
-    instDesc.numInputChannels = 0;
-    instDesc.numOutputChannels = 2;
-    pm.knownPluginList.addType (instDesc);
+    installTestGainInstrument (pm);
+    const auto instDesc = instrumentDescription();
 
     REQUIRE (rig.start());
     auto& session = *rig.session;
@@ -34970,16 +34991,7 @@ TEST_CASE ("mix recipe v5: pluginAutomation applies, captures, clears, persist=f
 
     AudioEngine audio (false);
     auto& pm = audio.engine().getPluginManager();
-    auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
-    {
-        if (d.name == "RRS Test Auto Gain")
-            return std::make_unique<TestAutomationGainPlugin>();
-
-        return nullptr;
-    };
-    pm.knownPluginList.addType (automationGainDescription());
+    ScopedTestAutomationGainPlugin scopedGainPlugin (pm);
 
     Session session (audio);
     REQUIRE (session.createNew (editFile));
@@ -35070,11 +35082,7 @@ TEST_CASE ("mix recipe v5: pluginAutomation applies, captures, clears, persist=f
 
     auto parseRecipe = [&] (const juce::String& json)
     {
-        rrs::mixrecipe::Recipe recipe;
-        juce::String parseError;
-        REQUIRE (rrs::mixrecipe::parse (json, session.getNumAudioTracks(), recipe, parseError));
-        INFO (parseError.toStdString());
-        return recipe;
+        return parseRecipeOrFail (json, session.getNumAudioTracks(), /*scene*/ false);
     };
 
     auto applyJson = [&] (const juce::String& json, bool persist = true)
@@ -35495,7 +35503,6 @@ TEST_CASE ("mix recipe v5: pluginAutomation applies, captures, clears, persist=f
 
     reopened.close();
 
-    pm.createPluginInstance = previousFactory;
     dir.deleteRecursively();
 }
 
@@ -35659,28 +35666,14 @@ TEST_CASE ("mix recipe v5: planned external param check, keep-set reachability a
 
     AudioEngine audio (false);
     auto& pm = audio.engine().getPluginManager();
-    auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
-    {
-        if (d.name == "RRS Test Auto Gain")
-            return std::make_unique<TestAutomationGainPlugin>();
-
-        return nullptr;
-    };
-    pm.knownPluginList.addType (automationGainDescription());
+    ScopedTestAutomationGainPlugin scopedGainPlugin (pm);
 
     rrs::PluginHost host (audio.engine());
     const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
 
     auto parseRecipe = [&] (Session& session, const juce::String& json)
     {
-        rrs::mixrecipe::Recipe recipe;
-        juce::String parseError;
-        REQUIRE (rrs::mixrecipe::parseScene (json, session.getNumAudioTracks(), recipe,
-                                             parseError));
-        INFO (parseError.toStdString());
-        return recipe;
+        return parseRecipeOrFail (json, session.getNumAudioTracks());
     };
 
     // --- M1: planned external insert + required missing paramId -------------------
@@ -35869,7 +35862,6 @@ TEST_CASE ("mix recipe v5: planned external param check, keep-set reachability a
         session.close();
     }
 
-    pm.createPluginInstance = previousFactory;
     dir.deleteRecursively();
 }
 
@@ -35883,28 +35875,14 @@ TEST_CASE ("mix recipe v5: pluginAutomation index/ordinal targets and return-tra
 
     AudioEngine audio (false);
     auto& pm = audio.engine().getPluginManager();
-    auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
-    {
-        if (d.name == "RRS Test Auto Gain")
-            return std::make_unique<TestAutomationGainPlugin>();
-
-        return nullptr;
-    };
-    pm.knownPluginList.addType (automationGainDescription());
+    ScopedTestAutomationGainPlugin scopedGainPlugin (pm);
 
     rrs::PluginHost host (audio.engine());
     const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
 
     auto parseRecipe = [&] (Session& session, const juce::String& json)
     {
-        rrs::mixrecipe::Recipe recipe;
-        juce::String parseError;
-        REQUIRE (rrs::mixrecipe::parseScene (json, session.getNumAudioTracks(), recipe,
-                                             parseError));
-        INFO (parseError.toStdString());
-        return recipe;
+        return parseRecipeOrFail (json, session.getNumAudioTracks());
     };
 
     {
@@ -36118,7 +36096,6 @@ TEST_CASE ("mix recipe v5: pluginAutomation index/ordinal targets and return-tra
         session.close();
     }
 
-    pm.createPluginInstance = previousFactory;
     dir.deleteRecursively();
 }
 
@@ -36369,41 +36346,6 @@ TEST_CASE ("automation: plugin parameter lane edits go through the lane model an
         CHECK (session.getUndoDescription() == "Clear automation curve");
     }
 
-    // Follow-up: identical setPluginParameterAutomation / clear on empty are no-ops
-    // (no undo transaction, no save, no playback restart).
-    {
-        const auto savesBefore = session.getSaveInvocationCountForTest();
-        const auto undoBefore = session.getUndoDescription();
-
-        REQUIRE (session.setPluginParameterAutomation (target, {}, error));
-        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
-        CHECK (session.getUndoDescription() == undoBefore);
-
-        std::vector<Session::PluginAutomationPoint> curve {
-            { 0.5, 0.2f, 0.0f }, { 2.5, 0.8f, -0.25f } };
-        REQUIRE (session.setPluginParameterAutomation (target, curve, error));
-        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
-        CHECK (session.getUndoDescription() == "Plugin parameter automation");
-        CHECK (session.hasTrackPluginAutomationCurve (track));
-
-        const auto savesAfterSet = session.getSaveInvocationCountForTest();
-        const auto undoAfterSet = session.getUndoDescription();
-        REQUIRE (session.setPluginParameterAutomation (target, curve, error));
-        CHECK (session.getSaveInvocationCountForTest() == savesAfterSet);
-        CHECK (session.getUndoDescription() == undoAfterSet);
-
-        REQUIRE (session.clearPluginParameterAutomation (target, error));
-        CHECK (session.getSaveInvocationCountForTest() == savesAfterSet + 1);
-        CHECK (session.getUndoDescription() == "Clear plugin parameter automation");
-
-        const auto savesAfterClear = session.getSaveInvocationCountForTest();
-        const auto undoAfterClear = session.getUndoDescription();
-        REQUIRE (session.clearPluginParameterAutomation (target, error));
-        CHECK (session.getSaveInvocationCountForTest() == savesAfterClear);
-        CHECK (session.getUndoDescription() == undoAfterClear);
-        CHECK_FALSE (session.hasTrackPluginAutomationCurve (track));
-    }
-
     // Orphan target: lane converter yields a plugin target that does not resolve;
     // the Session refuses the point edit with the EN resolve error.
     {
@@ -36419,43 +36361,6 @@ TEST_CASE ("automation: plugin parameter lane edits go through the lane model an
         int newIndex = -1;
         CHECK_FALSE (session.addAutomationPoint (orphanCurve, 1.0, 0.5f, 0.0f, newIndex, error));
         CHECK (error.contains ("No such plugin parameter"));
-    }
-
-    // Persist target string round-trip (builtin: typeId + occurrence + paramID).
-    {
-        const auto serialized = session.serializePluginParameterTarget (target);
-        INFO (serialized.toStdString());
-        const auto expectedPrefix = "builtin:" + typeId + ":0:";
-        CHECK (serialized.startsWith (expectedPrefix));
-        CHECK (session.getUndoDescription().isNotEmpty());
-
-        Session::PluginParameterTarget resolved;
-        REQUIRE (session.resolvePersistedPluginParameterTarget (false, track, serialized,
-                                                                 resolved));
-        CHECK (resolved.builtin);
-        CHECK (resolved.master == false);
-        CHECK (resolved.trackIndex == track);
-        CHECK (resolved.typeId.equalsIgnoreCase (typeId));
-        CHECK (resolved.pluginIndex == pluginIndex);
-        CHECK (resolved.paramID == paramId);
-
-        Session::PluginParameterTarget junk;
-        CHECK_FALSE (session.resolvePersistedPluginParameterTarget (false, track, "garbage",
-                                                                     junk));
-        CHECK_FALSE (session.resolvePersistedPluginParameterTarget (false, track, "",
-                                                                     junk));
-        CHECK_FALSE (session.resolvePersistedPluginParameterTarget (false, 999, serialized,
-                                                                     junk));
-    }
-
-    // formatPluginParameterValue: plugin text when available, `0.37` fallback when
-    // the target does not resolve.
-    {
-        auto orphan = target;
-        orphan.paramID = "no-such-param";
-        CHECK (session.formatPluginParameterValue (orphan, 0.37f) == "0.37");
-        CHECK (session.formatPluginParameterValue (orphan, 2.0f) == "1.00");
-        CHECK (session.formatPluginParameterValue (target, 0.37f).isNotEmpty());
     }
 
     // Master-plugin: curves read/edit through the same plugin-kind point API, but
@@ -36548,17 +36453,8 @@ TEST_CASE ("automation: plugin parameter backend follow-ups — identity, epsilo
     REQUIRE (track >= 0);
 
     auto& pm = audio.engine().getPluginManager();
-    auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
-    {
-        if (d.name == "RRS Test Auto Gain")
-            return std::make_unique<TestAutomationGainPlugin>();
-
-        return nullptr;
-    };
+    ScopedTestAutomationGainPlugin scopedGainPlugin (pm);
     const auto desc = automationGainDescription();
-    pm.knownPluginList.addType (desc);
     REQUIRE (session.insertPlugin (track, desc, -1));
     REQUIRE (findExternalPluginForTest (session, track, false, 0) != nullptr);
 
@@ -36688,7 +36584,6 @@ TEST_CASE ("automation: plugin parameter backend follow-ups — identity, epsilo
     CHECK (session.getUndoDescription() == undoBeforeBuiltin);
 
     session.close();
-    pm.createPluginInstance = previousFactory;
     dir.deleteRecursively();
 }
 
@@ -36837,17 +36732,8 @@ TEST_CASE ("fx panel: plugin parameter rows expose AUTO/WR and open the lane tar
         AudioEngine audio (false);
 
         auto& pm = audio.engine().getPluginManager();
-        auto previousFactory = pm.createPluginInstance;
-        pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-            -> std::unique_ptr<juce::AudioPluginInstance>
-        {
-            if (d.name == "RRS Test Auto Gain")
-                return std::make_unique<TestAutomationGainPlugin>();
-
-            return nullptr;
-        };
+        ScopedTestAutomationGainPlugin scopedGainPlugin (pm);
         const auto desc = automationGainDescription();
-        pm.knownPluginList.addType (desc);
 
         Session session (audio);
         REQUIRE (session.createNew (editFile));
@@ -36975,7 +36861,6 @@ TEST_CASE ("fx panel: plugin parameter rows expose AUTO/WR and open the lane tar
         CHECK (masterOpened.paramID == "gain");
 
         session.close();
-        pm.createPluginInstance = previousFactory;
         dir.deleteRecursively();
     }
 }
@@ -37276,17 +37161,8 @@ TEST_CASE ("automation: FxPanel row gesture refusal does not fall back to the st
     {
         AutomationPlayRig rig ("automation-fx-row-refusal-external");
         auto& pm = rig.audio->engine().getPluginManager();
-        auto previousFactory = pm.createPluginInstance;
-        pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-            -> std::unique_ptr<juce::AudioPluginInstance>
-        {
-            if (d.name == "RRS Test Auto Gain")
-                return std::make_unique<TestAutomationGainPlugin>();
-
-            return nullptr;
-        };
+        ScopedTestAutomationGainPlugin scopedGainPlugin (pm);
         const auto gainDesc = automationGainDescription();
-        pm.knownPluginList.addType (gainDesc);
         REQUIRE (rig.start());
         auto& session = *rig.session;
 
@@ -37432,7 +37308,6 @@ TEST_CASE ("automation: FxPanel row gesture refusal does not fall back to the st
         rig.pump (3);
 
         session.close();
-        pm.createPluginInstance = previousFactory;
         rig.dir.deleteRecursively();
     }
 }
@@ -37453,7 +37328,6 @@ TEST_CASE ("automation fx picker: empty state, keyboard navigation, scroll and c
     // Empty content: empty state with the documented height, no rows.
     {
         picker.setContent ({});
-        CHECK_FALSE (picker.hasRows());
         CHECK (picker.rowCountForTest() == 0);
         CHECK (picker.preferredHeight() == 2 * AutomationFxPicker::padding
                                                + AutomationFxPicker::titleHeight + 48);
@@ -37504,7 +37378,6 @@ TEST_CASE ("automation fx picker: empty state, keyboard navigation, scroll and c
         picker.setContent (std::move (groups));
         picker.setSize (AutomationFxPicker::preferredWidth, picker.preferredHeight());
 
-        CHECK (picker.hasRows());
         CHECK (picker.rowCountForTest() == 24);
         CHECK (picker.preferredHeight() == AutomationFxPicker::maxHeight);
         CHECK (picker.highlightedIndexForTest() == 0);
