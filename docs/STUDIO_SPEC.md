@@ -5,8 +5,47 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.25.0
-> **Last updated:** 2026-12-21 (Epic 9 — **delivery note: P2-2a plugin parameter automation core
+> **Document version:** 1.26.0
+> **Last updated:** 2026-12-22 (Epic 9 — **delivery note: P2-2c recipe v5 (`pluginAutomation[]`)
+> is delivered** in `main` — merge `56ca1ba` (`merge: P2-2c recipe v5 — pluginAutomation[]
+> (FR-AUT-7/8)`; `--no-ff --signoff`; branch `feat/p2-2c-recipe-v5` from `main` `11fed4f` (code
+> base `a666dee`): `985aac9` (`feat(studio): recipe v5 plugin automation (P2-2c, FR-AUT-7/8)`) +
+> fix `1fdba0d` (`fix(studio): recipe v5 review — deferred planned external param check, keep-set
+> reachability (P2-2c)`)). Review round 1 **`approve with comments`** on `985aac9` (no blockers;
+> 2 majors — M1 contract/test of the deferred `paramId` of a planned external, M2 keep-set for
+> skipped-optional in `pluginsExact` — plus minors) → fix `1fdba0d` → delta review **`approve
+> with comments`** (no blockers/majors; M1/M2 closed, minors in follow-ups). Gate 2 on `1fdba0d`
+> (Linux-105): Release **12/12** `381.80 s`, ASan **12/12** `438.99 s`. Local facts: unit **244 /
+> 184 132**, integration `mix recipe v5:*` **5/5 (368)**, `mix recipe v4:*` 2/2 (196),
+> `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*` 29/29 (1 451),
+> `plugin transfer*` 13/13 (462), Mac fast-set 3/3, `check_ui_ascii.py src --i18n` OK,
+> `add_test=12`. **`MixRecipe` schema v5** (`src/studio/MixRecipe.h`): `pluginAutomation[]` in the
+> root and in scene bodies — `scope` `track`/`bus`/`master` with `trackIndex` (1-based, return
+> track allowed as a track) / exact cue-mix `bus` / neither; plugin identity is exactly one branch
+> — builtin (`builtin` + 0-based `index`, default 0) or external (`vendor`+`name` trimmed +
+> 0-based `ordinal`, default 0); `params`/`state`/`enabled` refused; non-empty `paramId`; required
+> `points` (empty = clear): `time` ≥ 0 non-decreasing, `value` normalised 0..1, `curve` −1..1;
+> limits 10 000 points / 1000 entries; unknown keys and duplicate key `(scope, trackIndex|bus,
+> identity, paramId)` refused; `version < 5` → `requires version 5`, version 6 → `expected 1 ..
+> 5`. Minimal writer (v1–v4 byte-identical; `pluginAutomation` only when non-empty). Capture:
+> only non-empty curves, cue-return as `scope:"bus"`, `optional:true`, empty vendor/name warning +
+> skip, protected/instrument/clip not listed. Apply: phase 1 validation/resolve against planned
+> inserts and exact removals with keep-set (`pluginsExact`), cap 1000 for hand-built recipes;
+> missing plugin/parameter optional → warning + skip, required → error; protected/instrument/clip
+> refused; a planned external `paramId` is checked deferred right after the plugin-insertion
+> block with structural writes suppressed (`writesSuppressed`) until success (a failure leaves the
+> project file unchanged; in-memory form fields and the plugin insert are applied before the
+> check — exception documented in `MixRecipeApply.h`); phase 2 clear/set with `persist=false`,
+> `++Outcome::pluginAutomation`, `sameCurve` skip only with `pluginsExact`, sparse repeat applies
+> as a form record, `pluginAutomationChanged` in `anythingChanged`, `onlyExternalRecipe` accounts
+> for `pluginAutomation`; sparse all-optional skips saves once; `persist=false`/no-op writes
+> nothing. Scenes v5 and region snapshot/restore use the same parse/apply; `--apply-mix` accepts
+> v1..v5; `MixFileModel` parses v5 — §3.9/§3.12. Next: **P2-2b** write-on-move plugin parameters →
+> **P2-2d** UI lane picker / FX ParamRow → **P2-2e**. Installed build `f52f156` (`51fd6e04…`/dmg
+> `3335bcd6…`) is unchanged — P2-2c is not in it; awaiting owner acceptance; a new dmg is built
+> after 2b–2d / by decision.
+>
+> Previously, 2026-12-21 — **delivery note: P2-2a plugin parameter automation core
 > is delivered** in `main` — merge `a666dee` (`merge: P2-2a plugin parameter automation core`;
 > `--no-ff --signoff`; branch `feat/p2-2a-plugin-automation-core` from `main` `becd934`: `0ee88b9`
 > core + test fixes `dcb3063`/`2b07f75` — UAF in test only, parameter pointers reset before the
@@ -776,6 +815,48 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 > fail-open); `Session.h:3024` comment. Details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4z2,
 > [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.18.
 
+> **MixRecipe v5 — delivered (merge `56ca1ba`, 2026-12-22; branch `feat/p2-2c-recipe-v5` from
+> `main` `11fed4f` (code base `a666dee`): `985aac9` + fix `1fdba0d`; review `approve with comments`
+> on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` (Linux-105):
+> Release 12/12 `381.80 s`, ASan 12/12 `438.99 s`).** `schemaVersion = 5`; the parser accepts
+> 1..5, `pluginAutomation` in a `version < 5` is rejected (`requires version 5`, `expected 1 .. 5`
+> for version 6); the writer stays minimal (v1..v4 byte-identical; version 5 emitted only when
+> `pluginAutomation` is non-empty — `needsVersion5`/`effectiveVersion`). New field
+> `pluginAutomation[]` (root and scene bodies): `scope` `track` / `bus` / `master` — `track` →
+> `trackIndex` (1-based, valid; a return track is allowed as a track) and no `bus`; `bus` → `bus`
+> (cue-mix name, exact) and no `trackIndex`; `master` → both forbidden. Plugin identity is
+> exactly ONE branch: **builtin** (`builtin` catalogue id + `index` ≥ 0, 0-based occurrence among
+> the same `typeId`, default 0) **or** **external** (`vendor`+`name` trimmed non-empty +
+> `ordinal` ≥ 0, 0-based among hosted externals, default 0); `params`/`state`/`enabled` are
+> forbidden. `paramId` non-empty; `points` required (an empty list = clear): `time` ≥ 0 finite
+> non-decreasing, `value` normalised 0..1 finite, `curve` −1..1 finite default 0; limits
+> **10 000 points / 1000 entries**; unknown keys and a duplicate key `(scope, trackIndex|bus,
+> identity, paramId)` → error; `scope` is not trimmed; `optional` bool default false. **Capture**
+> (`Session::captureMixStateAsRecipeJson`): only non-empty curves; track builtin/external (not a
+> return), cue-return → `scope:"bus"` (no duplicate as track), master; `optional:true`; empty
+> vendor/name → warning + skip; protected/instrument/clip are not listed. **Apply**
+> (`MixRecipeApply`): phase 1 (before mutations) — validation/resolve, accounting for planned
+> inserts (`plugins[]`/`buses[].plugins`/`masterPlugins`) and exact removals, keep-set for
+> `pluginsExact` only for reachable targets with an existing parameter, cap 1000 for a hand-built
+> `Recipe` too; missing plugin/parameter: `optional` → warning + skip, required → error;
+> protected/instrument/clip → error (instrument even when optional). For a **planned external**
+> `paramId` is checked deferred immediately after the plugin-insertion block; structural writes
+> are suppressed (`writesSuppressed`) until success — on failure of that check no file/audit is
+> written; in memory form fields and the plugin insert are applied before the check (exception
+> documented in `MixRecipeApply.h`). Phase 2: `sameCurve`-skip only with `pluginsExact` (a sparse
+> repeat of an identical curve applies as a form record), clear/set with `persist=false`,
+> `++Outcome::pluginAutomation`, `pluginAutomationChanged` in `anythingChanged`,
+> `onlyExternalRecipe` accounts for `pluginAutomation`; a sparse recipe with only optional skips
+> saves once; `persist=false`/no-op writes nothing. Scenes v5 and region snapshot/restore
+> (`RegionSceneGuard`) use the same parse/apply; `--apply-mix` accepts v1..v5; `MixFileModel`
+> parses v5. Open follow-ups (not blockers): m2 caching of the builtin listing/scratch in phase
+> 1; observation on external undo/redo (`ExternalPlugin::flushPluginStateToValueTree()` writes a
+> `state` chunk through `UndoManager` and adds empty undo actions — pre-existing, not P2-2c);
+> delta-review minors (`MixRecipeApply.h:64-77` contract wording, `deferredPluginAutomationFailed`,
+> external keep-set integration test, possible duplicate warning). Details —
+> [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4z6, [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md)
+> §7.22.
+
 ### 3.10 Concert recording — native recorder (R2-A delivered; soak gate open)
 
 > **Status: R2-A delivered, the switch gate is not passed.** Epic 9 stage **R2**
@@ -1085,8 +1166,14 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 > untouched; undo/redo stack fix; **plugin-parameter automation core (FR-AUT-8 phase 2) —
 > delivered `a666dee`**: effects on tracks/bus/master via `PluginParameterTarget` +
 > `PluginParameterMap.h`, curves normalized 0..1, static guards, render ≥ 1 dB RMS; clip plugins and
-> instruments are out of v1. Still open: verification/acceptance (**P2-1e**);
-> plugin-parameter write-on-move (**P2-2b**), recipe v5 (**P2-2c**), UI lane picker / FX ParamRow
+> instruments are out of v1. **P2-2c recipe v5 (`pluginAutomation[]`) — delivered `56ca1ba`**
+> (`985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with
+> comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`;
+> unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `automation:*` 29/29 (1 451)): `scope`
+> track/bus/master, builtin/external identity, 10 000 points / 1000 entries, minimal writer
+> (v1–v4 byte-identical), capture, apply phase 1 + deferred planned-external `paramId` check,
+> keep-set, scenes v5, `--apply-mix`/`MixFileModel` v1..v5. Still open: verification/acceptance
+> (**P2-1e**); plugin-parameter write-on-move (**P2-2b**), UI lane picker / FX ParamRow
 > (**P2-2d**). Contract of stage
 > **R5** ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R5»), implementing the
 > fader/pan slice of **FR-MM-6**. The engine API is present upstream in the pinned Tracktion
@@ -1103,8 +1190,8 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 | FR-AUT-4 | **Write-on-move.** Moving a fader/pan while the transport rolls in a writing mode records points through `AutomationRecordManager`; the audio callback only publishes the parameter value (no allocation, no lock, no I/O — NFR-P-5), and points are committed on the message thread in batches. A **pass** (press → release / stop) is **one undo transaction**, never one per point. | [hard] | **delivered (2026-12-21)** — merge `1fdc21e` (`feat/p2-1b-modes-write`: `110f773` + fix `5e77759`; review `approve with comments` on `5e77759`; gate 2 on `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`; install of a new build — dmg/install DONE (devops, 2026-12-21): build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI not launched — installed — awaiting owner acceptance): `beginAutomationWrite(scope, track, param, error, persist=true)` / `updateAutomationWrite` / `endAutomationWrite`; one pass = one undo transaction `Automation pass`, one save at the end when `persist=true` and actual actions happened (`dirty` = `um.getNumActionsInCurrentTransaction() > 0`), an empty pass leaves no undo/save; writing goes through the engine (`AutomatableParameter::parameterChangeGestureBegin/End` + `setParameter`, commit/flush 10 Hz; `AutomationRecordManager::setParameter` does not exist in Tracktion 3.5 — fact). Punch-out: `touch`/`write` at gesture end, `latch` until transport stop (pass closed in `stop()`/`pause()` and the 10 Hz timer); `write→latch` for a track is done by the engine, for the master mirrored by Session only when the master actually wrote (`masterPunchedIn`), otherwise the mode stays and the empty pass is not dirty. undo/redo/close/createOrOpenEdit reset the pass; calls outside a pass / after stop are safe; `restoreTransportAfterOfflineRender` opens the pass before `transport.play` (guard moved into `Session::play()`); while `isRecording()` (concert/studio take) the write API is refused and `writingAutomation` is suspended/restored; after a pass `refreshAutomationAfterUndoRedo`. Pair member write/offset refused (`Track belongs to a linked pair; use the pair automation API.`), legacy `offsetTrackVolumeAutomation` untouched; mixer fader/pan (drag + wheel debounce 400 ms) uses write gesture in `playing && mode != read`, trim/offset gesture in `read` + curve (track volume — old trim path; track pan/master volume/pan — generalized `beginAutomationOffsetGesture`/`offsetAutomation`/`endAutomationOffsetGesture`, one undo `Offset <scope> <param> automation`, one save per drag; legacy `begin/endTrackVolumeAutomationGesture` wrappers), static setter otherwise (+ `Auto_NotPlayingHint`); WR badge `Auto_BadgeWrite`; stop during a drag = already closed pass, success (no false `Auto_WriteFailed`). Open follow-ups (review, not blockers): pair write/offset + pair strip (FR-MX-4, 1d/later); offset gesture pan/master is relative from the press point (no jump-to-click; track volume keeps the old jump-trim); playback bypassing `Session::play()` can start Write punch-in outside a pass (documented in `Session.h`); GUI WR/live pass area and pair-mode/strip auto-tests — 1d; `performSingleAutomationWrite` double toast on stop; stale comment; conditional offline test; `!edit->isRendering()` guard in the finish timer; M1/M2 nits (`punchesOutOnGestureEnd`/`modeAfterGesturePunchOut` test-only; double-click in write mode handles the result). |
 | FR-AUT-5 | **Undo/redo.** Writing a pass, adding a point, moving a point and deleting a point are each **one** `UndoManager` transaction; undo restores the previous curve state for the affected parameter only. A written pass is removable as a whole. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — dmg/install DONE (devops, 2026-12-21): build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI not launched — installed — awaiting owner acceptance) — **partial:** every `set`/`clear`/`offset` on track volume/pan, master volume/pan and pair is one undo transaction (`Track pan automation`, `Clear track pan automation`, `Offset track pan automation`, `Master volume automation`, `Master pan automation`, `Pair volume automation`, `Pair pan automation`; legacy `Track volume automation` / `Clear track volume automation` / `Offset track volume automation` kept), validation before mutation, one `save()` when `persist=true`, `persist=false` writes nothing; `refreshAutomationAfterUndoRedo()` on undo/redo refreshes parameters and pre-syncs the `parameters` property without UM so Tracktion's flush does not record a stray explicit-value transaction and wipe redo (test `automation: undo and redo keep the full stack when the explicit value differs`). Pass/point undo — P2-1b/1d. **Delivered (2026-12-21, merge `1fdc21e`):** a write pass = one undo transaction `Automation pass` (empty pass — no undo/save; dirty by open actions), generalized offset gestures (one undo per gesture), mode change = one undo `Automation mode`. **Delivered (merge `f52f156`):** point CRUD API (`add/move/setCurve/delete/clear/get`) — one undo transaction per action with the UX names, item-to-item, pair target; `getAutomationPassStartSeconds()` for the live pass area. |
 | FR-AUT-6 | **Lane UI.** The active parameter's curve is drawn in a lane under its track (per-lane, not a modal editor): add / move / delete points with the mouse, snapping from R3 (off by default; 0.1 / 0.25 / 1 s), correct at every zoom level (`TimelineViewState`), and it must not break vertical scrolling or the lane-height presets. Editing a point = one transaction (FR-AUT-5). | [hard] | **delivered (2026-12-21)** — merge `f52f156` (`feat/p2-1d-lane-ui` from `689e42c`: `ef80e71` + fix `553e40c`; review `approve with comments` on `553e40c`; gate 2 on `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`; gate on `ef80e71`: ASan 11/12 `playback_selftest` flake — not canonical; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702); dmg/install DONE (devops, 2026-12-21: dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance)): `src/ui/AutomationLaneLayout.h` (pure — 64 px lane = header 22 + curveBand 38 + 4 padding under the selected track, master lane at the bottom of the stack, gutter 112 px, header controls/hit zones, time↔x via `TimelineMapping`, value↔y by the fader law / pan, 9 px point hit zone, 8 px Bézier handle, engine-compatible Bézier/`getValueAt`/`getBezierHandle`, regression: `computeLaneRects`/`laneIndexAtY`/`maxScrollOffset`/`scrollOffsetY`/`visibleLaneRange` unchanged without lanes); `src/ui/AutomationSnap.h` (off / 0.1 / 0.25 / 1 s, grid from 0, Alt bypasses); `src/ui/AutomationLaneModel.h` (settings keys `ui.automationLaneOpen`, `ui.automationMasterLaneOpen`, `ui.automationParam`, `ui.automationMasterParam`, `ui.automationSnap`; `LaneState`/enablement; add/move/delete/curve helpers; readout formatters; shape drag); Session point API — `AutomationCurveTarget`, `addAutomationPoint`, `moveAutomationPoint`, `setAutomationPointCurve`, `deleteAutomationPoint`, `clearAutomationCurve`, `getAutomationPoints`, `hasAutomationTarget` (one undo transaction per action with the UX names, item-to-item, pair target), `getIgnoredOrphanAutomationCount()`, `getAutomationPassStartSeconds()` (live pass area); `MainComponent` — open/close via the `AUTO` badge / `×`, lane follows the selected track + master lane, presets/scroll/zoom untouched, paint without reading `Session` in the frame (cache; 30 Hz live poll; local `Path`/points copy for the drag preview), add (click/double-click), point drag (snap/Alt, Shift/readout/Esc, **one Session call / one undo on mouse-up**), delete (Delete/context menu), Bézier handle/Linear/Clear (one undo), Vol/Pan and mode switching (via `Session::setAutomationMode`/master), snap persists, live pass `WR`/area, orphan hint/status (`Auto_OrphanIgnored`/`Auto_OrphanLane`), empty state, `EditActionLock::lockedPanels` **6→7** (`"automation"`, unit test), busy scrim `Fx_BusyText`/`anyExportBusy`, `isRecording()` concert guard (write API refused, lane still edits points); pair lane shows/edits the single pair curve via the pair API with the **mode selector disabled / no live pair write** (FR-MX-4 follow-up); `MixerPanel` `AUTO`/`WR` badges (`Auto_Badge`, `Auto_BadgeTip`); **39 `Auto_*` EN/RU keys** (4 from 1b + 35 new, RU budgets unit). **Fix `553e40c` (review):** M1 — engine Bézier parity (`curve*2` in `bezierPoint`; parity test `autocurve::valueAt` vs `te::AutomationCurve::getValueAt`, `shapeHandle` vs `getBezierHandle`, ±0.25/±0.5/±0.75/±1 — 75 assertions); M2 — `mixer_layout::layoutTrackFxRow` (`src/ui/MixerLayout.h`), `AUTO` hidden < 16 px, B/FX minimums kept (unit 38/46/50/60/70/100); minors — bounds `selectedTrackIndex` after undo/redo, no-op move/setCurve, cache `AutomationCacheKey`/`automationCacheDirty`, no vector copy in paint (`pointAt`), one `AUTO→WR` badge, `Auto_PointReadout` reset after `mouseUp`, `nextIndexAfter >=`, removed stale helpers, tooltips not on disabled/orphan, hover without `refreshTimelineWindow`. Manual visual checks — `MANUAL_TEST_P2.md` `[1d]`. Follow-ups: pair lane mode/live (FR-MX-4/pair strip); threshold `AUTO` 16–23 px may clip text — simpler 24/hide (strips <54 px hide the badge — no lane entry); `automationCacheDirty` after a scene change with automation only — low risk; status/hover cosmetics; `curveValueAt` wrapper unused in src; `paint` still builds `juce::Path` (like the existing one); GUI visuals/status after drag/undo — manual check. |
-| FR-AUT-7 | **Persistence and format compatibility.** Curves live **inside** `.tracktionedit` (the engine-native, documented place) and round-trip on save / open / relocation; R5 writes **no second copy** into `notes.json`. A project whose curve references a parameter that no longer exists (renamed track, removed plugin) must still **open**: the orphan curve is ignored and reported, not fatal, and playback falls back to the static value. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — dmg/install DONE (devops, 2026-12-21): build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI not launched — installed — awaiting owner acceptance) — **partial:** curves in `.tracktionedit` round-trip on save/open/relocation (tests); `warnAboutOrphanAutomationCurves()` at open scans `AUTOMATIONCURVE` in `edit->state` (including clip-plugin parameters and the legacy `name` property fallback) and adds the studio warning `warning: ignored orphan automation curve for missing parameter '<paramID>'` — never fatal, never deletes (the ghost state survives save); UI key `Auto_OrphanIgnored` — P2-1d (delivered merge `f52f156` (`ef80e71` + fix `553e40c`): `getIgnoredOrphanAutomationCount()` + lane hint/status `Auto_OrphanIgnored`/`Auto_OrphanLane`); no second copy in `notes.json`. Earlier: open/reopen round-trip only (2026-12-15). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** v4 fields in `MixRecipe`/scenes, strict parser (v1..v4), minimal writer (old files stay v3), duplicate `automation[]` now rejected for all versions (was last-wins); reopen master-mute fail-closed — §3.9. |
-| FR-AUT-8 | **Boundaries.** **No plugin-parameter automation** in v1 (the FR-MM-6 note; plan §9 п.13), no trim/relative mode (the engine exposes none), no MIDI-learn / control-surface automation arming, no tempo-mapped curves, and no automation of the monitoring limiter or any monitoring-path control (FR-MX-6). | [hard] | **partial — P2-2a core delivered (2026-12-21, merge `a666dee`)** (`0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1 450), regression 100/100 (4 846); ASan on `0ee88b9`/`dcb3063` failed on a test UAF — not production code): effects on tracks (incl. return/bus) and master via `getTrackPluginAutomatableParameters`/`getMasterPluginAutomatableParameters`, `get/set/clearPluginParameterAutomation` (normalized 0..1, undo `Plugin parameter automation`/`Clear plugin parameter automation`, `persist=false`, `bypass=false`, `updateToFollowCurve`, `restartPlayback`, save), point CRUD through the plugin kind of `AutomationCurveTarget`, static guards (`setPluginParameterValue`, `ExternalPluginParameterUndoAction`); `PluginParameterMap.h` (normalized ↔ native via `NormalisableRange`, `validatePoints`, max 10 000 points); protected `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter` and instruments/clip plugins excluded; track plugin shares `Track::automationMode` with volume/pan; master plugin curves/read/recipe without write/mode (**P2-2b**); orphan tests (paramID gone/plugin removed/clip-plugin ghost); render builtin/external/master ≥ 1 dB RMS (measured ~8.5/8.5/9.54 dB); state+curve/reopen/relocation. **Out of v1:** clip plugins and instruments. **Next:** write-on-move (**P2-2b**), recipe v5 (**P2-2c**), UI lane picker / FX ParamRow (**P2-2d**). |
+| FR-AUT-7 | **Persistence and format compatibility.** Curves live **inside** `.tracktionedit` (the engine-native, documented place) and round-trip on save / open / relocation; R5 writes **no second copy** into `notes.json`. A project whose curve references a parameter that no longer exists (renamed track, removed plugin) must still **open**: the orphan curve is ignored and reported, not fatal, and playback falls back to the static value. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — dmg/install DONE (devops, 2026-12-21): build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI not launched — installed — awaiting owner acceptance) — **partial:** curves in `.tracktionedit` round-trip on save/open/relocation (tests); `warnAboutOrphanAutomationCurves()` at open scans `AUTOMATIONCURVE` in `edit->state` (including clip-plugin parameters and the legacy `name` property fallback) and adds the studio warning `warning: ignored orphan automation curve for missing parameter '<paramID>'` — never fatal, never deletes (the ghost state survives save); UI key `Auto_OrphanIgnored` — P2-1d (delivered merge `f52f156` (`ef80e71` + fix `553e40c`): `getIgnoredOrphanAutomationCount()` + lane hint/status `Auto_OrphanIgnored`/`Auto_OrphanLane`); no second copy in `notes.json`. Earlier: open/reopen round-trip only (2026-12-15). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** v4 fields in `MixRecipe`/scenes, strict parser (v1..v4), minimal writer (old files stay v3), duplicate `automation[]` now rejected for all versions (was last-wins); reopen master-mute fail-closed — §3.9. **P2-2c recipe v5 — delivered (merge `56ca1ba`, 2026-12-22; `feat/p2-2c-recipe-v5` from `main` `11fed4f`: `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368)):** `MixRecipe` v5 adds `pluginAutomation[]` (root and scenes; builtin or external identity; `paramId`; normalised 0..1 `value`; 10 000 points / 1000 entries), the parser accepts v1..v5 and keeps v1–v4 byte-identical on write; scenes v5 use the same parse/apply; `--apply-mix`/`MixFileModel` accept v1..v5 — §3.9. |
+| FR-AUT-8 | **Boundaries.** **No plugin-parameter automation** in v1 (the FR-MM-6 note; plan §9 п.13), no trim/relative mode (the engine exposes none), no MIDI-learn / control-surface automation arming, no tempo-mapped curves, and no automation of the monitoring limiter or any monitoring-path control (FR-MX-6). | [hard] | **partial — P2-2a core delivered (2026-12-21, merge `a666dee`)** (`0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1 450), regression 100/100 (4 846); ASan on `0ee88b9`/`dcb3063` failed on a test UAF — not production code): effects on tracks (incl. return/bus) and master via `getTrackPluginAutomatableParameters`/`getMasterPluginAutomatableParameters`, `get/set/clearPluginParameterAutomation` (normalized 0..1, undo `Plugin parameter automation`/`Clear plugin parameter automation`, `persist=false`, `bypass=false`, `updateToFollowCurve`, `restartPlayback`, save), point CRUD through the plugin kind of `AutomationCurveTarget`, static guards (`setPluginParameterValue`, `ExternalPluginParameterUndoAction`); `PluginParameterMap.h` (normalized ↔ native via `NormalisableRange`, `validatePoints`, max 10 000 points); protected `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter` and instruments/clip plugins excluded; track plugin shares `Track::automationMode` with volume/pan; master plugin curves/read/recipe without write/mode (**P2-2b**); orphan tests (paramID gone/plugin removed/clip-plugin ghost); render builtin/external/master ≥ 1 dB RMS (measured ~8.5/8.5/9.54 dB); state+curve/reopen/relocation. **Out of v1:** clip plugins and instruments. **P2-2c recipe v5 — delivered (2026-12-22, merge `56ca1ba`; `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*` 29/29 (1 451), `plugin transfer*` 13/13 (462)):** `pluginAutomation[]` in the recipe (root and scenes) — `scope` track/bus/master, one plugin identity branch (builtin `builtin`+`index`, or external `vendor`+`name`+`ordinal`), `paramId`, required `points` (empty = clear; `value` normalised 0..1, `curve` −1..1, 10 000 points / 1000 entries), unknown keys/duplicates refused; phase-1 validation/resolve against planned inserts and exact removals, keep-set for `pluginsExact`, deferred `paramId` check for a planned external (structural writes suppressed until success), missing plugin/parameter `optional` → warning + skip / required → error, protected/instrument/clip refused; phase 2 `persist=false`, `sameCurve` skip only with `pluginsExact`, sparse repeat as a form record, `pluginAutomationChanged` in `anythingChanged`, `onlyExternalRecipe` accounts for it; scenes v5; `--apply-mix`/`MixFileModel` v1..v5. **Next:** write-on-move (**P2-2b**), UI lane picker / FX ParamRow (**P2-2d**). |
 
 > **Delivery note (2026-12-21 — P2-1a automation core DELIVERED; branch
 > `feat/p2-1a-automation-core` from `main` `2c21da3`, `8e5cad0` + fix `b8fd611` → merge `f95bbd2`;
@@ -1273,6 +1360,33 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 > active/converter for the 2b lane. **Install:** installed build `f52f156` (`51fd6e04…`/dmg
 > `3335bcd6…`) is unchanged — awaiting owner acceptance; a new dmg is built after 2b–2d / by
 > decision.
+>
+> **Delivery note (2026-12-22 — P2-2c recipe v5 `pluginAutomation[]` DELIVERED; branch
+> `feat/p2-2c-recipe-v5` from `main` `11fed4f` (code base `a666dee`): `985aac9` + fix `1fdba0d` →
+> merge `56ca1ba`; review `approve with comments` on `985aac9` → delta `approve with comments` on
+> `1fdba0d`; gate 2 on `1fdba0d` (Linux-105): Release 12/12 `381.80 s`, ASan 12/12 `438.99 s`).**
+> Details are in the FR-AUT-7/8 rows and §3.9/§3.12. Tests/numbers (author, `[прогон]`): unit
+> **244 / 184 132**; integration `mix recipe v5:*` **5/5 (368)**, `mix recipe v4:*` 2/2 (196),
+> `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*` 29/29 (1 451),
+> `plugin transfer*` 13/13 (462); Mac fast-set 3/3, `check_ui_ascii.py src --i18n` OK,
+> `add_test=12`. Schema v5: `pluginAutomation[]` (root and scenes; `scope` track/bus/master;
+> builtin or external identity as one branch; `params`/`state`/`enabled` refused; `paramId`
+> non-empty; required `points`, empty = clear; `value` normalised 0..1, `curve` −1..1; 10 000
+> points / 1000 entries; `optional` default false; `version < 5` → `requires version 5`, version
+> 6 → `expected 1 .. 5`); minimal writer (v1–v4 byte-identical; `index`/`ordinal` only > 0). Apply:
+> phase 1 + keep-set for `pluginsExact` + deferred planned-external `paramId` check with
+> `writesSuppressed` until success (a failure leaves the file unchanged; in-memory forms/plugin
+> insert applied before the check — exception in `MixRecipeApply.h`); `sameCurve` skip only with
+> `pluginsExact`; clear/set `persist=false`; sparse repeat as a form record; sparse all-optional
+> skips saves once; `persist=false`/no-op writes nothing. Scenes v5; `--apply-mix`/`MixFileModel`
+> v1..v5. **Open follow-ups (review, not blockers):** m2 caching of the builtin listing/scratch in
+> phase 1; observation on external undo/redo (`ExternalPlugin::flushPluginStateToValueTree()`
+> writes a `state` chunk through `UndoManager` and adds empty undo actions — pre-existing, not
+> P2-2c); delta-review minors (`MixRecipeApply.h:64-77` wording, `deferredPluginAutomationFailed`,
+> external keep-set integration test, possible duplicate warning); CLI/GUI `pluginAutomation`
+> counter not added. **Next:** **P2-2b** write-on-move plugin parameters → **P2-2d** UI lane
+> picker / FX ParamRow → **P2-2e**. **Install:** installed build `f52f156` (`51fd6e04…`/dmg
+> `3335bcd6…`) is unchanged — P2-2c is not in it; a new dmg is built after 2b–2d / by decision.
 >
 > **Delivery note (2026-12-15, delivery only — no wording changed).** Track **volume** automation is
 > in the tree as a `Session` API and a recipe field — `setTrackVolumeAutomation` /
@@ -2836,6 +2950,64 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.26.0] — 2026-12-22 — Epic 9: P2-2c recipe v5 (`pluginAutomation[]`) delivered (FR-AUT-7/8 phase 2)
+
+- **Delivered.** Branch `feat/p2-2c-recipe-v5` from `main` `11fed4f` (code base `a666dee`):
+  `985aac9` (`feat(studio): recipe v5 plugin automation (P2-2c, FR-AUT-7/8)`) + fix `1fdba0d`
+  (`fix(studio): recipe v5 review — deferred planned external param check, keep-set reachability
+  (P2-2c)`) → **merged `56ca1ba`** (`merge: P2-2c recipe v5 — pluginAutomation[] (FR-AUT-7/8)`;
+  `--no-ff --signoff`). **Review:** round 1 `approve with comments` on `985aac9` (no blockers;
+  2 majors — M1 contract/test of the deferred `paramId` of a planned external, M2 keep-set for
+  skipped-optional in `pluginsExact` — plus minors) → fix `1fdba0d` → delta `approve with
+  comments` (no blockers/majors; M1/M2 closed, minors in follow-ups). **Gate 2 on `1fdba0d`
+  (Linux-105):** Release **12/12** (`381.80 s`), ASan **12/12** (`438.99 s`). **Local facts:**
+  unit **244 / 184 132**, integration `mix recipe v5:*` **5/5 (368)**, `mix recipe v4:*` 2/2
+  (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*` 29/29 (1 451),
+  `plugin transfer*` 13/13 (462), Mac fast-set 3/3, `check_ui_ascii.py src --i18n` OK,
+  `add_test=12`.
+- **What landed (`MixRecipe` schema v5; FR-AUT-7/8 phase 2):** `src/studio/MixRecipe.h`,
+  `MixRecipeApply.h/.cpp`, `Session.h/.cpp`, `src/ui/MixFileModel.h`, `src/main.cpp`,
+  `tests/test_studio.cpp`, `tests/test_integration.cpp`. Field `pluginAutomation[]` (root and
+  scenes): `scope` `track`/`bus`/`master` (`trackIndex` 1-based, a return track allowed as a
+  track; `bus` exact cue-mix name; `master` neither); plugin identity is exactly one branch —
+  builtin (`builtin` + `index` ≥ 0, 0-based among the same `typeId`, default 0) or external
+  (`vendor`+`name` trimmed non-empty + `ordinal` ≥ 0, 0-based among hosted externals, default 0);
+  `params`/`state`/`enabled` refused; `paramId` non-empty; `points` required (empty = clear):
+  `time` ≥ 0 non-decreasing, `value` normalised 0..1, `curve` −1..1 default 0; limits 10 000
+  points / 1000 entries; unknown keys and duplicate key `(scope, trackIndex|bus, identity,
+  paramId)` refused; `optional` bool default false; `pluginAutomation` in `version < 5` →
+  `requires version 5`, version 6 → `expected 1 .. 5`. Minimal writer (v1–v4 byte-identical;
+  `pluginAutomation` only when non-empty; empty `points` → `[]`; `index`/`ordinal` only > 0;
+  `needsVersion5`/`effectiveVersion`). Capture: non-empty curves only, cue-return as
+  `scope:"bus"` (not duplicated as track), `optional:true`, empty vendor/name → warning + skip,
+  protected/instrument/clip not listed. Apply: phase 1 validation/resolve against planned inserts
+  (`plugins[]`/`buses[].plugins`/`masterPlugins`) and exact removals, keep-set for `pluginsExact`
+  (reachable targets with an existing parameter), cap 1000 for hand-built recipes; missing plugin/
+  parameter optional → warning + skip, required → error; protected/instrument/clip → error
+  (instrument even when optional); a planned external `paramId` is checked deferred right after
+  the plugin-insertion block with structural writes suppressed (`writesSuppressed`) until success
+  (a failure leaves the project file unchanged; in-memory form fields and the plugin insert are
+  applied before the check — exception documented in `MixRecipeApply.h`); phase 2 clear/set with
+  `persist=false`, `++Outcome::pluginAutomation`, `sameCurve` skip only with `pluginsExact`,
+  sparse repeat applies as a form record, `pluginAutomationChanged` in `anythingChanged`,
+  `onlyExternalRecipe` accounts for `pluginAutomation`; a sparse recipe with only optional skips
+  saves once; `persist=false`/no-op writes nothing. Scenes v5 and region snapshot/restore use the
+  same parse/apply; `--apply-mix` accepts v1..v5; `MixFileModel` parses v5.
+- **Next:** **P2-2b** write-on-move plugin parameters → **P2-2d** UI lane picker / FX ParamRow →
+  **P2-2e**. Installed build `f52f156` (`51fd6e04…`/dmg `3335bcd6…`) is unchanged — P2-2c is not
+  in it; a new dmg is built after 2b–2d / by decision.
+- **Open follow-ups (review, not blockers):** m2 caching of the builtin listing/scratch in phase
+  1; observation on external undo/redo (`ExternalPlugin::flushPluginStateToValueTree()` writes a
+  `state` chunk through `UndoManager` and adds empty undo actions — pre-existing, not P2-2c);
+  delta-review minors (narrow wording of the contract in `MixRecipeApply.h:64-77` about the
+  no-save scope + early `automation[]` clear in the mutation list; on a required failed resolve at
+  the deferred step set `deferredPluginAutomationFailed`; integration test of the external
+  keep-set with a missing parameter; possible duplicate warning); CLI/GUI `pluginAutomation`
+  counter was not added.
+- **Docs:** `EPIC9_GAPS.md` §5.4z6 / §5.5 (R5-8), `HANDOFF_MIX_MASTERING.md` §7.22,
+  `MANUAL_TEST_P2.md` `[2-2c]`, `UX_AUTOMATION.md`, `MIXING_GUIDE.md`.
+- Bumped document version to **1.26.0**.
 
 ### [1.25.0] — 2026-12-21 — Epic 9: P2-2a plugin parameter automation core delivered (FR-AUT-8 phase 2)
 

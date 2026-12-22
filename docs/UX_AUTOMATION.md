@@ -1,6 +1,23 @@
 # P2 — автоматизация громкости и панорамы (стадия R5): лейн, режимы, write-on-move. UX-спека
 
-> **Статус:** **P2-2a plugin parameter automation core доставлено в `main` (merge `a666dee`,
+> **Статус:** **P2-2c recipe v5 (`pluginAutomation[]`) доставлено в `main` (merge `56ca1ba`,
+> 2026-12-22; ветка `feat/p2-2c-recipe-v5` от `main` `11fed4f` (код-база `a666dee`): `985aac9` +
+> фикс `1fdba0d`; ревью `approve with comments` на `985aac9` → дельта `approve with comments`
+> на `1fdba0d`; гейт 2 на `1fdba0d`: Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 /
+> 184 132, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,
+> clipEdits:*` 40/40 (1831), `automation:*` 29/29 (1451), `plugin transfer*` 13/13 (462); Mac
+> fast-set 3/3, `--i18n` OK, `add_test=12`): `MixRecipe` v5 — поле `pluginAutomation[]` (корень и
+> сцены; `scope` `track`/`bus`/`master`; builtin или external identity ровно одна ветка;
+> `paramId`; `points` обязателен, пустой = clear; `value` normalized 0..1, `curve` −1..1;
+> лимиты 10 000 точек / 1000 entries; `optional`; `version < 5` → `requires version 5`),
+> минимальный writer (v1–v4 байт-в-байт), capture, apply (phase 1 + keep-set `pluginsExact` +
+> отложенная проверка планового external `paramId` при `writesSuppressed`; missing plugin/
+> parameter `optional` → warning+skip, required → ошибка; protected/instrument/clip → ошибка;
+> phase 2 `persist=false`, `sameCurve`-skip только при `pluginsExact`), сцены v5, `--apply-mix`/
+> `MixFileModel` v1..v5; CLI/GUI счётчик `pluginAutomation` не добавлялся. **В установленную
+> сборку `f52f156` не входит** — новая dmg после 2b–2d/решения; **2b write-on-move / 2d UI lane
+> picker/FX ParamRow / 2e — pending.**
+> Ранее — **P2-2a plugin parameter automation core доставлено в `main` (merge `a666dee`,
 > 2026-12-21; ветка `feat/p2-2a-plugin-automation-core` от `main` `becd934`: `0ee88b9` core +
 > test fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на
 > `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; ASan на `0ee88b9`/`dcb3063` — UAF

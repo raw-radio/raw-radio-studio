@@ -2896,6 +2896,71 @@ duplicated logic in `planPlugin`; all documented here.
   the result of `ExternalPluginParameterUndoAction::perform`; nit active/converter for the 2b lane.
 - **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md) (2a core delivered; UI/write/recipe
   pending); [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) `[2-2a]` / `[2-2b/c/d]`.
+- **Update (2026-12-22):** **P2-2c** recipe v5 (`pluginAutomation[]`) — delivered (merge `56ca1ba`)
+  — see §5.4z6.
+
+### 5.4z6 P2-2c recipe v5 (`pluginAutomation[]`) — **delivered (FR-AUT-7/8 phase 2; merge `56ca1ba`, 2026-12-22)**
+
+> **Status (2026-12-22): delivered in `main`.** Branch `feat/p2-2c-recipe-v5` from `main` `11fed4f`
+> (code base `a666dee`) — commit `985aac9` (`feat(studio): recipe v5 plugin automation (P2-2c,
+> FR-AUT-7/8)`) + fix `1fdba0d` (`fix(studio): recipe v5 review — deferred planned external param
+> check, keep-set reachability (P2-2c)`) → **merged `56ca1ba`** (`merge: P2-2c recipe v5 —
+> pluginAutomation[] (FR-AUT-7/8)`; `--no-ff --signoff`). Review round 1 **`approve with
+> comments`** on `985aac9` (no blockers; 2 majors — M1 contract/test of the deferred `paramId` of
+> a planned external, M2 keep-set for skipped-optional in `pluginsExact` — plus minors) → fix
+> `1fdba0d` → delta review **`approve with comments`** (no blockers/majors; M1/M2 closed, minors
+> in follow-ups). **Gate 2 on `1fdba0d` (Linux-105):** Release **12/12** `381.80 s`, ASan **12/12**
+> `438.99 s`. **Local facts:** unit **244 / 184 132**; integration `mix recipe v5:*` **5/5 (368)**,
+> `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*`
+> 29/29 (1 451), `plugin transfer*` 13/13 (462); Mac fast-set **3/3**;
+> `python3 tools/check_ui_ascii.py src --i18n` OK; `add_test=12`. **Installed build `f52f156` is
+> unchanged; P2-2c is not in it; a new dmg is built after 2b–2d / by decision.** **Next:**
+> **P2-2b** write-on-move plugin parameters → **P2-2d** UI lane picker / FX ParamRow → **P2-2e**.
+
+- **`MixRecipe` schema v5** (`src/studio/MixRecipe.h`, `MixRecipeApply.h/.cpp`, `Session.h/.cpp`,
+  `src/ui/MixFileModel.h`, `src/main.cpp`, `tests/test_studio.cpp`, `tests/test_integration.cpp`):
+  new field `pluginAutomation[]` (root and scene bodies). Entry: `scope` `track` / `bus` /
+  `master`; `track` → `trackIndex` (1-based, valid; a return track is allowed as a track) and no
+  `bus`; `bus` → `bus` (cue-mix name, exact) and no `trackIndex`; `master` → both forbidden.
+  Plugin identity is exactly ONE branch: **builtin** (`builtin` catalogue id + `index` ≥ 0,
+  0-based occurrence among the same `typeId`, default 0) **or** **external** (`vendor`+`name`,
+  trimmed non-empty + `ordinal` ≥ 0, 0-based among hosted externals, default 0);
+  `params`/`state`/`enabled` are forbidden. `paramId` non-empty; `points` required (an empty list
+  = clear): `time` ≥ 0 finite non-decreasing, `value` normalised 0..1 finite, `curve` −1..1
+  finite default 0. Limits **10 000 points / 1000 entries**; unknown keys and a duplicate key
+  `(scope, trackIndex|bus, identity, paramId)` → error; `scope` is not trimmed; `optional` bool
+  default false; `pluginAutomation` in a `version < 5` → `requires version 5`, version 6 →
+  `expected 1 .. 5`.
+- **Writer minimal:** v1–v4 byte-identical; `pluginAutomation` only when non-empty; empty `points`
+  → `[]`; `index`/`ordinal` only when > 0; `needsVersion5`/`effectiveVersion`.
+- **Capture:** only non-empty curves; track builtin/external (not a return), cue-return →
+  `scope:"bus"` (not duplicated as track), master; `optional:true`; empty vendor/name → warning +
+  skip; protected/instrument/clip are not listed.
+- **Apply:** phase 1 (before mutations) — validation/resolve, accounting for planned inserts
+  (`plugins[]`/`buses[].plugins`/`masterPlugins`) and exact removals, keep-set for `pluginsExact`
+  only for reachable targets with an existing parameter, cap 1000 for hand-built `Recipe` too;
+  missing plugin/parameter: `optional` → warning + skip, required → error; protected/instrument/
+  clip → error (instrument — even when optional). For a **planned external** `paramId` is checked
+  deferred immediately after the plugin-insertion block; structural writes are suppressed
+  (`writesSuppressed`) until success — on failure of that check no file/audit is written; in
+  memory the form fields and the plugin insert are applied before the check (exception documented
+  in `MixRecipeApply.h`). Phase 2: `sameCurve`-skip only with `pluginsExact` (a sparse repeat of
+  an identical curve applies as a form record), clear/set with `persist=false`,
+  `++Outcome::pluginAutomation`, `pluginAutomationChanged` in `anythingChanged`,
+  `onlyExternalRecipe` accounts for `pluginAutomation`; a sparse recipe with only optional skips
+  saves once; `persist=false`/no-op — no write.
+- **Scenes v5** and region snapshot/restore (`RegionSceneGuard`) use the same parse/apply;
+  `--apply-mix` accepts v1..v5; `MixFileModel` parses v5.
+- **Open follow-ups (not blockers):** m2 caching of the builtin listing/scratch in phase 1;
+  observation on external undo/redo (`ExternalPlugin::flushPluginStateToValueTree()` writes a
+  `state` chunk through `UndoManager` and adds empty undo actions — pre-existing, not P2-2c);
+  delta-review minors (narrow wording of the contract in `MixRecipeApply.h:64-77` about the
+  no-save scope + early `automation[]` clear in the mutation list; on a required failed resolve
+  at the deferred step set `deferredPluginAutomationFailed`; integration test of the external
+  keep-set with a missing parameter; possible duplicate warning). CLI/GUI `pluginAutomation`
+  counter was not added; 2b/2d/2e — pending.
+- **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md), [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md)
+  `[2-2c]`; [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.9/§3.12; [`MIXING_GUIDE.md`](MIXING_GUIDE.md).
 
 ### 5.5 R5 — automation (fader + pan)
 
@@ -2920,7 +2985,12 @@ duplicated logic in `planPlugin`; all documented here.
 > parameter automation core is delivered (merge `a666dee`; `0ee88b9` + test fixes
 > `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release
 > 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1 450),
-> regression 100/100 (4 846)) — see §5.4z5.** Decomposition:
+> regression 100/100 (4 846)) — see §5.4z5; P2-2c recipe v5 (`pluginAutomation[]`) is delivered
+> (merge `56ca1ba`; `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` →
+> delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan
+> 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196),
+> `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*` 29/29 (1 451),
+> `plugin transfer*` 13/13 (462)) — see §5.4z6.** Decomposition:
 > **1a** core API/model (delivered) → **1c** recipe v4 (delivered) → **1b** modes/write-on-move
 > (delivered) → **1d** lane UI + `Auto_*` keys (delivered) → **1e** verification/acceptance;
 > **P2-2** plugin parameters — phase 2.
@@ -2942,6 +3012,7 @@ duplicated logic in `planPlugin`; all documented here.
 | R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | **delivered — merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §5.4z2: v4 fields/capture/apply/conflicts, duplicates rejected (`automation[]` tightening for v1–v3), cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 | R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; далее **1e** verification/acceptance → P2-2; dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 | R5-7 — plugin parameter automation core (P2-2a) | FR-MM-6, **FR-AUT-8** | **delivered — merge `a666dee`** (`feat/p2-2a-plugin-automation-core`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`), §5.4z5: `PluginParameterMap.h`, listing builtin/external on tracks/master, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, orphan/render/reopen; scope v1 — effects on tracks/bus/master (clip plugins/instruments out); next **2b** write-on-move → **2c** recipe v5 → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
+| R5-8 — recipe v5 (`pluginAutomation[]`, P2-2c) | FR-MM-6, **FR-AUT-7/8** | **delivered — merge `56ca1ba`** (`feat/p2-2c-recipe-v5` from `main` `11fed4f` (code base `a666dee`): `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`), §5.4z6: `MixRecipe` v5 `pluginAutomation[]` (scope track/bus/master; builtin or external identity; 10 000 points/1000 entries), minimal writer (v1–v4 byte-identical), capture, apply (phase 1 + deferred planned-external `paramId` check, keep-set), scenes v5, `--apply-mix`/`MixFileModel` v1..v5; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `automation:*` 29/29 (1 451); next **2b** write-on-move → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
 
 ### 5.6 R6 — mastering, A/B, delivery
 

@@ -17,11 +17,12 @@
 панорамы (P2-1, 1a–1d) доставлена и установлена в `f52f156` (devops 2026-12-21; dmg `3335bcd6…`
 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B; installed — awaiting owner acceptance)** — трек/
 мастер/linked-pair, рецепт v4, режимы/write-on-move, лейн 64 px + master-лейн, 39 ключей `Auto_*`;
-**P2-2a plugin parameter automation core доставлено в `main` (merge `a666dee`; `0ee88b9` + test
-fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75` 12/12
-`375.97 s`/`434.23 s`) — эффекты на треках/bus/мастере через Session API, но в установленную
-`f52f156` не входит**; write-on-move plugin-параметров (2b), recipe v5 (2c), UI lane picker/FX
-ParamRow (2d) — pending; brickwall-лимитер с настраиваемым потолком — `[НЕТ]`, потолок задаёт
+**P2-2a plugin parameter automation core и P2-2c recipe v5 (`pluginAutomation[]`) доставлены в
+`main` (P2-2a merge `a666dee`; P2-2c merge `56ca1ba`, `985aac9` + фикс `1fdba0d`; ревью `approve
+with comments` на `985aac9` → дельта `approve with comments` на `1fdba0d`; гейт 2 на `1fdba0d`
+12/12 `381.80 s`/`438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368)) — эффекты на
+треках/bus/мастере через Session API и рецепт v5, но в установленную `f52f156` не входит**;
+write-on-move (2b), UI lane picker/FX ParamRow (2d) — pending; brickwall-лимитер с настраиваемым потолком — `[НЕТ]`, потолок задаёт
 только true-peak hold-back движка плюс плагин `AUPeakLimiter` (sample-peak 0 dBFS).
 ---
 
@@ -48,7 +49,7 @@ ParamRow (2d) — pending; brickwall-лимитер с настраиваемы�
 | Отдельного гейта | Секция экспансии `AUDynamicsProcessor` (`Expansion Ratio`/`Expansion Threshold`) `[ПРОВЕРИТЬ]` |
 | Динамического EQ / де-эссера | Статический вырез `AUNBandEQ`/`4bandEq`, верхняя полоса `AUMultibandCompressor` `[ПРОВЕРИТЬ]`, ручная автоматизация |
 | Time-align дальних микрофонов | `AUSampleDelay` `[ПРОВЕРИТЬ]` или сознательно оставить задержку (§5) |
-| Автоматизации параметров плагинов | **FR-AUT-8**: **P2-2a core доставлено в `main`** (`a666dee`: эффекты на треках/bus/мастере через Session API — builtin/external, normalized 0..1, plugin-kind point CRUD; clip-плагины и инструменты вне v1); write-on-move (2b), recipe v5 (2c), UI (2d) — pending; в установленной `f52f156` P2-1 есть, P2-2a — нет (§7) |
+| Автоматизации параметров плагинов | **FR-AUT-8**: **P2-2a core** доставлен в `main` (`a666dee`: эффекты на треках/bus/мастере через Session API — builtin/external, normalized 0..1, plugin-kind point CRUD; clip-плагины и инструменты вне v1) и **P2-2c recipe v5** (`pluginAutomation[]`) доставлен в `main` (`56ca1ba`: `985aac9` + фикс `1fdba0d`; ревью `approve with comments` → дельта `approve with comments`; гейт 2 на `1fdba0d` 12/12 `381.80 s`/`438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368); scope track/bus/master, builtin/external identity, 10 000 точек/1000 entries, minimal writer v1–v4 байт-в-байт, apply keep-set + отложенная проверка планового external `paramId`); write-on-move (2b), UI lane picker/FX ParamRow (2d) — pending; в установленной `f52f156` P2-1 есть, P2-2 — нет (§7) |
 
 **Жёсткие правила работы:**
 
@@ -131,7 +132,7 @@ brickwall-лимитер**: он снижает громкость, чтобы �
 2. Порядок в канале `[ОРИЕНТИР]`: **HPF → EQ (сначала срезы) → де-эсс → компрессор → автоматизация
    → посылы/панорама**. HPF убирает гул до компрессора (он иначе триггерит порог); де-эсс/срез
    шипящих — после бустов ВЧ/компрессии; в студии параметры плагинов пока не автоматизируются
-   в UI/рецепте (P2-2a core — API в `main`; 2b–2d pending), поэтому
+   в UI/рецепте (P2-2a core + 2c recipe v5 — в `main`; 2b/2d pending), поэтому
    автоматизация громкости трека работает «после» цепочки (точную позицию — `[ПРОВЕРИТЬ]`).
 3. **«Меньше — лучше»**: EQ-движения ±2–4 дБ (на мастере 0.5–1.5 дБ), если шине нужно > 3 дБ
    glue-компрессии — чинить выше (треки). После каждого шага сравнивать с bypass **при выровненной
@@ -273,7 +274,7 @@ width 0.8–1.0.
   **автоматизируют** (поднимают в аплодисментах/начале-конце, приглушают в песнях) — в `main`
   P2-1a доставлено (API для громкости/панорамы трека, мастера и linked-pair; в установленной
   сборке `f52f156` P2-1 (1a–1d) есть; GUI-лейн — P2-1d), параметры плагинов не
-  в UI/рецепте автоматизируются только в P2-2a core (API в `main`, 2b–2d pending); поэтому для пары пока статический уровень/панорама или кривая громкости
+  в UI/рецепте автоматизируются только в P2-2a core (API) + 2c recipe v5 (оба в `main`; 2b/2d pending); поэтому для пары пока статический уровень/панорама или кривая громкости
   участника.
 - **Когда включать**: если в канале есть музыка/эфир (проверка — LUFS/peak/RMS против пола сигнала,
   корреляция, прослушивание). Если в регионе **шум/цифровой ноль** — явный **`mute: true`**, не
@@ -323,7 +324,7 @@ Cut, короткий decay.
 инструмента: **amount (ширина), delay, decay/feedback, mono compatibility**; **обязательна
 моно-проверка** (сумма L+R не должна схлопываться/гребешить). Пер-секционное применение (например,
 только соло внутри песни) — не цель инструмента, а производная от автоматизации параметров плагина
-(P2-2: 2a core — в `main`, write/recipe/UI — 2b–2d) / редактирования клипов, когда это появится.
+(P2-2: 2a core + 2c recipe v5 — в `main`, write/UI — 2b/2d) / редактирования клипов, когда это появится.
 
 **Что есть сегодня `[ФАКТ]`:** собственного Haas/стерео-widener в студии **нет**. Встроенные
 эффекты Tracktion: `reverb` (есть `width`), `delay` (L=R), `chorus` (стерео, но фиксированные
@@ -393,8 +394,10 @@ WR-бейдж `Auto_BadgeWrite`; **GUI-лейн и селекторы (P2-1d) �
 `f52f156` (dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3; devops
 2026-12-21) содержит P2 1a–1d + всё ранее — **installed — awaiting owner acceptance**; rollback
 `…20261221T151534Z/` = прежняя `5bec73a`. Автоматизация
-**параметров плагинов** — P2-2a core (эффекты на треках/bus/мастере, Session API) доставлен в
-`main` (`a666dee`), но в установленную `f52f156` не входит; write-on-move/recipe v5/UI — 2b–2d
+**параметров плагинов** — P2-2a core (эффекты на треках/bus/мастере, Session API; `a666dee`) и
+P2-2c recipe v5 (`pluginAutomation[]`; `56ca1ba`, `985aac9` + фикс `1fdba0d`, гейт 2 на `1fdba0d`
+12/12 `381.80 s`/`438.99 s`, unit 244 / 184 132, `mix recipe v5:*` 5/5 (368)) доставлены в `main`,
+но в установленную `f52f156` не входят; write-on-move/UI — 2b/2d
 (FR-AUT-8 / P2-2, см. таблицу «чего нет»
 и §9 п. 13); панорама и мастер теперь есть (API), плагины — нет.
 
