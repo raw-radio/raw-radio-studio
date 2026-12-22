@@ -11614,6 +11614,10 @@ TEST_CASE ("mix recipe v5: pluginAutomation parse, round-trip, limits and stay v
                  "builtin": "delay", "paramId": "x", "points": [] } ] })", "scope");
     rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "clip",
                  "builtin": "delay", "paramId": "x", "points": [] } ] })", "scope");
+    // m3 review: the scope token is strict — whitespace is NOT trimmed.
+    rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": " track ",
+                 "trackIndex": 1, "builtin": "delay", "paramId": "x", "points": [] } ] })",
+             "scope");
     rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "track",
                  "builtin": "delay", "paramId": "x", "points": [] } ] })", "trackIndex");
     rejects (R"({ "version": 5, "pluginAutomation": [ { "scope": "track",

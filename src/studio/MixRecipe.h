@@ -73,7 +73,8 @@
 //     defaults to false: an unknown pair is then a hard failure, true = warning + skip
 //     (capture writes `optional: true`, exactly like clip target entries).
 // All three fields are refused in a version < 4 document; the writer emits version 4
-// only when v4 data exists (v1/v2/v3 documents stay byte-identical).
+// only when v4 data exists (v1/v2/v3 documents stay byte-identical; a v5 writer keeps
+// every v1..v4 document byte-identical too).
 //
 // Version 5 (P2-2c; FR-AUT-8 / FR-AUT-7) adds one additive field:
 //   * `pluginAutomation[]`: plugin parameter automation curves (P2-2a targets),
@@ -2856,7 +2857,8 @@ namespace rrs::mixrecipe
                             error, where + ".scope",
                             "must be \"track\", \"bus\" or \"master\"");
 
-                    const auto scopeText = object->getProperty ("scope").toString().trim();
+                    // m3 review: strict scope token — no trim (`" track "` is refused).
+                    const auto scopeText = object->getProperty ("scope").toString();
                     PluginAutomationEntry entry;
 
                     if (scopeText == "track")

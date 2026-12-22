@@ -34464,7 +34464,9 @@ TEST_CASE ("mix recipe v5: pluginAutomation applies, captures, clears, persist=f
     CHECK (busCount == 1);
     CHECK (masterCount == 1);
 
-    // --- sparse repeat is idempotent (same curves, one save) ---------------------
+    // --- sparse repeat is idempotent (same curves, one save). The exact
+    //     same-curve skip is pluginsExact-only: a sparse repeat re-applies the
+    //     identical curve and writes as a form recipe (m6/m7 review). -------------
     {
         const auto savesBeforeRepeat = session.getSaveInvocationCountForTest();
         const auto repeated = applyJson (baselineJson);
@@ -34659,7 +34661,7 @@ TEST_CASE ("mix recipe v5: pluginAutomation applies, captures, clears, persist=f
         CHECK (session.getPluginParameterAutomation (delayTarget).size() == 2);
 
         // A sparse recipe naming pluginAutomation is a form recipe: it saves once
-        // per successful apply even when every optional entry was skipped.
+        // per successful apply even when every optional entry was skipped (m6/m7).
         CHECK (session.getSaveInvocationCountForTest() == savesBeforeOptional + 2);
 
         REQUIRE (session.save());
@@ -34911,6 +34913,577 @@ TEST_CASE ("mix recipe v5: region scene with plugin automation applies and resto
                   { "scope": "master", "builtin": "delay", "paramId": "x", "points": [],
                     "bogus": 1 } ] })",
                                       error));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+// P2-2c review M1/M2/m1: a planned EXTERNAL insert's `paramId` is checked right
+// after the plugin-insertion block (deferred, never a phase-1 error) with write
+// suppression so a required miss leaves the project file untouched; exact keep-set
+// never keeps a plugin for an unreachable/skipped optional entry; a hand-built
+// recipe over 1000 pluginAutomation entries is refused in phase 1.
+TEST_CASE ("mix recipe v5: planned external param check, keep-set reachability and hand-built cap (P2-2c review)")
+{
+    auto dir = scratchDirectory ("recipe-v5-review-fixes");
+
+    AudioEngine audio (false);
+    auto& pm = audio.engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Auto Gain")
+            return std::make_unique<TestAutomationGainPlugin>();
+
+        return nullptr;
+    };
+    pm.knownPluginList.addType (automationGainDescription());
+
+    rrs::PluginHost host (audio.engine());
+    const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+
+    auto parseRecipe = [&] (Session& session, const juce::String& json)
+    {
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+        REQUIRE (rrs::mixrecipe::parseScene (json, session.getNumAudioTracks(), recipe,
+                                             parseError));
+        INFO (parseError.toStdString());
+        return recipe;
+    };
+
+    // --- M1: planned external insert + required missing paramId -------------------
+    // The parameter list does not exist before the insert, so the check is deferred
+    // to phase 2 right after the insertion block (documented in MixRecipeApply.h):
+    // earlier phase-2 form fields and the insert mutate the in-memory Edit, but the
+    // structural write suppression leaves the project file exactly as it was.
+    {
+        Session session (audio);
+        const auto editFile = dir.getChildFile ("PlannedExternalRequired.tracktionedit");
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+
+        const auto json = juce::String ("{ \"version\": 5, \"masterGainDb\": -2.0, "
+                                        "\"plugins\": [ { \"trackIndex\": ")
+                           + juce::String (track + 1)
+                           + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Auto Gain\" } ], "
+                             "\"pluginAutomation\": [ { \"scope\": \"track\", \"trackIndex\": "
+                           + juce::String (track + 1)
+                           + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Auto Gain\", "
+                             "\"ordinal\": 0, \"paramId\": \"nope\", "
+                             "\"points\": [ { \"time\": 0.0, \"value\": 0.5 } ] } ] }";
+
+        REQUIRE (session.save());
+        const auto bytesBefore = editFile.loadFileAsString();
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto outcome = rrs::mixrecipe::apply (session, parseRecipe (session, json),
+                                                    host);
+        INFO (outcome.errors.joinIntoString ("\n").toStdString());
+        CHECK_FALSE (outcome.ok);
+        CHECK (outcome.errors.joinIntoString ("\n").contains ("no such parameter"));
+        CHECK (outcome.pluginAutomation == 0);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+        std::this_thread::sleep_for (std::chrono::milliseconds (30));
+        CHECK (editFile.loadFileAsString() == bytesBefore);
+
+        // Documented exception: the planned insert happened in memory before the
+        // deferred check failed (the file stayed untouched above).
+        CHECK (session.getTrackPlugins (track).size() == 1);
+        session.close();
+    }
+
+    // --- M1: optional missing paramId on a planned external insert: warning + skip,
+    //     the insert still happens and succeeds (one save, curve absent) -----------
+    {
+        Session session (audio);
+        const auto editFile = dir.getChildFile ("PlannedExternalOptional.tracktionedit");
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+
+        const auto json = juce::String ("{ \"version\": 5, \"plugins\": [ { \"trackIndex\": ")
+                           + juce::String (track + 1)
+                           + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Auto Gain\" } ], "
+                             "\"pluginAutomation\": [ { \"scope\": \"track\", \"trackIndex\": "
+                           + juce::String (track + 1)
+                           + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Auto Gain\", "
+                             "\"ordinal\": 0, \"paramId\": \"nope\", \"optional\": true, "
+                             "\"points\": [ { \"time\": 0.0, \"value\": 0.5 } ] } ] }";
+
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto outcome = rrs::mixrecipe::apply (session, parseRecipe (session, json),
+                                                    host);
+        INFO (outcome.errors.joinIntoString ("\n").toStdString());
+        INFO (outcome.warnings.joinIntoString ("\n").toStdString());
+        REQUIRE (outcome.ok);
+        CHECK (outcome.plugins == 1);
+        CHECK (outcome.pluginAutomation == 0);
+        CHECK (outcome.warnings.joinIntoString ("\n").contains ("no such parameter"));
+        CHECK (session.getTrackPlugins (track).size() == 1);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+        Session::PluginParameterTarget target;
+        target.master = false;
+        target.trackIndex = track;
+        target.builtin = false;
+        target.vendor = "RAW Radio";
+        target.name = "RRS Test Auto Gain";
+        target.pluginIndex = 0;
+        target.paramID = "gain";
+        CHECK (session.getPluginParameterAutomation (target).empty());
+        session.close();
+    }
+
+    // --- M2: an unreachable/optional-skipped entry must NOT keep a plugin alive ----
+    {
+        Session session (audio);
+        const auto editFile = dir.getChildFile ("KeepSetReachability.tracktionedit");
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+        juce::String error;
+        REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+
+        // Repro from review M2: one delay, requirement for occurrence index 1
+        // (unreachable), optional → delay is removed, entry is warning+skipped.
+        const auto unreachableJson = juce::String (
+            "{ \"version\": 5, \"pluginsExact\": true, \"pluginAutomation\": [ "
+            "{ \"scope\": \"track\", \"trackIndex\": ")
+            + juce::String (track + 1)
+            + R"(, "builtin": "delay", "index": 1, "paramId": "mix proportion",
+                 "points": [], "optional": true } ] })";
+        const auto savesBeforeUnreachable = session.getSaveInvocationCountForTest();
+        const auto unreachableOutcome = rrs::mixrecipe::apply (
+            session, parseRecipe (session, unreachableJson), host);
+        INFO (unreachableOutcome.errors.joinIntoString ("\n").toStdString());
+        INFO (unreachableOutcome.warnings.joinIntoString ("\n").toStdString());
+        REQUIRE (unreachableOutcome.ok);
+        CHECK (unreachableOutcome.pluginsRemoved == 1);
+        CHECK (unreachableOutcome.pluginAutomation == 0);
+        CHECK (unreachableOutcome.warnings.joinIntoString ("\n").contains ("is not in the chain"));
+        CHECK (session.getTrackBuiltinPlugins (track).empty());
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeUnreachable + 1);
+
+        // A reachable target (occurrence 0, valid parameter) IS kept by the exact
+        // snapshot even when `plugins[]` omits it.
+        REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+        const auto reachableJson = juce::String (
+            "{ \"version\": 5, \"pluginsExact\": true, \"pluginAutomation\": [ "
+            "{ \"scope\": \"track\", \"trackIndex\": ")
+            + juce::String (track + 1)
+            + R"(, "builtin": "delay", "index": 0, "paramId": "mix proportion",
+                 "points": [], "optional": true } ] })";
+        const auto reachableOutcome = rrs::mixrecipe::apply (
+            session, parseRecipe (session, reachableJson), host);
+        INFO (reachableOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (reachableOutcome.ok);
+        CHECK (reachableOutcome.pluginsRemoved == 0);
+        const auto keptBuiltins = session.getTrackBuiltinPlugins (track);
+        REQUIRE (keptBuiltins.size() == 1);
+        CHECK (keptBuiltins[0].typeId == "delay");
+
+        // An existing plugin with a MISSING optional parameter is skipped/not kept:
+        // its keep-set registration must not hold the chain.
+        const auto badParamJson = juce::String (
+            "{ \"version\": 5, \"pluginsExact\": true, \"pluginAutomation\": [ "
+            "{ \"scope\": \"track\", \"trackIndex\": ")
+            + juce::String (track + 1)
+            + R"(, "builtin": "delay", "index": 0, "paramId": "nope",
+                 "points": [], "optional": true } ] })";
+        const auto badParamOutcome = rrs::mixrecipe::apply (
+            session, parseRecipe (session, badParamJson), host);
+        INFO (badParamOutcome.errors.joinIntoString ("\n").toStdString());
+        INFO (badParamOutcome.warnings.joinIntoString ("\n").toStdString());
+        REQUIRE (badParamOutcome.ok);
+        CHECK (badParamOutcome.pluginsRemoved == 1);
+        CHECK (badParamOutcome.pluginAutomation == 0);
+        CHECK (badParamOutcome.warnings.joinIntoString ("\n").contains ("is not in the chain"));
+        CHECK (session.getTrackBuiltinPlugins (track).empty());
+        session.close();
+    }
+
+    // --- m1: a hand-built Recipe with >1000 pluginAutomation entries is refused in
+    //     phase 1 (parser has the same cap, but a programmatic Recipe is unchecked) -
+    {
+        Session session (audio);
+        const auto editFile = dir.getChildFile ("HandBuiltCap.tracktionedit");
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.save());
+        const auto bytesBefore = editFile.loadFileAsString();
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto gainBefore = session.getMasterGainDb();
+
+        rrs::mixrecipe::Recipe cap;
+        cap.version = 5;
+        cap.masterGainDb = -3.0;
+
+        for (int i = 0; i < rrs::mixrecipe::maxPluginAutomationEntries + 1; ++i)
+        {
+            rrs::mixrecipe::PluginAutomationEntry entry;
+            entry.scope = rrs::mixrecipe::PluginAutomationScope::master;
+            entry.builtin = "delay";
+            entry.paramId = "p" + juce::String (i);
+            cap.pluginAutomation.push_back (entry);
+        }
+
+        const auto outcome = rrs::mixrecipe::apply (session, cap, host);
+        INFO (outcome.errors.joinIntoString ("\n").toStdString());
+        CHECK_FALSE (outcome.ok);
+        CHECK (outcome.errors.joinIntoString ("\n").contains ("too many entries"));
+        CHECK (session.getMasterGainDb() == doctest::Approx (gainBefore));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+        std::this_thread::sleep_for (std::chrono::milliseconds (30));
+        CHECK (editFile.loadFileAsString() == bytesBefore);
+        session.close();
+    }
+
+    pm.createPluginInstance = previousFactory;
+    dir.deleteRecursively();
+}
+
+// P2-2c review m5: pluginAutomation index/ordinal > 0 address the right instance
+// (two identical built-ins / two hosted instances), survive capture and the exact
+// keep-set, and the keep-set works on a cue-mix return track for both scope "track"
+// and scope "bus".
+TEST_CASE ("mix recipe v5: pluginAutomation index/ordinal targets and return-track keep-set (P2-2c review)")
+{
+    auto dir = scratchDirectory ("recipe-v5-index-ordinal");
+
+    AudioEngine audio (false);
+    auto& pm = audio.engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Auto Gain")
+            return std::make_unique<TestAutomationGainPlugin>();
+
+        return nullptr;
+    };
+    pm.knownPluginList.addType (automationGainDescription());
+
+    rrs::PluginHost host (audio.engine());
+    const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+
+    auto parseRecipe = [&] (Session& session, const juce::String& json)
+    {
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+        REQUIRE (rrs::mixrecipe::parseScene (json, session.getNumAudioTracks(), recipe,
+                                             parseError));
+        INFO (parseError.toStdString());
+        return recipe;
+    };
+
+    {
+        Session session (audio);
+        const auto editFile = dir.getChildFile ("IndexOrdinal.tracktionedit");
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+        const int trackNumber = track + 1;
+        juce::String error;
+
+        // Two identical built-ins + two hosted instances (ordinals 0 and 1).
+        REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+        REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+        REQUIRE (session.insertPlugin (track, automationGainDescription(), -1));
+        REQUIRE (session.insertPlugin (track, automationGainDescription(), -1));
+        REQUIRE (session.getTrackBuiltinPlugins (track).size() == 2);
+        REQUIRE (session.getTrackPlugins (track).size() == 2);
+
+        Session::PluginParameterTarget delayFirst;
+        delayFirst.master = false;
+        delayFirst.trackIndex = track;
+        delayFirst.builtin = true;
+        delayFirst.typeId = "delay";
+        delayFirst.pluginIndex = 0;
+        delayFirst.paramID = "mix proportion";
+
+        Session::PluginParameterTarget delaySecond = delayFirst;
+        delaySecond.pluginIndex = 1;
+
+        Session::PluginParameterTarget gainFirst;
+        gainFirst.master = false;
+        gainFirst.trackIndex = track;
+        gainFirst.builtin = false;
+        gainFirst.vendor = "RAW Radio";
+        gainFirst.name = "RRS Test Auto Gain";
+        gainFirst.pluginIndex = 0;
+        gainFirst.paramID = "gain";
+
+        Session::PluginParameterTarget gainSecond = gainFirst;
+        gainSecond.pluginIndex = 1;
+
+        const auto recipeJson = juce::String (
+            "{ \"version\": 5, \"pluginAutomation\": [ "
+            "{ \"scope\": \"track\", \"trackIndex\": ")
+            + juce::String (trackNumber)
+            + R"(, "builtin": "delay", "index": 1, "paramId": "mix proportion",
+                 "points": [ { "time": 0.0, "value": 0.7 } ] }, )"
+            + "{ \"scope\": \"track\", \"trackIndex\": " + juce::String (trackNumber)
+            + R"(, "vendor": "RAW Radio", "name": "RRS Test Auto Gain", "ordinal": 1,
+                 "paramId": "gain", "points": [ { "time": 0.0, "value": 0.3 } ] } ] })";
+
+        const auto outcome = rrs::mixrecipe::apply (session, parseRecipe (session, recipeJson),
+                                                    host);
+        INFO (outcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (outcome.ok);
+        CHECK (outcome.pluginAutomation == 2);
+
+        // Only the SECOND instance of each identity got a curve.
+        CHECK (session.getPluginParameterAutomation (delayFirst).empty());
+        {
+            const auto curve = session.getPluginParameterAutomation (delaySecond);
+            REQUIRE (curve.size() == 1);
+            CHECK (curve[0].value == doctest::Approx (0.7f).epsilon (0.001));
+        }
+        CHECK (session.getPluginParameterAutomation (gainFirst).empty());
+        {
+            const auto curve = session.getPluginParameterAutomation (gainSecond);
+            REQUIRE (curve.size() == 1);
+            CHECK (curve[0].value == doctest::Approx (0.3f).epsilon (0.001));
+        }
+
+        // Capture writes occurrence index 1 / ordinal 1 (not 0) and round-trips.
+        juce::String captured;
+        REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+        INFO (captured.toStdString());
+        rrs::mixrecipe::Recipe capturedRecipe;
+        juce::String capturedError;
+        REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(),
+                                             capturedRecipe, capturedError));
+        REQUIRE (capturedRecipe.pluginAutomation.size() == 2);
+
+        bool seenBuiltinIndex1 = false;
+        bool seenExternalOrdinal1 = false;
+
+        for (auto& entry : capturedRecipe.pluginAutomation)
+        {
+            CHECK (entry.optional);
+
+            if (entry.isBuiltin())
+            {
+                seenBuiltinIndex1 = entry.builtin == "delay" && entry.index == 1
+                                    && entry.paramId == "mix proportion";
+                REQUIRE (entry.points.size() == 1);
+                CHECK (entry.points[0].value == doctest::Approx (0.7).epsilon (1e-4));
+            }
+            else
+            {
+                seenExternalOrdinal1 = entry.vendor == "RAW Radio"
+                                       && entry.name == "RRS Test Auto Gain"
+                                       && entry.ordinal == 1 && entry.paramId == "gain";
+                REQUIRE (entry.points.size() == 1);
+                CHECK (entry.points[0].value == doctest::Approx (0.3).epsilon (1e-4));
+            }
+        }
+
+        CHECK (seenBuiltinIndex1);
+        CHECK (seenExternalOrdinal1);
+
+        // Exact keep-set with no `plugins[]`: occurrence 1 needs BOTH delays (both
+        // kept); ordinal 1 protects the SECOND external instance only (the first,
+        // un-curved one is removed; the remaining instance still carries the curve).
+        const auto exactJson = juce::String (
+            "{ \"version\": 5, \"pluginsExact\": true, \"pluginAutomation\": [ "
+            "{ \"scope\": \"track\", \"trackIndex\": ")
+            + juce::String (trackNumber)
+            + R"(, "builtin": "delay", "index": 1, "paramId": "mix proportion",
+                 "points": [ { "time": 0.0, "value": 0.7 } ] }, )"
+            + "{ \"scope\": \"track\", \"trackIndex\": " + juce::String (trackNumber)
+            + R"(, "vendor": "RAW Radio", "name": "RRS Test Auto Gain", "ordinal": 1,
+                 "paramId": "gain", "points": [ { "time": 0.0, "value": 0.3 } ] } ] })";
+        const auto exactOutcome = rrs::mixrecipe::apply (
+            session, parseRecipe (session, exactJson), host);
+        INFO (exactOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (exactOutcome.ok);
+        CHECK (exactOutcome.pluginAutomation == 0);
+        CHECK (exactOutcome.pluginsRemoved == 1);
+
+        REQUIRE (session.getTrackBuiltinPlugins (track).size() == 2);
+        REQUIRE (session.getTrackPlugins (track).size() == 1);
+        {
+            const auto curve = session.getPluginParameterAutomation (delaySecond);
+            REQUIRE (curve.size() == 1);
+            CHECK (curve[0].value == doctest::Approx (0.7f).epsilon (0.001));
+        }
+        {
+            // The surviving external is the SECOND instance (the only one that ever
+            // had a curve).
+            Session::PluginParameterTarget remaining = gainFirst;
+            remaining.pluginIndex = 0;
+            const auto curve = session.getPluginParameterAutomation (remaining);
+            REQUIRE (curve.size() == 1);
+            CHECK (curve[0].value == doctest::Approx (0.3f).epsilon (0.001));
+        }
+        session.close();
+    }
+
+    // --- keep-set on a return track: scope "track" and scope "bus" ---------------
+    {
+        Session session (audio);
+        const auto editFile = dir.getChildFile ("ReturnKeepSet.tracktionedit");
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.importAudioFile (tone));
+        juce::String error;
+
+        const int cue = session.createCueMix ("ReturnBus");
+        REQUIRE (cue >= 0);
+        const int returnTrack = session.getCueMix (cue).returnTrackIndex;
+        REQUIRE (returnTrack >= 0);
+        REQUIRE (session.insertBuiltinPlugin (returnTrack, "lowpass", error));
+
+        Session::PluginParameterTarget returnFreq;
+        returnFreq.master = false;
+        returnFreq.trackIndex = returnTrack;
+        returnFreq.builtin = true;
+        returnFreq.typeId = "lowpass";
+        returnFreq.pluginIndex = 0;
+        returnFreq.paramID = "frequency";
+
+        // scope "track" addressing the return track as a plain engine track.
+        const auto trackScopeJson = juce::String (
+            "{ \"version\": 5, \"pluginsExact\": true, "
+            "\"buses\": [ { \"name\": \"ReturnBus\" } ], \"pluginAutomation\": [ "
+            "{ \"scope\": \"track\", \"trackIndex\": ")
+            + juce::String (returnTrack + 1)
+            + R"(, "builtin": "lowpass", "paramId": "frequency",
+                 "points": [ { "time": 0.0, "value": 0.5 } ] } ] })";
+        const auto trackScopeOutcome = rrs::mixrecipe::apply (
+            session, parseRecipe (session, trackScopeJson), host);
+        INFO (trackScopeOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (trackScopeOutcome.ok);
+        CHECK (trackScopeOutcome.pluginsRemoved == 0);
+        CHECK (trackScopeOutcome.pluginAutomation == 1);
+        REQUIRE (session.getTrackBuiltinPlugins (returnTrack).size() == 1);
+        CHECK (session.getTrackBuiltinPlugins (returnTrack)[0].typeId == "lowpass");
+        {
+            const auto curve = session.getPluginParameterAutomation (returnFreq);
+            REQUIRE (curve.size() == 1);
+            CHECK (curve[0].value == doctest::Approx (0.5f).epsilon (0.001));
+        }
+
+        // scope "bus" by the cue-mix name.
+        const auto busScopeJson = juce::String (
+            "{ \"version\": 5, \"pluginsExact\": true, "
+            "\"buses\": [ { \"name\": \"ReturnBus\" } ], \"pluginAutomation\": [ "
+            "{ \"scope\": \"bus\", \"bus\": \"ReturnBus\", \"builtin\": \"lowpass\", "
+            "\"paramId\": \"frequency\", \"points\": [ { \"time\": 0.0, \"value\": 0.25 } ] } ] }");
+        const auto busScopeOutcome = rrs::mixrecipe::apply (
+            session, parseRecipe (session, busScopeJson), host);
+        INFO (busScopeOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (busScopeOutcome.ok);
+        CHECK (busScopeOutcome.pluginsRemoved == 0);
+        CHECK (busScopeOutcome.pluginAutomation == 1);
+        REQUIRE (session.getTrackBuiltinPlugins (returnTrack).size() == 1);
+        CHECK (session.getTrackBuiltinPlugins (returnTrack)[0].typeId == "lowpass");
+        {
+            const auto curve = session.getPluginParameterAutomation (returnFreq);
+            REQUIRE (curve.size() == 1);
+            CHECK (curve[0].value == doctest::Approx (0.25f).epsilon (0.001));
+        }
+        session.close();
+    }
+
+    pm.createPluginInstance = previousFactory;
+    dir.deleteRecursively();
+}
+
+// P2-2c review m5: a recipe with N pluginAutomation curves produces ONE undo
+// transaction per curve (built-in targets only, so the Edit flush cannot add
+// empty external-state actions), in recipe order.
+TEST_CASE ("mix recipe v5: pluginAutomation curves are separate undo transactions (P2-2c review m5)")
+{
+    auto dir = scratchDirectory ("recipe-v5-undo-transactions");
+    const auto editFile = dir.getChildFile ("UndoTransactions.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+    Session::PluginParameterTarget delayMix;
+    delayMix.master = false;
+    delayMix.trackIndex = track;
+    delayMix.builtin = true;
+    delayMix.typeId = "delay";
+    delayMix.pluginIndex = 0;
+    delayMix.paramID = "mix proportion";
+
+    Session::PluginParameterTarget delayFeedback = delayMix;
+    delayFeedback.paramID = "feedback";
+
+    Session::PluginParameterTarget masterGain;
+    masterGain.master = true;
+    masterGain.trackIndex = -1;
+    masterGain.builtin = true;
+    masterGain.typeId = "compressor";
+    masterGain.pluginIndex = 0;
+    masterGain.paramID = "output gain";
+
+    Session::PluginParameterTarget masterThreshold = masterGain;
+    masterThreshold.paramID = "threshold";
+
+    const auto cleanJson = juce::String ("{ \"version\": 5, \"pluginAutomation\": [ ")
+                           + "{ \"scope\": \"track\", \"trackIndex\": "
+                           + juce::String (track + 1)
+                           + R"(, "builtin": "delay", "paramId": "mix proportion",
+                                "points": [ { "time": 0.0, "value": 0.4 } ] }, )"
+                           + "{ \"scope\": \"track\", \"trackIndex\": "
+                           + juce::String (track + 1)
+                           + R"(, "builtin": "delay", "paramId": "feedback",
+                                "points": [ { "time": 0.0, "value": 0.5 } ] }, )"
+                           + "{ \"scope\": \"master\", \"builtin\": \"compressor\", "
+                             "\"paramId\": \"output gain\", "
+                             "\"points\": [ { \"time\": 0.0, \"value\": 0.6 } ] }, "
+                           + "{ \"scope\": \"master\", \"builtin\": \"compressor\", "
+                             "\"paramId\": \"threshold\", "
+                             "\"points\": [ { \"time\": 0.0, \"value\": 0.3 } ] } ] }";
+
+    rrs::mixrecipe::Recipe recipe;
+    juce::String parseError;
+    REQUIRE (rrs::mixrecipe::parseScene (cleanJson, session.getNumAudioTracks(), recipe,
+                                         parseError));
+    INFO (parseError.toStdString());
+
+    rrs::PluginHost host (audio.engine());
+    const auto outcome = rrs::mixrecipe::apply (session, recipe, host);
+    INFO (outcome.errors.joinIntoString ("\n").toStdString());
+    REQUIRE (outcome.ok);
+    CHECK (outcome.pluginAutomation == 4);
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 1);
+    CHECK (session.getPluginParameterAutomation (delayFeedback).size() == 1);
+    CHECK (session.getPluginParameterAutomation (masterGain).size() == 1);
+    CHECK (session.getPluginParameterAutomation (masterThreshold).size() == 1);
+
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (masterThreshold).empty());
+    CHECK (session.getPluginParameterAutomation (masterGain).size() == 1);
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (masterGain).empty());
+    CHECK (session.getPluginParameterAutomation (delayFeedback).size() == 1);
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayFeedback).empty());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 1);
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayMix).empty());
+
+    REQUIRE (session.redo());
+    REQUIRE (session.redo());
+    REQUIRE (session.redo());
+    REQUIRE (session.redo());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 1);
+    CHECK (session.getPluginParameterAutomation (delayFeedback).size() == 1);
+    CHECK (session.getPluginParameterAutomation (masterGain).size() == 1);
+    CHECK (session.getPluginParameterAutomation (masterThreshold).size() == 1);
 
     session.close();
     dir.deleteRecursively();

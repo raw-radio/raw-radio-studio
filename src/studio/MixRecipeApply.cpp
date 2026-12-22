@@ -758,6 +758,10 @@ namespace rrs::mixrecipe
             int busIndex = -1;     ///< matching recipe.buses[] index (scope=bus)
             bool skip = false;
             bool valid = false;
+            /** Planned EXTERNAL insert: its parameter list does not exist until the
+                plugin is inserted, so `paramId` is checked in phase 2 immediately
+                after the plugin-insertion block (see MixRecipeApply.h). */
+            bool deferredExternalParamCheck = false;
         };
 
         struct PluginAutomationKeep
@@ -768,6 +772,7 @@ namespace rrs::mixrecipe
             juce::String vendor;
             juce::String name;
             int ordinal = 0;
+            juce::String paramId;
         };
 
         std::vector<PluginAutomationSetup> pluginAutomationSetups;
@@ -776,8 +781,20 @@ namespace rrs::mixrecipe
         std::vector<PluginAutomationKeep> masterPluginAutomationKeeps;
         std::set<juce::String> seenPluginAutomationKeys;
 
+        const bool tooManyPluginAutomationEntries =
+            (int) recipe.pluginAutomation.size() > maxPluginAutomationEntries;
+
+        if (tooManyPluginAutomationEntries)
+            outcome.errors.add ("error: pluginAutomation: too many entries: "
+                                + juce::String ((int) recipe.pluginAutomation.size())
+                                + " (at most "
+                                + juce::String (maxPluginAutomationEntries) + ")");
+
         for (int i = 0; i < (int) recipe.pluginAutomation.size(); ++i)
         {
+            if (tooManyPluginAutomationEntries)
+                break;
+
             const auto& entry = recipe.pluginAutomation[(size_t) i];
             const auto where = "pluginAutomation[" + juce::String (i) + "]";
             const auto problem = pluginAutomationEntryError (entry, numTracks);
@@ -880,6 +897,7 @@ namespace rrs::mixrecipe
 
             PluginAutomationKeep keep;
             keep.builtin = entry.isBuiltin();
+            keep.paramId = entry.paramId.trim();
 
             if (keep.builtin)
             {
@@ -1094,7 +1112,8 @@ namespace rrs::mixrecipe
                                   std::vector<Session::BuiltinPluginInfo> currentBuiltins,
                                   std::vector<Session::PluginIdentity> currentExternals,
                                   int clipListSize,
-                                  const std::vector<PluginAutomationKeep>& keeps)
+                                  const std::vector<PluginAutomationKeep>& keeps,
+                                  bool parameterMaster, int parameterTrackIndex)
             {
                 auto [builtinPlans, externalPlans] = splitPlans (plans);
 
@@ -1140,32 +1159,98 @@ namespace rrs::mixrecipe
                 // P2-2c keep-set: a built-in addressed by `pluginAutomation[]` must
                 // survive the exact reconciliation (the curve is applied AFTER the
                 // chain is reconciled). Keep removed current plugins of that typeId
-                // until the occurrence index is covered by the final chain.
+                // ONLY when the requested occurrence is reachable (max possible
+                // occurrences > index) and the parameter exists — a skipped optional
+                // entry must never hold a plugin alive (M2 review).
+                const auto listingHasParam = [&] (bool builtin, int currentPluginIndex,
+                                                  const juce::String& paramId) -> bool
+                {
+                    if (currentPluginIndex < 0)
+                        return false;
+
+                    const auto listing =
+                        parameterMaster
+                            ? (builtin
+                                   ? session.getMasterPluginAutomatableParameters (
+                                         true, currentPluginIndex)
+                                   : session.getMasterPluginAutomatableParameters (
+                                         false, currentPluginIndex))
+                            : (parameterTrackIndex >= 0
+                                   ? (builtin
+                                          ? session.getTrackPluginAutomatableParameters (
+                                                parameterTrackIndex, true,
+                                                currentPluginIndex)
+                                          : session.getTrackPluginAutomatableParameters (
+                                                parameterTrackIndex, false,
+                                                currentPluginIndex))
+                                   : std::vector<Session::PluginParameterInfo> {});
+
+                    for (auto& info : listing)
+                        if (info.paramID == paramId)
+                            return true;
+
+                    return false;
+                };
+
+                const auto keepHasParameter = [&] (const PluginAutomationKeep& keep) -> bool
+                {
+                    if (! keep.builtin)
+                        return true;   // externals are checked on the concrete candidate
+
+                    for (auto& info : currentBuiltins)
+                        if (info.typeId == keep.typeId)
+                            return listingHasParam (true, info.pluginIndex, keep.paramId);
+
+                    for (auto& info : session.getBuiltinEffectParameters (keep.typeId))
+                        if (info.paramID == keep.paramId)
+                            return true;
+
+                    return false;
+                };
+
                 for (auto& keep : keeps)
                     if (keep.builtin)
                     {
-                        int total = 0;
+                        int keptCurrentCount = 0;
 
                         for (int k = 0; k < (int) currentBuiltins.size(); ++k)
                             if (builtinUsed[(size_t) k]
                                 && currentBuiltins[(size_t) k].typeId == keep.typeId)
-                                ++total;
+                                ++keptCurrentCount;
+
+                        int insertedCount = 0;
 
                         for (auto& desired : scope.builtins)
                             if (desired.insert && ! desired.skip
                                 && desired.plan->reference.isBuiltin()
                                 && desired.plan->reference.builtin == keep.typeId)
-                                ++total;
+                                ++insertedCount;
 
-                        for (int k = 0;
-                             k < (int) currentBuiltins.size() && total <= keep.occurrence;
-                             ++k)
+                        if (keptCurrentCount + insertedCount > keep.occurrence)
+                            continue;   // already satisfied by the desired snapshot
+
+                        std::vector<int> removedCandidates;
+
+                        for (int k = 0; k < (int) currentBuiltins.size(); ++k)
                             if (! builtinUsed[(size_t) k]
                                 && currentBuiltins[(size_t) k].typeId == keep.typeId)
-                            {
-                                builtinUsed[(size_t) k] = true;
-                                ++total;
-                            }
+                                removedCandidates.push_back (k);
+
+                        const int possibleTotal = keptCurrentCount + insertedCount
+                                                  + (int) removedCandidates.size();
+
+                        if (possibleTotal <= keep.occurrence)
+                            continue;   // unreachable target: never keep for a skip
+
+                        if (! keepHasParameter (keep))
+                            continue;   // parameter missing: skipped optional / error
+
+                        const int needed =
+                            keep.occurrence + 1 - (keptCurrentCount + insertedCount);
+
+                        for (int i = 0; i < needed && i < (int) removedCandidates.size();
+                             ++i)
+                            builtinUsed[(size_t) removedCandidates[(size_t) i]] = true;
                     }
 
                 for (int k = 0; k < (int) currentBuiltins.size(); ++k)
@@ -1296,6 +1381,13 @@ namespace rrs::mixrecipe
                             if (pick < 0)
                                 break;
 
+                            // M2: a parameter that does not exist means the entry is
+                            // skipped/fails later — never keep a plugin for it.
+                            if (! listingHasParam (false,
+                                                   currentExternals[(size_t) pick].index,
+                                                   keep.paramId))
+                                break;
+
                             externalUsed[(size_t) pick] = true;
                         }
                     }
@@ -1381,7 +1473,8 @@ namespace rrs::mixrecipe
                            it != trackPlans.end() ? it->second
                                                   : std::vector<PluginPlan*> {},
                            session.getTrackBuiltinPlugins (t),
-                           session.getTrackPlugins (t), -1, trackPluginAutomationKeeps[t]);
+                           session.getTrackPlugins (t), -1, trackPluginAutomationKeeps[t],
+                           false, t);
             }
 
             for (int b = 0; b < (int) recipe.buses.size(); ++b)
@@ -1411,7 +1504,7 @@ namespace rrs::mixrecipe
                                             : std::vector<Session::BuiltinPluginInfo> {},
                            returnTrack >= 0 ? session.getTrackPlugins (returnTrack)
                                             : std::vector<Session::PluginIdentity> {},
-                           -1, keeps);
+                           -1, keeps, false, returnTrack);
             }
 
             {
@@ -1419,7 +1512,7 @@ namespace rrs::mixrecipe
                 scope.kind = ExactScope::Kind::master;
                 planScope (std::move (scope), masterPlanPtrs,
                            session.getMasterBuiltinPlugins(), session.getMasterPlugins(), -1,
-                           masterPluginAutomationKeeps);
+                           masterPluginAutomationKeeps, true, -1);
             }
 
             for (auto& [clipKey, plans] : clipPlans)
@@ -1439,7 +1532,7 @@ namespace rrs::mixrecipe
                            session.getClipBuiltinPlugins (clipKey.first, clipIndex),
                            session.getClipPlugins (clipKey.first, clipIndex),
                            session.getClipPluginListSize (clipKey.first, clipIndex),
-                           std::vector<PluginAutomationKeep> {});
+                           std::vector<PluginAutomationKeep> {}, false, -1);
             }
 
             // P1-3/4: exact snapshot covers EVERY audio clip: a clip the scene does
@@ -1470,7 +1563,7 @@ namespace rrs::mixrecipe
                                session.getClipBuiltinPlugins (t, clipInfo.clipIndex),
                                session.getClipPlugins (t, clipInfo.clipIndex),
                                session.getClipPluginListSize (t, clipInfo.clipIndex),
-                               std::vector<PluginAutomationKeep> {});
+                               std::vector<PluginAutomationKeep> {}, false, -1);
                 }
             }
         }
@@ -2167,7 +2260,13 @@ namespace rrs::mixrecipe
                     }
 
                     if (simulated.planned || simulated.currentIndex < 0)
-                        continue;   // parameter list only available after the insert (phase 2)
+                    {
+                        // A planned external insert has no parameter list before it is
+                        // inserted: defer the `paramId` check to phase 2, immediately
+                        // after the plugin-insertion block (see MixRecipeApply.h).
+                        setup.deferredExternalParamCheck = true;
+                        continue;
+                    }
 
                     const auto listing =
                         masterFlag
@@ -2212,11 +2311,23 @@ namespace rrs::mixrecipe
                                                .maxPluginsOnClip
                                          : 5;
 
+        // P2-2c (M1 review): a planned EXTERNAL plugin's parameter list exists only
+        // after the plugin is inserted; its deferred `paramId` check runs right after
+        // the plugin-insertion block below. While such a recipe is being applied, all
+        // structural saves stay suppressed so a failure there leaves the project file
+        // unchanged (the successful path still writes once in the final save).
+        bool hasDeferredPluginAutomation = false;
+
+        for (auto& setup : pluginAutomationSetups)
+            if (setup.valid && ! setup.skip && setup.deferredExternalParamCheck)
+                hasDeferredPluginAutomation = true;
+
         // P1-3: `persist = false` never writes the Edit (not even through a structural
         // insert/remove/bus step); an exact apply also defers every structural write so
         // `persist = true` writes the project ONCE at the end. The suppression is lifted
         // before the final save below so that save is the only write.
-        const bool writesSuppressed = ! options.persist || recipe.pluginsExact;
+        const bool writesSuppressed = ! options.persist || recipe.pluginsExact
+                                      || hasDeferredPluginAutomation;
         std::unique_ptr<Session::ScopedWriteSuppression> writeSuppression;
 
         if (writesSuppressed)
@@ -3476,10 +3587,156 @@ namespace rrs::mixrecipe
             ++outcome.externalStates;
         }
 
+        // --- P2-2c (M1): resolve a live plugin target (shared by the deferred
+        //     planned-external `paramId` check and the phase-2 curve loop) -----------
+        auto resolvePluginAutomationTarget = [&] (const PluginAutomationSetup& setup,
+                                                  const PluginAutomationEntry& entry,
+                                                  Session::PluginParameterTarget& target,
+                                                  juce::String& pluginLabel) -> bool
+        {
+            const bool masterFlag = entry.scope == PluginAutomationScope::master;
+            int engineTrack = -1;
+
+            if (entry.scope == PluginAutomationScope::track)
+            {
+                engineTrack = setup.trackIndex;
+            }
+            else if (entry.scope == PluginAutomationScope::bus)
+            {
+                engineTrack = setup.trackIndex;
+
+                if (engineTrack < 0)
+                {
+                    // A bus created by this recipe earlier in phase 2.
+                    const auto cue = findBus (session, entry.bus.trim());
+
+                    if (cue >= 0)
+                        engineTrack = session.getCueMix (cue).returnTrackIndex;
+                }
+            }
+
+            target = Session::PluginParameterTarget {};
+            target.master = masterFlag;
+            target.trackIndex = masterFlag ? -1 : engineTrack;
+            target.clipIndex = -1;
+            target.paramID = entry.paramId;
+
+            if (entry.isBuiltin())
+            {
+                pluginLabel = "built-in \"" + entry.builtin + "\" (index "
+                              + juce::String (entry.index) + ")";
+                const auto builtins =
+                    masterFlag
+                        ? (session.getEdit() != nullptr
+                               ? session.getMasterBuiltinPlugins()
+                               : std::vector<Session::BuiltinPluginInfo> {})
+                        : (engineTrack >= 0
+                               ? session.getTrackBuiltinPlugins (engineTrack)
+                               : std::vector<Session::BuiltinPluginInfo> {});
+                int occurrence = 0;
+
+                for (auto& info : builtins)
+                    if (info.typeId == entry.builtin)
+                    {
+                        if (occurrence == entry.index)
+                        {
+                            target.builtin = true;
+                            target.typeId = info.typeId;
+                            target.pluginIndex = info.pluginIndex;
+                            return true;
+                        }
+
+                        ++occurrence;
+                    }
+
+                return false;
+            }
+
+            pluginLabel = "external plugin \"" + entry.vendor + " / " + entry.name
+                          + "\" (ordinal " + juce::String (entry.ordinal) + ")";
+            const auto identities =
+                masterFlag
+                    ? (session.getEdit() != nullptr
+                           ? session.getMasterPlugins()
+                           : std::vector<Session::PluginIdentity> {})
+                    : (engineTrack >= 0
+                           ? session.getTrackPlugins (engineTrack)
+                           : std::vector<Session::PluginIdentity> {});
+            int match = -1;
+
+            for (auto& identity : identities)
+                if (identity.index == entry.ordinal
+                    && identity.vendor.trim() == entry.vendor
+                    && identity.name.trim() == entry.name)
+                {
+                    match = identity.index;
+                    break;
+                }
+
+            if (match < 0)
+                for (auto& identity : identities)
+                    if (identity.vendor.trim() == entry.vendor
+                        && identity.name.trim() == entry.name)
+                    {
+                        match = identity.index;
+                        break;
+                    }
+
+            for (auto& identity : identities)
+                if (identity.index == match)
+                {
+                    target.builtin = false;
+                    target.vendor = identity.vendor;
+                    target.name = identity.name;
+                    target.pluginIndex = identity.index;
+                    return true;
+                }
+
+            return false;
+        };
+
+        // M1: check deferred `paramId`s for planned external inserts immediately
+        // after the plugin-insertion block (before clip edits / automation / v4-v5
+        // curves). Earlier phase-2 form fields + the insert itself may already have
+        // mutated the in-memory Edit (documented exception in MixRecipeApply.h); the
+        // write suppression above guarantees the project file is not saved on failure.
+        bool deferredPluginAutomationFailed = false;
+
+        for (auto& setup : pluginAutomationSetups)
+        {
+            if (setup.skip || ! setup.valid || ! setup.deferredExternalParamCheck)
+                continue;
+
+            const auto& entry = recipe.pluginAutomation[(size_t) setup.entryIndex];
+            const auto where = "pluginAutomation[" + juce::String (setup.entryIndex) + "]";
+            Session::PluginParameterTarget target;
+            juce::String pluginLabel;
+
+            if (! resolvePluginAutomationTarget (setup, entry, target, pluginLabel))
+                continue;   // the final curve loop reports a missing plugin
+
+            if (session.hasPluginParameterTarget (target))
+                continue;
+
+            const auto message = where + ": no such parameter \"" + entry.paramId
+                                 + "\" on " + pluginLabel;
+
+            if (entry.optional)
+            {
+                outcome.warnings.add ("warning: " + message + " (skipped)");
+                setup.skip = true;
+            }
+            else
+            {
+                outcome.errors.add ("error: " + message);
+                deferredPluginAutomationFailed = true;
+            }
+        }
+
         // --- sparse per-plugin `enabled` (v3 recipes without pluginsExact) ----------
         // Absent `enabled` = "do not touch" in a sparse recipe (v1/v2 never carry it);
         // an explicit true/false is applied to the matching existing/inserted plugin.
-        if (! recipe.pluginsExact)
+        if (! recipe.pluginsExact && ! deferredPluginAutomationFailed)
         {
             for (auto& plan : pluginPlans)
             {
@@ -3655,7 +3912,12 @@ namespace rrs::mixrecipe
             && (recipe.pluginsExact || ! clipEditPlans.empty()))
             clipEditSuppression = std::make_unique<Session::ScopedWriteSuppression> (session);
 
-        if (recipe.pluginsExact)
+        if (deferredPluginAutomationFailed)
+        {
+            // The deferred planned-external parameter check failed: leave every
+            // later block (clip edits, automation, v4/v5 curves) untouched.
+        }
+        else if (recipe.pluginsExact)
         {
             std::map<std::pair<int, juce::String>, const mixrecipe::ClipEditEntry*>
                 exactEdits;
@@ -3797,7 +4059,8 @@ namespace rrs::mixrecipe
         clipEditSuppression.reset();
 
         // --- volume automation (last: a curve rides on the track's volume plugin) ---
-        for (int i = 0; i < (int) recipe.automation.size(); ++i)
+        for (int i = 0;
+             i < (int) recipe.automation.size() && ! deferredPluginAutomationFailed; ++i)
         {
             const auto& entry = recipe.automation[(size_t) i];
             const auto where = "automation[" + juce::String (i) + "]";
@@ -3867,7 +4130,8 @@ namespace rrs::mixrecipe
         // already-empty curve is a no-op), an exact (`pluginsExact`) apply whose curve
         // already matches is skipped, and a real change marks `automationChanged` so
         // an exact snapshot is written once.
-        for (int i = 0; i < (int) recipe.panAutomation.size(); ++i)
+        for (int i = 0;
+             i < (int) recipe.panAutomation.size() && ! deferredPluginAutomationFailed; ++i)
         {
             const auto& entry = recipe.panAutomation[(size_t) i];
             const auto where = "panAutomation[" + juce::String (i) + "]";
@@ -3906,7 +4170,7 @@ namespace rrs::mixrecipe
             ++outcome.panAutomation;
         }
 
-        if (recipe.masterAutomation.volume.has_value())
+        if (recipe.masterAutomation.volume.has_value() && ! deferredPluginAutomationFailed)
         {
             const auto where = juce::String ("masterAutomation.volume");
             const auto wanted = toVolumeCurve (*recipe.masterAutomation.volume);
@@ -3940,7 +4204,7 @@ namespace rrs::mixrecipe
             }
         }
 
-        if (recipe.masterAutomation.pan.has_value())
+        if (recipe.masterAutomation.pan.has_value() && ! deferredPluginAutomationFailed)
         {
             const auto where = juce::String ("masterAutomation.pan");
             const auto wanted = toPanCurve (*recipe.masterAutomation.pan);
@@ -3976,6 +4240,9 @@ namespace rrs::mixrecipe
 
         for (auto& plan : pairAutomationPlans)
         {
+            if (deferredPluginAutomationFailed)
+                break;
+
             const auto& entry = recipe.pairAutomation[(size_t) plan.entryIndex];
             const auto where = "pairAutomation[" + juce::String (plan.entryIndex) + "]";
 
@@ -4058,117 +4325,23 @@ namespace rrs::mixrecipe
         // whose curve already matches is skipped, and a real change marks
         // `pluginAutomationChanged` so an exact snapshot is written once. Targets were
         // resolved in phase 1; a plugin inserted by this recipe (or a bus it created)
-        // gets a fresh target here against the live final chain.
+        // gets a fresh target here against the live final chain. NOTE: the exact
+        // same-curve skip is deliberately `pluginsExact`-only — a sparse repeat applies
+        // the identical curve again and writes as a form recipe (same as v4).
         for (auto& setup : pluginAutomationSetups)
         {
+            if (deferredPluginAutomationFailed)
+                break;
+
             if (setup.skip || ! setup.valid)
                 continue;
 
             const auto& entry = recipe.pluginAutomation[(size_t) setup.entryIndex];
             const auto where = "pluginAutomation[" + juce::String (setup.entryIndex) + "]";
-            const bool masterFlag = entry.scope == PluginAutomationScope::master;
-            int engineTrack = -1;
-
-            if (entry.scope == PluginAutomationScope::track)
-            {
-                engineTrack = setup.trackIndex;
-            }
-            else if (entry.scope == PluginAutomationScope::bus)
-            {
-                engineTrack = setup.trackIndex;
-
-                if (engineTrack < 0)
-                {
-                    // A bus created by this recipe earlier in phase 2.
-                    const auto cue = findBus (session, entry.bus.trim());
-
-                    if (cue >= 0)
-                        engineTrack = session.getCueMix (cue).returnTrackIndex;
-                }
-            }
-
-            const auto pluginLabel =
-                entry.isBuiltin()
-                    ? "built-in \"" + entry.builtin + "\" (index "
-                          + juce::String (entry.index) + ")"
-                    : "external plugin \"" + entry.vendor + " / " + entry.name
-                          + "\" (ordinal " + juce::String (entry.ordinal) + ")";
-
             Session::PluginParameterTarget target;
-            target.master = masterFlag;
-            target.trackIndex = masterFlag ? -1 : engineTrack;
-            target.clipIndex = -1;
-            target.paramID = entry.paramId;
-            bool pluginFound = false;
-
-            if (entry.isBuiltin())
-            {
-                const auto builtins =
-                    masterFlag
-                        ? (session.getEdit() != nullptr
-                               ? session.getMasterBuiltinPlugins()
-                               : std::vector<Session::BuiltinPluginInfo> {})
-                        : (engineTrack >= 0
-                               ? session.getTrackBuiltinPlugins (engineTrack)
-                               : std::vector<Session::BuiltinPluginInfo> {});
-                int occurrence = 0;
-
-                for (auto& info : builtins)
-                    if (info.typeId == entry.builtin)
-                    {
-                        if (occurrence == entry.index)
-                        {
-                            target.builtin = true;
-                            target.typeId = info.typeId;
-                            target.pluginIndex = info.pluginIndex;
-                            pluginFound = true;
-                            break;
-                        }
-
-                        ++occurrence;
-                    }
-            }
-            else
-            {
-                const auto identities =
-                    masterFlag
-                        ? (session.getEdit() != nullptr
-                               ? session.getMasterPlugins()
-                               : std::vector<Session::PluginIdentity> {})
-                        : (engineTrack >= 0
-                               ? session.getTrackPlugins (engineTrack)
-                               : std::vector<Session::PluginIdentity> {});
-                int match = -1;
-
-                for (auto& identity : identities)
-                    if (identity.index == entry.ordinal
-                        && identity.vendor.trim() == entry.vendor
-                        && identity.name.trim() == entry.name)
-                    {
-                        match = identity.index;
-                        break;
-                    }
-
-                if (match < 0)
-                    for (auto& identity : identities)
-                        if (identity.vendor.trim() == entry.vendor
-                            && identity.name.trim() == entry.name)
-                        {
-                            match = identity.index;
-                            break;
-                        }
-
-                for (auto& identity : identities)
-                    if (identity.index == match)
-                    {
-                        target.builtin = false;
-                        target.vendor = identity.vendor;
-                        target.name = identity.name;
-                        target.pluginIndex = identity.index;
-                        pluginFound = true;
-                        break;
-                    }
-            }
+            juce::String pluginLabel;
+            const bool pluginFound =
+                resolvePluginAutomationTarget (setup, entry, target, pluginLabel);
 
             if (! pluginFound)
             {
@@ -4319,7 +4492,10 @@ namespace rrs::mixrecipe
                 // A transient apply (`persist = false`) must leave the file as it was;
                 // an exact persisted apply saved structural changes only in memory, so
                 // write them once now (same honest contract as the sparse path).
-                if (options.persist && recipe.pluginsExact)
+                // P2-2c M1: a failed deferred planned-external parameter check never
+                // writes either — the file stays as it was before the apply.
+                if (options.persist && recipe.pluginsExact
+                    && ! deferredPluginAutomationFailed)
                 {
                     session.save();
                     session.writeMarkerAuditCopy();
