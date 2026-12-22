@@ -292,7 +292,7 @@ namespace rrs::pluginparam
         (capture/parse/apply/UI). Recipes pass `caseSensitive = true` explicitly
         (strict recipe identity — see MixRecipeApply). */
     inline bool identityFieldMatches (const juce::String& a, const juce::String& b,
-                                      bool caseSensitive = false) noexcept
+                                      bool caseSensitive = false)
     {
         const auto lhs = a.trim();
         const auto rhs = b.trim();
@@ -300,14 +300,14 @@ namespace rrs::pluginparam
     }
 
     inline bool sameBuiltinIdentity (const juce::String& typeIdA, const juce::String& typeIdB,
-                                     bool caseSensitive = false) noexcept
+                                     bool caseSensitive = false)
     {
         return identityFieldMatches (typeIdA, typeIdB, caseSensitive);
     }
 
     inline bool sameExternalIdentity (const juce::String& vendorA, const juce::String& nameA,
                                       const juce::String& vendorB, const juce::String& nameB,
-                                      bool caseSensitive = false) noexcept
+                                      bool caseSensitive = false)
     {
         return identityFieldMatches (vendorA, vendorB, caseSensitive)
                && identityFieldMatches (nameA, nameB, caseSensitive);
@@ -317,7 +317,7 @@ namespace rrs::pluginparam
                               const juce::String& vendorA, const juce::String& nameA,
                               bool builtinB, const juce::String& typeIdB,
                               const juce::String& vendorB, const juce::String& nameB,
-                              bool caseSensitive = false) noexcept
+                              bool caseSensitive = false)
     {
         if (builtinA != builtinB)
             return false;
@@ -329,7 +329,7 @@ namespace rrs::pluginparam
     }
 
     inline bool sameIdentity (const Target& a, const Target& b,
-                              bool caseSensitive = false) noexcept
+                              bool caseSensitive = false)
     {
         return sameIdentity (a.builtin, a.typeId, a.vendor, a.name, b.builtin, b.typeId,
                              b.vendor, b.name, caseSensitive);

@@ -127,8 +127,8 @@ namespace
                                                               parseError)
                                 : rrs::mixrecipe::parse (json, numAudioTracks, recipe,
                                                          parseError);
-        REQUIRE (parsed);
         INFO (parseError.toStdString());
+        REQUIRE (parsed);
         return recipe;
     }
 }
@@ -9969,6 +9969,7 @@ TEST_CASE ("inserted hosted plugin processes audio and its state survives save/o
     desc.manufacturerName = "RAW Radio";
     desc.numInputChannels = 2;
     desc.numOutputChannels = 2;
+    pm.knownPluginList.addType (desc);
 
     REQUIRE (session.insertPlugin (trackIndex, desc, -1));
     REQUIRE (session.getNumPlugins (trackIndex) == 1);
@@ -10086,6 +10087,7 @@ TEST_CASE ("plugin presets: save/load restores the plugin state (FR-MIX-6, measu
     desc.manufacturerName = "RAW Radio";
     desc.numInputChannels = 2;
     desc.numOutputChannels = 2;
+    pm.knownPluginList.addType (desc);
 
     REQUIRE (session.insertPlugin (trackIndex, desc, -1));
     REQUIRE (session.getNumPlugins (trackIndex) == 1);
@@ -33096,14 +33098,14 @@ namespace
     }
 
     /** T1: RAII factory + known-plugin registration for TestAutomationGainPlugin;
-        restores both the manager factory and the known-plugin list on scope exit. */
+        restores the manager factory and removes only its own known-plugin type on
+        scope exit (other types temporarily registered by tests stay listed). */
     class ScopedTestAutomationGainPlugin final
     {
     public:
         explicit ScopedTestAutomationGainPlugin (te::PluginManager& managerToUse)
             : manager (managerToUse),
               previousFactory (managerToUse.createPluginInstance),
-              previousTypes (managerToUse.knownPluginList.getTypes()),
               description (automationGainDescription())
         {
             manager.createPluginInstance = [] (const juce::PluginDescription& d, double, int,
@@ -33121,10 +33123,8 @@ namespace
         ~ScopedTestAutomationGainPlugin()
         {
             manager.createPluginInstance = previousFactory;
-            manager.knownPluginList.clear();
-
-            for (const auto& type : previousTypes)
-                manager.knownPluginList.addType (type);
+            // Pointwise removal: other temporarily registered test types survive.
+            manager.knownPluginList.removeType (description);
         }
 
     private:
@@ -33132,7 +33132,6 @@ namespace
         std::function<std::unique_ptr<juce::AudioPluginInstance> (
             const juce::PluginDescription&, double, int, juce::String&)>
             previousFactory;
-        juce::Array<juce::PluginDescription> previousTypes;
         juce::PluginDescription description;
     };
 
@@ -36490,6 +36489,14 @@ TEST_CASE ("automation: plugin parameter backend follow-ups — identity, epsilo
     CHECK (resolved.pluginIndex == 0);
     CHECK (resolved.paramID == "gain");
 
+    Session::PluginParameterTarget junk;
+    CHECK_FALSE (session.resolvePersistedPluginParameterTarget (false, track, "garbage",
+                                                                 junk));
+    CHECK_FALSE (session.resolvePersistedPluginParameterTarget (false, track, "",
+                                                                 junk));
+    CHECK_FALSE (session.resolvePersistedPluginParameterTarget (false, 999, serialized,
+                                                                 junk));
+
     // Format readout: the plugin's own getText(native) -> "37%" / "50%"; the
     // normalized fallback is used only when the target does not resolve.
     CHECK (session.formatPluginParameterValue (target, 0.37f) == "37%");
@@ -36500,6 +36507,7 @@ TEST_CASE ("automation: plugin parameter backend follow-ups — identity, epsilo
     auto orphan = target;
     orphan.paramID = "missing";
     CHECK (session.formatPluginParameterValue (orphan, 0.37f) == "0.37");
+    CHECK (session.formatPluginParameterValue (orphan, 2.0f) == "1.00");
 
     const auto savesStart = session.getSaveInvocationCountForTest();
     const auto undoStart = session.getUndoDescription();
@@ -36575,6 +36583,25 @@ TEST_CASE ("automation: plugin parameter backend follow-ups — identity, epsilo
     builtinTarget.pluginIndex = reverbIndex;
     builtinTarget.paramID = reverbAuto.front().paramID;
     REQUIRE (session.hasPluginParameterTarget (builtinTarget));
+
+    // Track-builtin persisted target round-trip (typeId + occurrence + paramID).
+    {
+        const auto builtinSerialized = session.serializePluginParameterTarget (builtinTarget);
+        INFO (builtinSerialized.toStdString());
+        CHECK (builtinSerialized.startsWith ("builtin:reverb:0:"));
+        CHECK (builtinSerialized.endsWith (
+            ":" + pluginparam::percentEncodeComponent (builtinTarget.paramID)));
+
+        Session::PluginParameterTarget builtinResolved;
+        REQUIRE (session.resolvePersistedPluginParameterTarget (false, track, builtinSerialized,
+                                                                 builtinResolved));
+        CHECK (builtinResolved.builtin);
+        CHECK_FALSE (builtinResolved.master);
+        CHECK (builtinResolved.trackIndex == track);
+        CHECK (builtinResolved.typeId.equalsIgnoreCase ("reverb"));
+        CHECK (builtinResolved.pluginIndex == reverbIndex);
+        CHECK (builtinResolved.paramID == builtinTarget.paramID);
+    }
 
     const auto savesBeforeBuiltin = session.getSaveInvocationCountForTest();
     const auto undoBeforeBuiltin = session.getUndoDescription();

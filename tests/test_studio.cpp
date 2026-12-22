@@ -14096,17 +14096,6 @@ TEST_CASE ("automation modes: engine ids, write-on-move rules and punch-out mapp
     CHECK (modeAfterGesturePunchOut (Mode::write) == Mode::latch);
 }
 
-// P2-1b: the four UI keys this sub-package adds (WR badge + write/not-playing
-// statuses) — RU fits the badge slot and the status/tooltip widths.
-TEST_CASE ("ui text: automation write badge and statuses fit their slots (P2-1b)")
-{
-    using namespace rrs;
-
-    const ScopedUiLanguage ru (UiLanguage::Ru);
-
-    CHECK (containsCyrillic (tr (TextKey::Auto_WriteFailed)));
-}
-
 //==============================================================================
 // P2-1d — automation lane pure logic (FR-AUT-6): stack rows (64 px row under the
 // selected track, master lane last; bit-identical to computeLaneRects with the lanes
@@ -15355,6 +15344,7 @@ TEST_CASE ("ui text: automation lane strings fit their slots (P2-1d)")
     CHECK (textWidth (brand::uiSemiBold (8.0f), tr (TextKey::Auto_Badge)) + 8 <= 34);
     CHECK (textWidth (brand::uiSemiBold (8.0f), tr (TextKey::Auto_BadgeWrite)) + 8 <= 34);
     CHECK (containsCyrillic (tr (TextKey::Auto_Badge)));
+    CHECK (containsCyrillic (tr (TextKey::Auto_WriteFailed)));
 
     const auto laneLabelFont = brand::uiSemiBold (10.0f);
     CHECK (textWidth (laneLabelFont, tr (TextKey::Auto_Badge) + " TRK 99") <= 112);

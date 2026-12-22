@@ -34,8 +34,9 @@ namespace rrs::curvematch
 
     /** Compares two curves point-by-point (same length, time/value/curve within
         `tol`). `valueOfA`/`valueOfB` project the curve value field (default
-        `point.value`; legacy track-volume points carry `gainDb`). The `> eps`
-        form (not `!(<= eps)`) is kept from the original call sites. */
+        `point.value`; legacy track-volume points carry `gainDb`). The comparison
+        is intentionally performed in double (avoids float rounding asymmetry);
+        the `> eps` form (not `!(<= eps)`) is kept from the original call sites. */
     template <typename PointA, typename PointB, typename ValueOfA, typename ValueOfB>
     inline bool curvesMatchWith (const std::vector<PointA>& a, const std::vector<PointB>& b,
                                  const Tolerance& tol, ValueOfA valueOfA,
