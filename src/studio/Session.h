@@ -1660,7 +1660,8 @@ namespace rrs
 
         /** Native <-> normalised through the parameter's real NormalisableRange
             (skew/custom lambdas included). Returns false when the target does not
-            resolve. */
+            resolve. Public UI/FX-panel contract (used by ParamRow/ExternalParamRow
+            gestures). */
         bool nativeToNormalisedPluginParameter (const PluginParameterTarget& target,
                                                 float nativeValue, float& normalisedOut) const;
         bool normalisedToNativePluginParameter (const PluginParameterTarget& target,
@@ -1824,7 +1825,7 @@ namespace rrs
         bool isPluginParameterAutomationRecording (const PluginParameterTarget& target) const;
 
         /** Current live value of the plugin parameter as NORMALISED 0..1 (0 when the
-            target does not resolve). */
+            target does not resolve). Public UI/test contract. */
         float getPluginParameterAutomationValue (const PluginParameterTarget& target) const;
 
         /** True while a write pass (gesture or Write play-start punch-in) is open. */
@@ -2853,6 +2854,11 @@ namespace rrs
             match; duplicates keep the first). */
         tracktion::AutomatableParameter* resolvePluginParameterTarget (
             const PluginParameterTarget& target, juce::String& error) const;
+
+        /** Shared automatable parameter listing for a resolved target (used by the
+            track and master wrappers). */
+        std::vector<PluginParameterInfo> getPluginAutomatableParameters (
+            const PluginParameterTarget& target) const;
 
         /** P2-2a: applies one external plugin parameter's native value directly
             (no transaction, no save) - used by the external parameter undo action's

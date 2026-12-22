@@ -288,6 +288,62 @@ namespace rrs::pluginparam
         out.clipIndex = -1;
     }
 
+    /** Identity helpers (P2-2 review D3): trimmed, case-insensitive by default
+        (capture/parse/apply/UI). Recipes pass `caseSensitive = true` explicitly
+        (strict recipe identity — see MixRecipeApply). */
+    inline bool identityFieldMatches (const juce::String& a, const juce::String& b,
+                                      bool caseSensitive = false)
+    {
+        const auto lhs = a.trim();
+        const auto rhs = b.trim();
+        return caseSensitive ? lhs == rhs : lhs.equalsIgnoreCase (rhs);
+    }
+
+    inline bool sameBuiltinIdentity (const juce::String& typeIdA, const juce::String& typeIdB,
+                                     bool caseSensitive = false)
+    {
+        return identityFieldMatches (typeIdA, typeIdB, caseSensitive);
+    }
+
+    inline bool sameExternalIdentity (const juce::String& vendorA, const juce::String& nameA,
+                                      const juce::String& vendorB, const juce::String& nameB,
+                                      bool caseSensitive = false)
+    {
+        return identityFieldMatches (vendorA, vendorB, caseSensitive)
+               && identityFieldMatches (nameA, nameB, caseSensitive);
+    }
+
+    inline bool sameIdentity (bool builtinA, const juce::String& typeIdA,
+                              const juce::String& vendorA, const juce::String& nameA,
+                              bool builtinB, const juce::String& typeIdB,
+                              const juce::String& vendorB, const juce::String& nameB,
+                              bool caseSensitive = false)
+    {
+        if (builtinA != builtinB)
+            return false;
+
+        if (builtinA)
+            return sameBuiltinIdentity (typeIdA, typeIdB, caseSensitive);
+
+        return sameExternalIdentity (vendorA, nameA, vendorB, nameB, caseSensitive);
+    }
+
+    inline bool sameIdentity (const Target& a, const Target& b,
+                              bool caseSensitive = false)
+    {
+        return sameIdentity (a.builtin, a.typeId, a.vendor, a.name, b.builtin, b.typeId,
+                             b.vendor, b.name, caseSensitive);
+    }
+
+    /** P2-2 review D9: one readout cache quantum (1e-4 normalised) shared by the
+        automation lane readout cache and the FX parameter row live-drag cache. */
+    inline constexpr double readoutQuantum = 1.0e-4;
+
+    inline int quantiseNormalised (float normalised) noexcept
+    {
+        return (int) std::lround ((double) normalised * (1.0 / readoutQuantum));
+    }
+
     /** Epsilon comparison for native plugin parameter values (static setter no-op).
         NaN and infinities are never "close" to anything (including themselves). */
     inline bool valuesClose (float a, float b) noexcept

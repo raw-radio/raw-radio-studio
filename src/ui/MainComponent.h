@@ -332,6 +332,14 @@ namespace rrs
         void refreshAutomationLiveState();
         void toggleAutomationLaneForTrack (int trackIndex);
         void toggleMasterAutomationLane();
+        /** P2-2 review D7: the shared open-lane sequence (flag, selection/drag reset,
+            FX picker close, optional track select, geometry/layout sync, persist,
+            repaint). `refreshCaches` additionally marks/refreshes the lane caches
+            before the sync (FX picker choose). */
+        void showAutomationLane (bool master, int selectTrackIndex = -1,
+                                 bool refreshCaches = false);
+        /** P2-2 review D7: live recording state for one lane/cache pair. */
+        bool laneRecordingNow (const AutomationLaneCache& cache, bool master) const;
         void closeAutomationLane (bool master);
         void revealAutomationLaneRow (bool master);
         void setAutomationParameter (bool master, autolane::LaneParam parameter);

@@ -12,6 +12,7 @@
 #include "PluginHost.h"
 
 #include "AppPaths.h"
+#include "AutomationCurveMatch.h"
 #include "AudioImport.h"
 #include "GainStageHints.h"
 #include "InputChannelPlan.h"
@@ -11261,18 +11262,46 @@ namespace rrs
             curve.bypass = false;
         }
 
+        /** Raw engine curve points (time in seconds, native curve value, shape) —
+            the ONE read loop every curve reader (volume/pan and plugin-normalised)
+            maps from. */
+        struct EngineCurvePoint
+        {
+            double timeSeconds = 0.0;
+            float value = 0.0f;
+            float curve = 0.0f;
+        };
+
+        std::vector<EngineCurvePoint> readEngineCurvePoints (
+            const te::AutomatableParameter& parameter, const te::Edit& editToRead)
+        {
+            const auto& curve = parameter.getCurve();
+            std::vector<EngineCurvePoint> points;
+            points.reserve ((size_t) juce::jmax (0, curve.getNumPoints()));
+
+            for (int i = 0; i < curve.getNumPoints(); ++i)
+            {
+                const auto stored = curve.getPoint (i);
+                EngineCurvePoint point;
+                point.timeSeconds = te::toTime (stored.time, editToRead.tempoSequence).inSeconds();
+                point.value = stored.value;
+                point.curve = stored.curve;
+                points.push_back (point);
+            }
+
+            return points;
+        }
+
         std::vector<AutomationPoint> readAutomationCurve (te::Edit& editToRead,
                                                           te::AutomatableParameter& parameterToRead,
                                                           AutomationParameter family)
         {
             std::vector<AutomationPoint> points;
-            auto& curve = parameterToRead.getCurve();
 
-            for (int i = 0; i < curve.getNumPoints(); ++i)
+            for (const auto& stored : readEngineCurvePoints (parameterToRead, editToRead))
             {
-                const auto stored = curve.getPoint (i);
                 AutomationPoint point;
-                point.timeSeconds = te::toTime (stored.time, editToRead.tempoSequence).inSeconds();
+                point.timeSeconds = stored.timeSeconds;
                 point.value = automation::curveValueToValue (family, stored.value);
                 point.curve = stored.curve;
                 points.push_back (point);
@@ -11306,22 +11335,14 @@ namespace rrs
             return moved;
         }
 
-        /** True when two curves are the same (points/timing/shape) within the same
-            tolerances `MixRecipeApply` uses: a re-apply or an offset that clamps to
-            nothing must be a no-op (no undo step, no save). */
+        /** True when two curves are the same (points/timing/shape) within the
+            Session API no-op tolerance (`CurveTolerance::apiNoOp`: 1e-6 — tighter
+            than the 1e-4 `MixRecipeApply` recipe snapshot tolerance): a re-apply or
+            an offset that clamps to nothing must be a no-op (no undo step, no save). */
         bool sameAutomationPoints (const std::vector<AutomationPoint>& a,
                                    const std::vector<AutomationPoint>& b)
         {
-            if (a.size() != b.size())
-                return false;
-
-            for (size_t i = 0; i < a.size(); ++i)
-                if (std::abs (a[i].timeSeconds - b[i].timeSeconds) > 1.0e-9
-                    || std::abs (a[i].value - b[i].value) > 1.0e-6f
-                    || std::abs (a[i].curve - b[i].curve) > 1.0e-6f)
-                    return false;
-
-            return true;
+            return curvematch::curvesMatch (a, b, curvematch::CurveTolerance::apiNoOp);
         }
     }
 
@@ -12015,39 +12036,16 @@ namespace rrs
 
     namespace
     {
-        bool pluginCurvePointsMatch (const std::vector<pluginparam::Point>& a,
-                                     const std::vector<pluginparam::Point>& b) noexcept
-        {
-            if (a.size() != b.size())
-                return false;
-
-            for (size_t i = 0; i < a.size(); ++i)
-            {
-                if (std::abs (a[i].timeSeconds - b[i].timeSeconds) > 1.0e-9)
-                    return false;
-
-                if (std::abs (a[i].value - b[i].value) > 1.0e-6f)
-                    return false;
-
-                if (std::abs (a[i].curve - b[i].curve) > 1.0e-6f)
-                    return false;
-            }
-
-            return true;
-        }
-
-        std::vector<pluginparam::Point> pluginCurveNormalisedPoints (
+        /** The ONE plugin-curve reader (normalised 0..1 points). */
+        std::vector<pluginparam::Point> readPluginCurve (
             const te::AutomatableParameter& parameter, const te::Edit& edit)
         {
             std::vector<pluginparam::Point> points;
-            auto& curve = parameter.getCurve();
-            points.reserve ((size_t) juce::jmax (0, curve.getNumPoints()));
 
-            for (int i = 0; i < curve.getNumPoints(); ++i)
+            for (const auto& stored : readEngineCurvePoints (parameter, edit))
             {
-                const auto stored = curve.getPoint (i);
                 pluginparam::Point point;
-                point.timeSeconds = te::toTime (stored.time, edit.tempoSequence).inSeconds();
+                point.timeSeconds = stored.timeSeconds;
                 point.value = pluginparam::nativeToNormalised (parameter.valueRange,
                                                                stored.value);
                 point.curve = stored.curve;
@@ -12055,6 +12053,22 @@ namespace rrs
             }
 
             return points;
+        }
+
+        /** The ONE plugin-curve writer (clear + add points; the transaction,
+            persist, bypass and `updateToFollowCurve` stay at the call sites). */
+        void writePluginCurve (te::AutomatableParameter& parameter,
+                               const std::vector<pluginparam::Point>& points,
+                               juce::UndoManager* um)
+        {
+            auto& curve = parameter.getCurve();
+            curve.clear (um);
+
+            for (const auto& point : points)
+                curve.addPoint (
+                    te::TimePosition::fromSeconds (point.timeSeconds),
+                    pluginparam::normalisedToNative (parameter.valueRange, point.value),
+                    point.curve, um);
         }
     }
 
@@ -12194,17 +12208,8 @@ namespace rrs
                 if (parameter == nullptr)
                     return setAutomationError (error, lastError, resolveError);
 
-                auto& curve = parameter->getCurve();
-
-                for (int i = 0; i < curve.getNumPoints(); ++i)
-                {
-                    const auto stored = curve.getPoint (i);
-                    AutomationPoint point;
-                    point.timeSeconds = te::toTime (stored.time, edit->tempoSequence).inSeconds();
-                    point.value = pluginparam::nativeToNormalised (parameter->valueRange, stored.value);
-                    point.curve = stored.curve;
-                    points.push_back (point);
-                }
+                for (const auto& stored : readPluginCurve (*parameter, *edit))
+                    points.push_back ({ stored.timeSeconds, stored.value, stored.curve });
 
                 break;
             }
@@ -12228,9 +12233,10 @@ namespace rrs
             return setAutomationError (error, lastError,
                                        "An automation write pass is active; finish it first.");
 
+        std::vector<pluginparam::Point> pluginPoints;
+
         if (target.kind == AutomationTargetKind::plugin)
         {
-            std::vector<pluginparam::Point> pluginPoints;
             pluginPoints.reserve (points.size());
 
             for (auto& point : points)
@@ -12327,32 +12333,17 @@ namespace rrs
                 if (parameter == nullptr)
                     return setAutomationError (error, lastError, resolveError);
 
+                if (curvematch::curvesMatch (readPluginCurve (*parameter, *edit),
+                                             pluginPoints,
+                                             curvematch::CurveTolerance::apiNoOp))
                 {
-                    std::vector<pluginparam::Point> requested;
-                    requested.reserve (points.size());
-
-                    for (auto& point : points)
-                        requested.push_back ({ point.timeSeconds, point.value, point.curve });
-
-                    if (pluginCurvePointsMatch (
-                            pluginCurveNormalisedPoints (*parameter, *edit), requested))
-                    {
-                        lastError.clear();
-                        return true;   // identical curve: no undo, no save
-                    }
+                    lastError.clear();
+                    return true;   // identical curve: no undo, no save
                 }
 
                 um->beginNewTransaction (transactionName);
-                auto& curve = parameter->getCurve();
-                curve.clear (um);
-
-                for (auto& point : points)
-                    curve.addPoint (
-                        te::TimePosition::fromSeconds (point.timeSeconds),
-                        pluginparam::normalisedToNative (parameter->valueRange, point.value),
-                        point.curve, um);
-
-                curve.bypass = false;
+                writePluginCurve (*parameter, pluginPoints, um);
+                parameter->getCurve().bypass = false;
                 parameter->updateToFollowCurve (edit->getTransport().getPosition());
                 break;
             }
@@ -12724,16 +12715,16 @@ namespace rrs
                 || a.paramID != b.paramID || a.clipIndex != b.clipIndex)
                 return false;
 
-            if (a.builtin)
-                return a.typeId.trim().equalsIgnoreCase (b.typeId.trim());
-
-            return a.vendor.trim().equalsIgnoreCase (b.vendor.trim())
-                   && a.name.trim().equalsIgnoreCase (b.name.trim());
+            return pluginparam::sameIdentity (a, b);
         }
 
         /** Defined later in this file (P2-2a helper); forward-declared for the
             play-start punch-in scan. */
         bool isProtectedPluginForAutomation (te::Plugin& plugin);
+
+        /** Defined later in this file (P2-2 review D5); forward-declared for the
+            play-start punch-in scan. */
+        bool listHasActiveAutomationCurve (te::PluginList& list);
     }
 
     Session::AutomationMode Session::automationModeFor (AutomationScope scope, int trackIndex) const
@@ -12951,41 +12942,10 @@ namespace rrs
             // P2-2b: the engine's `punchInWriteParams` also punches in every
             // automatable plugin parameter on a Write-mode track (owner track =
             // this track), so a plugin curve opens the same pass at play start.
-            for (auto* plugin : track->pluginList)
+            if (listHasActiveAutomationCurve (track->pluginList))
             {
-                if (plugin == nullptr || isProtectedPluginForAutomation (*plugin))
-                    continue;
-
-                bool instrument = false;
-
-                if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
-                    instrument = external->isSynth() || external->desc.isInstrument;
-                else
-                    instrument = plugin->isSynth();
-
-                if (instrument)
-                    continue;
-
-                bool hasCurve = false;
-
-                for (auto* parameter : plugin->getAutomatableParameters())
-                {
-                    if (parameter == nullptr || ! parameter->isParameterActive()
-                        || parameter->paramID.isEmpty())
-                        continue;
-
-                    if (parameter->hasAutomationPoints())
-                    {
-                        hasCurve = true;
-                        break;
-                    }
-                }
-
-                if (hasCurve)
-                {
-                    anyTrackWrite = true;
-                    break;
-                }
+                anyTrackWrite = true;
+                break;
             }
 
             if (anyTrackWrite)
@@ -14684,67 +14644,44 @@ namespace rrs
             return nullptr;
         }
 
+        auto* track = target.master ? nullptr : getTrack (target.trackIndex);
+
+        if (! target.master && track == nullptr)
+        {
+            error = "No such track.";
+            return nullptr;
+        }
+
         te::Plugin* plugin = nullptr;
 
-        if (target.master)
+        if (target.builtin)
         {
-            if (target.builtin)
+            plugin = builtinEffectInList (target.master ? edit->getMasterPluginList()
+                                                        : track->pluginList,
+                                          target.pluginIndex);
+
+            if (plugin != nullptr && target.typeId.isNotEmpty())
             {
-                plugin = builtinEffectInList (edit->getMasterPluginList(), target.pluginIndex);
+                const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType());
 
-                if (plugin != nullptr && target.typeId.isNotEmpty())
-                {
-                    const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType());
-
-                    if (type == nullptr || ! type->typeId.equalsIgnoreCase (target.typeId.trim()))
-                        plugin = nullptr;
-                }
-            }
-            else if (auto* external = masterExternalPluginAt (*edit, target.pluginIndex))
-            {
-                const auto vendor = target.vendor.trim();
-                const auto name = target.name.trim();
-
-                if ((vendor.isEmpty()
-                     || external->desc.manufacturerName.trim().equalsIgnoreCase (vendor))
-                    && (name.isEmpty()
-                        || external->desc.name.trim().equalsIgnoreCase (name)))
-                    plugin = external;
+                if (type == nullptr
+                    || ! pluginparam::sameBuiltinIdentity (type->typeId, target.typeId))
+                    plugin = nullptr;
             }
         }
-        else
+        else if (auto* external = target.master
+                                      ? masterExternalPluginAt (*edit, target.pluginIndex)
+                                      : externalPluginAt (*track, target.pluginIndex))
         {
-            auto* track = getTrack (target.trackIndex);
+            const auto vendor = target.vendor.trim();
+            const auto name = target.name.trim();
 
-            if (track == nullptr)
-            {
-                error = "No such track.";
-                return nullptr;
-            }
-
-            if (target.builtin)
-            {
-                plugin = builtinEffectAt (*track, target.pluginIndex);
-
-                if (plugin != nullptr && target.typeId.isNotEmpty())
-                {
-                    const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType());
-
-                    if (type == nullptr || ! type->typeId.equalsIgnoreCase (target.typeId.trim()))
-                        plugin = nullptr;
-                }
-            }
-            else if (auto* external = externalPluginAt (*track, target.pluginIndex))
-            {
-                const auto vendor = target.vendor.trim();
-                const auto name = target.name.trim();
-
-                if ((vendor.isEmpty()
-                     || external->desc.manufacturerName.trim().equalsIgnoreCase (vendor))
-                    && (name.isEmpty()
-                        || external->desc.name.trim().equalsIgnoreCase (name)))
-                    plugin = external;
-            }
+            if ((vendor.isEmpty()
+                 || pluginparam::identityFieldMatches (external->desc.manufacturerName,
+                                                       vendor))
+                && (name.isEmpty()
+                    || pluginparam::identityFieldMatches (external->desc.name, name)))
+                plugin = external;
         }
 
         if (plugin == nullptr)
@@ -14822,6 +14759,18 @@ namespace rrs
         return true;
     }
 
+    std::vector<Session::PluginParameterInfo> Session::getPluginAutomatableParameters (
+        const PluginParameterTarget& target) const
+    {
+        juce::String resolveError;
+        auto* plugin = resolvePluginForAutomation (target, resolveError);
+
+        if (plugin == nullptr)
+            return {};
+
+        return collectPluginParameterInfo (*plugin);
+    }
+
     std::vector<Session::PluginParameterInfo> Session::getTrackPluginAutomatableParameters (
         int trackIndex, bool builtin, int pluginIndex) const
     {
@@ -14830,14 +14779,7 @@ namespace rrs
         target.trackIndex = trackIndex;
         target.builtin = builtin;
         target.pluginIndex = pluginIndex;
-
-        juce::String resolveError;
-        auto* plugin = resolvePluginForAutomation (target, resolveError);
-
-        if (plugin == nullptr)
-            return {};
-
-        return collectPluginParameterInfo (*plugin);
+        return getPluginAutomatableParameters (target);
     }
 
     std::vector<Session::PluginParameterInfo> Session::getMasterPluginAutomatableParameters (
@@ -14848,14 +14790,7 @@ namespace rrs
         target.trackIndex = -1;
         target.builtin = builtin;
         target.pluginIndex = pluginIndex;
-
-        juce::String resolveError;
-        auto* plugin = resolvePluginForAutomation (target, resolveError);
-
-        if (plugin == nullptr)
-            return {};
-
-        return collectPluginParameterInfo (*plugin);
+        return getPluginAutomatableParameters (target);
     }
 
     bool Session::hasPluginParameterTarget (const PluginParameterTarget& target) const
@@ -14879,20 +14814,7 @@ namespace rrs
         if (parameter == nullptr)
             return {};
 
-        std::vector<PluginAutomationPoint> points;
-        auto& curve = parameter->getCurve();
-
-        for (int i = 0; i < curve.getNumPoints(); ++i)
-        {
-            const auto stored = curve.getPoint (i);
-            PluginAutomationPoint point;
-            point.timeSeconds = te::toTime (stored.time, edit->tempoSequence).inSeconds();
-            point.value = pluginparam::nativeToNormalised (parameter->valueRange, stored.value);
-            point.curve = stored.curve;
-            points.push_back (point);
-        }
-
-        return points;
+        return readPluginCurve (*parameter, *edit);
     }
 
     bool Session::setPluginParameterAutomation (const PluginParameterTarget& target,
@@ -14922,7 +14844,8 @@ namespace rrs
         // P2-2d follow-up (P2-2a review): an identical curve is a NO-OP — no undo
         // transaction, no save, no playback restart (same contract as point CRUD
         // and the clear-on-empty path).
-        if (pluginCurvePointsMatch (getPluginParameterAutomation (target), points))
+        if (curvematch::curvesMatch (readPluginCurve (*parameter, *edit), points,
+                                     curvematch::CurveTolerance::apiNoOp))
         {
             lastError.clear();
             return true;
@@ -14930,17 +14853,8 @@ namespace rrs
 
         auto* um = &edit->getUndoManager();
         um->beginNewTransaction ("Plugin parameter automation");
-
-        auto& curve = parameter->getCurve();
-        curve.clear (um);
-
-        for (auto& point : points)
-            curve.addPoint (
-                te::TimePosition::fromSeconds (point.timeSeconds),
-                pluginparam::normalisedToNative (parameter->valueRange, point.value),
-                point.curve, um);
-
-        curve.bypass = false;
+        writePluginCurve (*parameter, points, um);
+        parameter->getCurve().bypass = false;
         parameter->updateToFollowCurve (edit->getTransport().getPosition());
         edit->restartPlayback();
 
@@ -15162,10 +15076,8 @@ namespace rrs
             if (typeId.isEmpty())
                 return {};
 
-            persisted.builtin = true;
+            persisted = pluginparam::persistedTargetFor (target, occurrence);
             persisted.typeId = typeId;
-            persisted.occurrence = occurrence;
-            persisted.paramId = target.paramID;
             return pluginparam::formatPersistedPluginTarget (persisted);
         }
 
@@ -15179,11 +15091,9 @@ namespace rrs
         if (external == nullptr)
             return {};
 
-        persisted.builtin = false;
+        persisted = pluginparam::persistedTargetFor (target, 0);
         persisted.vendor = external->desc.manufacturerName;
         persisted.name = external->desc.name;
-        persisted.occurrence = juce::jmax (0, target.pluginIndex);
-        persisted.paramId = target.paramID;
         return pluginparam::formatPersistedPluginTarget (persisted);
     }
 
@@ -15243,6 +15153,7 @@ namespace rrs
                 return false;
 
             PluginParameterTarget target;
+            pluginparam::fillTargetFromPersisted (*parsed, target);
             target.master = master;
             target.trackIndex = master ? -1 : trackIndex;
             target.builtin = true;
@@ -15287,6 +15198,7 @@ namespace rrs
             return false;
 
         PluginParameterTarget target;
+        pluginparam::fillTargetFromPersisted (*parsed, target);
         target.master = master;
         target.trackIndex = master ? -1 : trackIndex;
         target.builtin = false;
@@ -15299,6 +15211,45 @@ namespace rrs
         return true;
     }
 
+    namespace
+    {
+        /** One plugin's active automatable parameter carries a curve. */
+        bool pluginHasActiveAutomationCurve (te::Plugin& plugin)
+        {
+            for (auto* parameter : plugin.getAutomatableParameters())
+                if (parameter != nullptr && parameter->isParameterActive()
+                    && parameter->paramID.isNotEmpty() && parameter->hasAutomationPoints())
+                    return true;
+
+            return false;
+        }
+
+        /** Any non-protected effect plugin of a chain carries a parameter curve. */
+        bool listHasActiveAutomationCurve (te::PluginList& list)
+        {
+            for (auto* plugin : list)
+            {
+                if (plugin == nullptr || isProtectedPluginForAutomation (*plugin))
+                    continue;
+
+                if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                {
+                    if (external->isSynth() || external->desc.isInstrument)
+                        continue;
+                }
+                else if (plugin->isSynth())
+                {
+                    continue;
+                }
+
+                if (pluginHasActiveAutomationCurve (*plugin))
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
     bool Session::hasTrackPluginAutomationCurve (int trackIndex) const
     {
         auto* track = getTrack (trackIndex);
@@ -15306,28 +15257,7 @@ namespace rrs
         if (edit == nullptr || track == nullptr)
             return false;
 
-        for (auto* plugin : track->pluginList)
-        {
-            if (plugin == nullptr || isProtectedPluginForAutomation (*plugin))
-                continue;
-
-            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
-            {
-                if (external->isSynth() || external->desc.isInstrument)
-                    continue;
-            }
-            else if (plugin->isSynth())
-            {
-                continue;
-            }
-
-            for (auto* parameter : plugin->getAutomatableParameters())
-                if (parameter != nullptr && parameter->isParameterActive()
-                    && parameter->paramID.isNotEmpty() && parameter->hasAutomationPoints())
-                    return true;
-        }
-
-        return false;
+        return listHasActiveAutomationCurve (track->pluginList);
     }
 
     bool Session::hasMasterPluginAutomationCurve() const
@@ -15335,30 +15265,13 @@ namespace rrs
         if (edit == nullptr)
             return false;
 
-        for (auto* plugin : edit->getMasterPluginList())
-        {
-            if (plugin == nullptr || isProtectedPluginForAutomation (*plugin))
-                continue;
-
-            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
-            {
-                if (external->isSynth() || external->desc.isInstrument)
-                    continue;
-            }
-            else if (plugin->isSynth())
-            {
-                continue;
-            }
-
-            for (auto* parameter : plugin->getAutomatableParameters())
-                if (parameter != nullptr && parameter->isParameterActive()
-                    && parameter->paramID.isNotEmpty() && parameter->hasAutomationPoints())
-                    return true;
-        }
-
-        return false;
+        return listHasActiveAutomationCurve (edit->getMasterPluginList());
     }
 
+    // NOTE: deliberately different from `listHasActiveAutomationCurve`: this
+    // check does NOT filter protected nodes or instruments (the engine can record
+    // any active parameter), and asks for recording state rather than existing
+    // curve points.
     bool Session::isAnyTrackPluginParameterRecording (int trackIndex) const
     {
         auto* track = getTrack (trackIndex);

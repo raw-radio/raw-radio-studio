@@ -5249,7 +5249,8 @@ namespace rrs
                     plugin.pluginLabel = type != nullptr ? type->displayName : info.typeId;
                     plugin.isTarget = info.pluginIndex == target.pluginIndex
                                       && (target.typeId.isEmpty()
-                                          || info.typeId.equalsIgnoreCase (target.typeId));
+                                          || pluginparam::sameBuiltinIdentity (info.typeId,
+                                                                               target.typeId));
                     const auto params = master
                                             ? session.getMasterPluginAutomatableParameters (
                                                   true, info.pluginIndex)
@@ -5272,8 +5273,9 @@ namespace rrs
                     autolane::FxLabelPlugin plugin;
                     plugin.pluginLabel = fxwin::externalLabel (id.vendor, id.name);
                     plugin.isTarget = id.index == target.pluginIndex
-                                      && id.vendor.trim().equalsIgnoreCase (target.vendor.trim())
-                                      && id.name.trim().equalsIgnoreCase (target.name.trim());
+                                      && pluginparam::sameExternalIdentity (id.vendor, id.name,
+                                                                            target.vendor,
+                                                                            target.name);
                     const auto params = master
                                             ? session.getMasterPluginAutomatableParameters (
                                                   false, id.index)
@@ -5456,10 +5458,7 @@ namespace rrs
                 // P2-2d: master-plugin lane — mode selector always disabled and no
                 // live recording (`WR` never shown, P2-2b master write refusal).
                 cache.state.modeEditable = ! cache.fxMasterPlugin;
-                cache.state.recording = cache.fxActive
-                                            ? false
-                                            : session.isMasterAutomationRecording (
-                                                  cache.state.parameter);
+                cache.state.recording = laneRecordingNow (cache, true);
             }
             else
             {
@@ -5480,7 +5479,7 @@ namespace rrs
                                                               : configured);
                     cache.state.mode = Session::AutomationMode::read;
                     cache.state.modeEditable = false;
-                    cache.state.recording = false;
+                    cache.state.recording = laneRecordingNow (cache, false);
                 }
                 else
                 {
@@ -5490,12 +5489,7 @@ namespace rrs
                     cache.state.parameter = autolane::toParameter (effective);
                     cache.state.mode = session.getAutomationMode (selectedTrackIndex);
                     cache.state.modeEditable = true;
-                    cache.state.recording = cache.fxActive
-                                                ? session.isPluginParameterAutomationRecording (
-                                                      cache.fxTarget)
-                                                : session.isAutomationRecording (
-                                                      selectedTrackIndex,
-                                                      cache.state.parameter);
+                    cache.state.recording = laneRecordingNow (cache, false);
                 }
             }
 
@@ -5562,6 +5556,22 @@ namespace rrs
         automationCacheDirty = false;
     }
 
+    bool MainComponent::laneRecordingNow (const AutomationLaneCache& cache, bool master) const
+    {
+        if (master)
+            return cache.fxActive ? false
+                                  : session.isMasterAutomationRecording (
+                                        cache.state.parameter);
+
+        if (cache.state.isPair)
+            return false;
+
+        if (cache.fxActive)
+            return session.isPluginParameterAutomationRecording (cache.fxTarget);
+
+        return session.isAutomationRecording (cache.state.trackIndex, cache.state.parameter);
+    }
+
     void MainComponent::refreshAutomationLiveState()
     {
         if (anyExportBusy() || (trackLaneCache.rect.isEmpty() && masterLaneCache.rect.isEmpty()))
@@ -5603,23 +5613,11 @@ namespace rrs
                 return;
 
             if (isMaster)
-            {
                 cache.state.mode = session.getMasterAutomationMode();
-                cache.state.recording = cache.fxActive
-                                            ? false
-                                            : session.isMasterAutomationRecording (
-                                                  cache.state.parameter);
-            }
             else if (! cache.state.isPair)
-            {
                 cache.state.mode = session.getAutomationMode (cache.state.trackIndex);
-                cache.state.recording = cache.fxActive
-                                            ? session.isPluginParameterAutomationRecording (
-                                                  cache.fxTarget)
-                                            : session.isAutomationRecording (
-                                                  cache.state.trackIndex,
-                                                  cache.state.parameter);
-            }
+
+            cache.state.recording = laneRecordingNow (cache, isMaster);
 
             if (cache.state.recording)
                 anyLaneRecording = true;
@@ -5798,6 +5796,36 @@ namespace rrs
         }
     }
 
+    void MainComponent::showAutomationLane (bool master, int selectTrackIndex,
+                                            bool refreshCaches)
+    {
+        closeFxPicker();
+
+        if (master)
+            automationMasterLaneOpen = true;
+        else
+            automationLaneOpen = true;
+
+        clearAutomationSelection();
+        cancelAutomationDrag();
+
+        if (! master && selectTrackIndex >= 0)
+            selectTrack (selectTrackIndex);   // selects the track and clears the clip selection
+
+        if (refreshCaches)
+        {
+            automationCacheDirty = true;
+            refreshAutomationLaneCaches();
+        }
+
+        updateLaneScrollBar();
+        rebuildTrackLaneRects();
+        revealAutomationLaneRow (master);
+        syncMixerAutomationLaneState();
+        persistUiState();
+        repaint();
+    }
+
     void MainComponent::toggleAutomationLaneForTrack (int trackIndex)
     {
         if (anyExportBusy() || session.getEdit() == nullptr
@@ -5810,17 +5838,7 @@ namespace rrs
             return;
         }
 
-        closeFxPicker();
-        automationLaneOpen = true;
-        clearAutomationSelection();
-        cancelAutomationDrag();
-        selectTrack (trackIndex);   // selects the track, clears the clip selection, re-lays the lanes
-        updateLaneScrollBar();
-        rebuildTrackLaneRects();
-        revealAutomationLaneRow (false);
-        syncMixerAutomationLaneState();
-        persistUiState();
-        repaint();
+        showAutomationLane (false, trackIndex);
     }
 
     void MainComponent::toggleMasterAutomationLane()
@@ -5834,16 +5852,7 @@ namespace rrs
             return;
         }
 
-        closeFxPicker();
-        automationMasterLaneOpen = true;
-        clearAutomationSelection();
-        cancelAutomationDrag();
-        updateLaneScrollBar();
-        rebuildTrackLaneRects();
-        revealAutomationLaneRow (true);
-        syncMixerAutomationLaneState();
-        persistUiState();
-        repaint();
+        showAutomationLane (true);
     }
 
     void MainComponent::closeAutomationLane (bool master)
@@ -5880,11 +5889,7 @@ namespace rrs
         if (! a.paramID.equalsIgnoreCase (b.paramID))
             return false;
 
-        if (a.builtin)
-            return a.typeId.trim().equalsIgnoreCase (b.typeId.trim());
-
-        return a.vendor.trim().equalsIgnoreCase (b.vendor.trim())
-               && a.name.trim().equalsIgnoreCase (b.name.trim());
+        return pluginparam::sameIdentity (a, b);
     }
 
     void MainComponent::setAutomationParameter (bool master, autolane::LaneParam parameter)
@@ -5947,37 +5952,16 @@ namespace rrs
 
         if (master)
         {
-            automationMasterLaneOpen = true;
-            clearAutomationSelection();
-            cancelAutomationDrag();
-            closeFxPicker();
             setAutomationFxTarget (true, target);
-            updateLaneScrollBar();
-            rebuildTrackLaneRects();
-            revealAutomationLaneRow (true);
-            syncMixerAutomationLaneState();
-            persistUiState();
-            repaint();
+            showAutomationLane (true);
             return;
         }
 
         if (! juce::isPositiveAndBelow (trackIndex, session.getNumAudioTracks()))
             return;
 
-        if (automationFxPickerOpen)
-            closeFxPicker();
-
-        automationLaneOpen = true;
-        selectTrack (trackIndex);
-        clearAutomationSelection();
-        cancelAutomationDrag();
         setAutomationFxTarget (false, target);
-        updateLaneScrollBar();
-        rebuildTrackLaneRects();
-        revealAutomationLaneRow (false);
-        syncMixerAutomationLaneState();
-        persistUiState();
-        repaint();
+        showAutomationLane (false, trackIndex);
     }
 
     bool MainComponent::isAutomationLaneOpenForPluginParameter (
@@ -6232,15 +6216,8 @@ namespace rrs
     void MainComponent::chooseFxPickerTarget (const pluginparam::Target& target)
     {
         const bool master = automationFxPickerMaster;
-        closeFxPicker();
         setAutomationFxTarget (master, target);
-        cancelAutomationDrag();
-        clearAutomationSelection();
-        automationCacheDirty = true;
-        refreshAutomationLaneCaches();
-        syncMixerAutomationLaneState();
-        persistUiState();
-        repaint();
+        showAutomationLane (master, -1, /*refreshCaches*/ true);
     }
 
     juce::String MainComponent::formatAutomationReadout (bool master, float value)
@@ -6250,7 +6227,7 @@ namespace rrs
         if (! lane.fxActive)
             return autolane::formatPointValue (lane.state.parameter, value);
 
-        const int quantised = (int) std::lround ((double) value * 10000.0);
+        const int quantised = pluginparam::quantiseNormalised (value);
         const int rev = master ? automationMasterFxTargetRev : automationFxTargetRev;
 
         if (automationReadoutCache.master == master
