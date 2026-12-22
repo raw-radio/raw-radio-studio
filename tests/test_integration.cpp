@@ -58,6 +58,7 @@ int main (int argc, char** argv)
 #include "studio/PluginSettingsTransfer.h"
 #include "studio/MultitrackExport.h"
 #include "studio/RegionSceneController.h"
+#include "studio/RenderReport.h"
 #include "studio/RegionExport.h"
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
@@ -268,6 +269,39 @@ namespace
         dir.createDirectory();
         return dir;
     }
+
+    /** P4-1 RAII: installs/clears the WavExport background-measurement and
+        report-install test hooks on every exit path (including a failed REQUIRE
+        inside a test), so a broken test can never leak hooks into the next one. */
+    struct RenderTestHooksGuard
+    {
+        RenderTestHooksGuard()
+        {
+            rrs::WavExport::clearMeasureTestHooksForTests();
+            rrs::render_report::setFailSecondInstallForTests (false);
+        }
+
+        ~RenderTestHooksGuard()
+        {
+            rrs::WavExport::clearMeasureTestHooksForTests();
+            rrs::render_report::setFailSecondInstallForTests (false);
+        }
+
+        void setMeasureDelayMs (int totalDelayMs)
+        {
+            rrs::WavExport::setMeasureTestDelayMsForTests (totalDelayMs);
+        }
+
+        void setMeasureFailure (const juce::String& error)
+        {
+            rrs::WavExport::setMeasureTestFailureForTests (error);
+        }
+
+        void setFailReportInstall (bool shouldFail)
+        {
+            rrs::render_report::setFailSecondInstallForTests (shouldFail);
+        }
+    };
 
     /** Writes a valid 24-bit sine WAV (stereo by default; `numChannels` = 1 for
         a mono take) so an edit can reference it, or recovery can import it. */
@@ -17220,7 +17254,8 @@ TEST_CASE ("mastering render: LUFS target, true-peak ceiling and the render repo
         // Artificial slow-down so the test can observe the measuring stage while
         // continuously pumping the message loop (a synchronous measureFile in the
         // completion callback would freeze the loop and never show `measuring`).
-        rrs::WavExport::setMeasureTestDelayMsForTests (600);
+        RenderTestHooksGuard hooks;
+        hooks.setMeasureDelayMs (600);
 
         auto handle = rrs::WavExport::start (
             *session.getEdit(), bgDest,
@@ -17253,7 +17288,6 @@ TEST_CASE ("mastering render: LUFS target, true-peak ceiling and the render repo
 
         const auto finalStage = handle->getStage();
         handle.reset();
-        rrs::WavExport::clearMeasureTestHooksForTests();
 
         REQUIRE (st->finished.load());
         INFO (st->message.toStdString());
@@ -29025,7 +29059,8 @@ TEST_CASE ("mastering render: measurement failure writes an explicit report erro
     };
     const auto state = std::make_shared<State>();
 
-    rrs::WavExport::setMeasureTestFailureForTests ("injected measure failure");
+    RenderTestHooksGuard hooks;
+    hooks.setMeasureFailure ("injected measure failure");
 
     auto handle = rrs::WavExport::start (
         *session.getEdit(), dest,
@@ -29048,8 +29083,6 @@ TEST_CASE ("mastering render: measurement failure writes an explicit report erro
     CHECK (state->message.contains ("injected measure failure"));
     CHECK (handle->getStage() == rrs::WavRenderStage::failed);
     handle.reset();
-
-    rrs::WavExport::clearMeasureTestHooksForTests();
 
     // The WAV is installed and valid (a full render, never the old text).
     CHECK (dest.loadFileAsString().startsWith ("RIFF"));
@@ -29107,7 +29140,8 @@ TEST_CASE ("mastering render: cancel during measurement removes temp files and p
     const auto state = std::make_shared<State>();
 
     // Slow the engine measurement down so the test can cancel inside it.
-    rrs::WavExport::setMeasureTestDelayMsForTests (1500);
+    RenderTestHooksGuard hooks;
+    hooks.setMeasureDelayMs (1500);
 
     auto handle = rrs::WavExport::start (
         *session.getEdit(), dest,
@@ -29136,7 +29170,6 @@ TEST_CASE ("mastering render: cancel during measurement removes temp files and p
     CHECK (reportFile.loadFileAsString() == previousReport);
 
     handle->cancelAndWait();
-    rrs::WavExport::clearMeasureTestHooksForTests();
 
     CHECK (handle->getStage() == rrs::WavRenderStage::cancelled);
 
@@ -29153,6 +29186,151 @@ TEST_CASE ("mastering render: cancel during measurement removes temp files and p
     juce::Array<juce::File> leftovers;
     dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
     CHECK (leftovers.isEmpty());
+
+    handle.reset();
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+// P4-1 (FR-MST-6): installing the WAV and report is ONE transaction — if the
+// report install fails AFTER the WAV install, the new WAV is removed and the
+// previous destination + report are restored byte-for-byte (no new WAV paired
+// with a stale report), and the completion reports the failure.
+TEST_CASE ("mastering render: report install failure rolls back the WAV and preserves previous destination and report (P4-1)")
+{
+    auto dir = scratchDirectory ("mastering-report-install-rollback");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.6, 0.5f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Rollback.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    const auto dest = dir.getChildFile ("previous-master.wav");
+    const auto reportFile = rrs::WavExport::reportFileFor (dest);
+    const juce::String previousWav = "PREVIOUS MASTER - ROLLBACK ME";
+    const juce::String previousReport = "PREVIOUS REPORT - ROLLBACK ME";
+    REQUIRE (dest.replaceWithText (previousWav));
+    REQUIRE (reportFile.replaceWithText (previousReport));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String message;
+    };
+    const auto state = std::make_shared<State>();
+
+    RenderTestHooksGuard hooks;
+    hooks.setFailReportInstall (true);
+
+    auto handle = rrs::WavExport::start (
+        *session.getEdit(), dest,
+        [state] (bool ok, juce::File, juce::String text)
+        {
+            state->ok = ok;
+            state->message = text;
+            state->finished.store (true);
+        },
+        true, {}, rrs::defaultMastering());
+    REQUIRE (handle != nullptr);
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+    while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    REQUIRE (state->finished.load());
+    INFO (state->message.toStdString());
+    CHECK_FALSE (state->ok);
+    CHECK (state->message.contains ("injected report install failure"));
+    CHECK (handle->getStage() == rrs::WavRenderStage::failed);
+    handle.reset();
+
+    // Rollback: previous destination and report are byte-identical again.
+    CHECK (dest.loadFileAsString() == previousWav);
+    CHECK (reportFile.loadFileAsString() == previousReport);
+
+    juce::Array<juce::File> remnants;
+    dir.findChildFiles (remnants, juce::File::findFiles, false, "*.part-*");
+    dir.findChildFiles (remnants, juce::File::findFiles, false, "*.bak-*");
+    CHECK (remnants.isEmpty());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+// P4-1 (FR-EXP-1 / FR-MST-4): cancelling during the ENGINE render (not the
+// measurement) joins cleanly, removes temps, preserves the previous destination,
+// repeated cancelAndWait() is a safe no-op, and because the Handle is still alive
+// the queued completion restores the metronome (the liveness token is cleared
+// only on destruction, not on cancel).
+TEST_CASE ("mastering render: cancel during engine render removes temps, preserves destination and restores the metronome (P4-1)")
+{
+    auto dir = scratchDirectory ("mastering-cancel-render");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 30.0, 0.3f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("CancelRender.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    const auto dest = dir.getChildFile ("previous-master.wav");
+    const auto reportFile = rrs::WavExport::reportFileFor (dest);
+    REQUIRE (dest.replaceWithText ("PREVIOUS MASTER - CANCEL RENDER"));
+    REQUIRE (reportFile.replaceWithText ("PREVIOUS REPORT - CANCEL RENDER"));
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+    edit->clickTrackEnabled = true;
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String message;
+    };
+    const auto state = std::make_shared<State>();
+
+    auto handle = rrs::WavExport::start (
+        *edit, dest,
+        [state] (bool ok, juce::File, juce::String text)
+        {
+            state->ok = ok;
+            state->message = text;
+            state->finished.store (true);
+        },
+        true, {}, rrs::defaultMastering());
+    REQUIRE (handle != nullptr);
+
+    // Right after start the engine render is still in flight (30 s of audio).
+    CHECK (handle->getStage() == rrs::WavRenderStage::rendering);
+
+    handle->cancel();
+    handle->cancelAndWait();
+    handle->cancelAndWait();   // repeated cancelAndWait is a safe no-op
+
+    CHECK (handle->getStage() == rrs::WavRenderStage::cancelled);
+
+    for (int i = 0; i < 200 && ! state->finished.load(); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+    CHECK (state->finished.load());
+    CHECK_FALSE (state->ok);
+
+    // The Handle is still alive: the deferred metronome restore must have run.
+    CHECK (edit->clickTrackEnabled.get());
+
+    CHECK (dest.loadFileAsString() == "PREVIOUS MASTER - CANCEL RENDER");
+    CHECK (reportFile.loadFileAsString() == "PREVIOUS REPORT - CANCEL RENDER");
+
+    juce::Array<juce::File> remnants;
+    dir.findChildFiles (remnants, juce::File::findFiles, false, "*.part-*");
+    dir.findChildFiles (remnants, juce::File::findFiles, false, "*.bak-*");
+    CHECK (remnants.isEmpty());
 
     handle.reset();
 

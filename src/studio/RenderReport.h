@@ -102,4 +102,21 @@ namespace rrs::render_report
         any failure before the final rename (never truncated/partially written). */
     bool writeTextAtomically (const juce::File& destination, const juce::String& text,
                               juce::String& error);
+
+    /** Transactional install of TWO files (the rendered WAV and its report):
+        preflights both destinations, backs up any existing files to sibling
+        `*.bak-<uuid>` paths, installs `tempA` then `tempB`, and rolls BOTH back
+        (old files restored, newly installed files removed) if either install
+        fails. On success the backups are deleted. On failure the caller still
+        owns/cleans the remaining temp files; the previous destination/report are
+        never left half-replaced. */
+    bool installPairAtomically (const juce::File& tempA, const juce::File& destinationA,
+                                const juce::File& tempB, const juce::File& destinationB,
+                                juce::String& error);
+
+   #if RRS_STUDIO_TEST_HOOKS
+    /** Test hook: makes `installPairAtomically` fail after the first file was
+        installed (exercises the rollback path). Compiled in test targets only. */
+    void setFailSecondInstallForTests (bool shouldFail);
+   #endif
 }

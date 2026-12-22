@@ -194,6 +194,7 @@ namespace rrs
         std::atomic<RenderStage> stage { RenderStage::rendering };
         std::atomic<float> reportProgress { 0.0f };
         std::atomic<bool> cancelRequested { false };
+        /** Handle still alive (cleared in ~Handle only — NOT by cancel()). */
         std::atomic<bool> alive { true };
     };
 
@@ -213,16 +214,19 @@ namespace rrs
 
     WavExport::Handle::~Handle()
     {
+        // Liveness token = "the owning handle is gone", SEPARATE from cancel:
+        // only destruction invalidates the deferred metronome restore (a caller
+        // that merely cancels the export still gets its click state restored).
+        if (state != nullptr)
+            state->alive.store (false, std::memory_order_release);
+
         cancelAndWait();
     }
 
     void WavExport::Handle::cancel() noexcept
     {
         if (state != nullptr)
-        {
-            state->alive.store (false, std::memory_order_release);
             state->cancelRequested.store (true, std::memory_order_release);
-        }
 
         if (renderer != nullptr)
             renderer->cancel();
@@ -331,9 +335,11 @@ namespace rrs
                           bool suppressMetronome, RenderRange range, Mastering mastering)
     {
         // Shared control block + liveness token. The returned Handle owns it;
-        // cancelling the handle (explicitly or from its destructor) clears the
-        // token, so a queued metronome restore can never fire after the owning
-        // component has been torn down and re-enable/disable the click out of turn.
+        // DESTROYING the handle clears the token, so a queued metronome restore
+        // can never fire after the owning component has been torn down and
+        // re-enable/disable the click out of turn. Cancelling alone keeps the
+        // token: the completion still restores the click (FR-EXP-1: restoration
+        // happens on success, failure AND cancel while the handle is alive).
         auto state = std::make_shared<Handle::State>();
 
         // FR-EXP-1: `edit.clickTrackEnabled` is read live by the ClickNode while
@@ -705,17 +711,13 @@ namespace rrs
                 return;
             }
 
-            // Install the WAV atomically (held back until measurement + report are
-            // ready), then the report atomically.
-            if (! render_report::installAtomically (*tempFile, destinationCopy, ioError))
-            {
-                state->stage.store (RenderStage::failed);
-                deleteTempsNow();
-                finishOnMessageThread (false, ioError);
-                return;
-            }
-
-            if (! render_report::installAtomically (*tempReportFile, reportFileCopy, ioError))
+            // Install the WAV + report as ONE transaction: both old files are
+            // backed up first, then installed; if the report install fails after
+            // the WAV install, BOTH are rolled back (old destination/report restored,
+            // new WAV removed) — never a new WAV paired with a stale report.
+            if (! render_report::installPairAtomically (*tempFile, destinationCopy,
+                                                        *tempReportFile, reportFileCopy,
+                                                        ioError))
             {
                 state->stage.store (RenderStage::failed);
                 deleteTempsNow();

@@ -13395,6 +13395,14 @@ TEST_CASE ("master meter formatting: LUFS-M formatting and validity (P4-1)")
            <= masterMeterBlockHeight);
     CHECK (masterMeterLineHeight (0) == 8);
     CHECK (masterMeterLineHeight (20) == 8);
+
+    // Compact 220 px mixer panel budget for the master strip: the 45 px read-out
+    // still leaves a usable fader travel (strip padding 4+4, name 16, meter 45,
+    // buttons 20, ceiling 14, pan 18, gap 4, auto badge 14, level row 14).
+    const int masterFaderTravel = 220 - 10 * 2 - 22 - 4 * 2 - 16 - masterMeterBlockHeight
+                                  - 20 - 14 - 18 - 4 - 14 - levelReadoutHeight;
+    CHECK (masterFaderTravel == 25);
+    CHECK (masterFaderTravel > 2 * (int) faderEndInset);
 }
 
 // P4-1 (FR-MST-6): the render report model — ok/measured/measureError contract,
@@ -13473,6 +13481,9 @@ TEST_CASE ("render report: schema, measurement failure contract and atomic write
     CHECK_FALSE ((bool) prop (failureParsed, "ok"));
     CHECK (prop (failureParsed, "measured").isVoid());
     CHECK (prop (failureParsed, "measureError").toString() == "forced measure failure");
+    CHECK (failureText.contains ("\"measured\": null"));
+    CHECK_FALSE (failureText.contains ("\"integratedLufs\""));
+    CHECK_FALSE (successText.contains ("\"measured\": null"));
 
     // --- atomic write: temp + rename; previous report survives every failure --
     const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
@@ -13509,6 +13520,50 @@ TEST_CASE ("render report: schema, measurement failure contract and atomic write
     CHECK_FALSE (writeTextAtomically (blocker.getChildFile ("x.json"), "NOPE", error));
     CHECK (dest.loadFileAsString() == "THIRD REPORT");
 
+    // --- transactional pair install (WAV + report): success swaps both, a
+    //     preflight failure leaves both untouched ------------------------------
+    const auto destA = dir.getChildFile ("pair.wav");
+    const auto destB = dir.getChildFile ("pair.wav.report.json");
+    const auto tempA = tempSiblingFor (destA);
+    const auto tempB = tempSiblingFor (destB);
+    REQUIRE (destA.replaceWithText ("OLD A"));
+    REQUIRE (destB.replaceWithText ("OLD B"));
+    REQUIRE (writeTextToTempFile (tempA, "NEW A", error));
+    REQUIRE (writeTextToTempFile (tempB, "NEW B", error));
+
+    error.clear();
+    REQUIRE (installPairAtomically (tempA, destA, tempB, destB, error));
+    CHECK (destA.loadFileAsString() == "NEW A");
+    CHECK (destB.loadFileAsString() == "NEW B");
+    CHECK_FALSE (tempA.existsAsFile());
+    CHECK_FALSE (tempB.existsAsFile());
+
+    juce::Array<juce::File> pairLeftovers;
+    dir.findChildFiles (pairLeftovers, juce::File::findFiles, false, "*.bak-*");
+    CHECK (pairLeftovers.isEmpty());
+
+    // Missing second temp -> refused before touching either destination.
+    REQUIRE (destA.replaceWithText ("OLD A2"));
+    REQUIRE (destB.replaceWithText ("OLD B2"));
+    REQUIRE (writeTextToTempFile (tempA, "NEW A2", error));
+    error.clear();
+    CHECK_FALSE (installPairAtomically (tempA, destA, tempB, destB, error));
+    CHECK (error.isNotEmpty());
+    CHECK (destA.loadFileAsString() == "OLD A2");
+    CHECK (destB.loadFileAsString() == "OLD B2");
+    CHECK (tempA.existsAsFile());   // caller still cleans its temps
+
+    // Destination B is a directory -> preflight fails, both untouched.
+    const auto dirB = dir.getChildFile ("pair-dir");
+    REQUIRE (dirB.createDirectory());
+    error.clear();
+    CHECK_FALSE (installPairAtomically (tempA, destA, tempB, dirB, error));
+    CHECK (destA.loadFileAsString() == "OLD A2");
+    CHECK (dirB.isDirectory());
+    CHECK (tempA.existsAsFile());
+
+    tempA.deleteFile();
+    tempB.deleteFile();
     dir.deleteRecursively();
 }
 

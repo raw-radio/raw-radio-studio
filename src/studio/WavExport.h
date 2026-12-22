@@ -127,35 +127,44 @@ namespace rrs
 
             Owns the Tracktion renderer handle, a worker thread that measures the
             rendered temp WAV and writes the FR-MST-6 report OFF the message thread,
-            and a liveness token shared with any deferred completion work.
-            Cancelling the handle — including implicitly, from its destructor —
-            invalidates that token, so a metronome restore queued on the message
-            thread becomes a no-op once the owning component has been torn down.
-            Without it, a deferred restore could re-disable the click *after* the
-            component had already restored it (close-during-export). */
+            and a liveness token shared with any deferred completion work. The
+            token is cleared only when the Handle is DESTROYED (not on cancel): a
+            metronome restore queued on the message thread becomes a no-op once the
+            owning component has been torn down, so a deferred restore can never
+            re-disable the click *after* the component had already restored it
+            (close-during-export). A mere cancel() while the Handle is alive still
+            delivers the completion and restores the click (FR-EXP-1). */
         class Handle
         {
         public:
             ~Handle();
 
-            /** Cancels the render and the background measurement and invalidates
-                any pending deferred work. Does not block; the worker removes its
-                temp files as soon as it observes the cancel. */
+            /** Signals cancellation of the render and the background measurement;
+                does NOT join threads and does NOT block. Temp cleanup: the worker
+                deletes the temp WAV/report promptly if it is in the measuring
+                phase; during the engine render phase the temp WAV is removed by
+                `cancelAndWait()` / the destructor after the renderer has joined
+                (the renderer may still hold the writer). The Handle stays alive,
+                so a queued completion still restores the metronome. */
             void cancel() noexcept;
 
-            /** Cancels and joins the renderer + measurement worker threads, then
-                removes every temporary file (`*.part-*`). Safe to call repeatedly
-                and from the message thread (the renderer teardown runs there).
-                The previous destination/report files are never touched. */
+            /** Cancels, joins the renderer + measurement worker threads, removes
+                every temporary file (`*.part-*`, `*.bak-*` backups are handled by
+                the install transaction). Safe to call repeatedly and from the
+                message thread (the renderer teardown runs there). The previous
+                destination/report files are never touched. */
             void cancelAndWait();
 
-            /** Render progress in [0, 1]. */
+            /** Render progress in [0, 1] (the engine renderer's progress). */
             float getProgress() const;
 
             /** Lifecycle: rendering -> measuring -> done/failed/cancelled. */
             RenderStage getStage() const noexcept;
 
-            /** Background measurement progress in [0, 1] (0 before/after). */
+            /** Background measurement progress in [0, 1]: 0 before measuring,
+                measured fraction while measuring, 1.0 after a successful
+                measurement+install; on failure/cancel the last measured value is
+                left as-is (0 if the measurement never started). */
             float getReportProgress() const noexcept;
 
             /** Internal shared control block (defined in WavExport.cpp). */
