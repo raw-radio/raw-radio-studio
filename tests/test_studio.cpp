@@ -14892,6 +14892,13 @@ TEST_CASE ("automation lane model: plugin target clamp 0..1, persist round-trip,
         REQUIRE (decoded.has_value());
         CHECK (*decoded == "a-b_c.d 1%");
 
+        // Strict percent decoder: invalid UTF-8 (%FF) and NUL (%00) -> nullopt.
+        CHECK_FALSE (pluginparam::percentDecodeComponent ("%FF").has_value());
+        CHECK_FALSE (pluginparam::percentDecodeComponent ("a%00b").has_value());
+        CHECK_FALSE (pluginparam::percentDecodeComponent ("%E0%A4").has_value());
+        CHECK_FALSE (pluginparam::parsePersistedPluginTarget ("builtin:%FF:0:wet").has_value());
+        CHECK_FALSE (pluginparam::parsePersistedPluginTarget ("external:a:b:0:g%00").has_value());
+
         // Strict parser: garbage / wrong shape -> nullopt (target absent).
         for (const char* bad : { "", "builtin", "builtin:reverb:0", "builtin::0:wet",
                                  "builtin:reverb:-1:wet", "builtin:reverb:x:wet",
@@ -14916,13 +14923,33 @@ TEST_CASE ("automation lane model: plugin target clamp 0..1, persist round-trip,
         CHECK (pluginparam::formatPersistedPluginTarget (persisted)
                == "external:RAW%20Radio:RRS%20Test%20Auto%20Gain:2:gain");
 
+        // P2-2d m4: `fillTargetFromPersisted` copies only the identity — the
+        // persisted occurrence is NOT a chain index (pluginIndex stays -1).
         pluginparam::Target roundTrip;
         pluginparam::fillTargetFromPersisted (*parsedBuiltin, roundTrip);
         CHECK (roundTrip.builtin);
         CHECK (roundTrip.typeId == "reverb");
-        CHECK (roundTrip.pluginIndex == 0);
+        CHECK (roundTrip.pluginIndex == -1);
         CHECK (roundTrip.paramID == "wet level");
         CHECK (roundTrip.clipIndex == -1);
+
+        pluginparam::PersistedTarget occurrenceTwo;
+        occurrenceTwo.builtin = true;
+        occurrenceTwo.typeId = "reverb";
+        occurrenceTwo.occurrence = 2;
+        occurrenceTwo.paramId = "wet level";
+        const auto parsedOccurrenceTwo = pluginparam::parsePersistedPluginTarget (
+            pluginparam::formatPersistedPluginTarget (occurrenceTwo));
+        REQUIRE (parsedOccurrenceTwo.has_value());
+        CHECK (parsedOccurrenceTwo->occurrence == 2);
+
+        pluginparam::Target occurrenceTarget;
+        occurrenceTarget.pluginIndex = 7;
+        pluginparam::fillTargetFromPersisted (*parsedOccurrenceTwo, occurrenceTarget);
+        CHECK (occurrenceTarget.pluginIndex == -1);
+        CHECK (occurrenceTarget.builtin);
+        CHECK (occurrenceTarget.typeId == "reverb");
+        CHECK (occurrenceTarget.paramID == "wet level");
     }
 
     // --- epsilon + fallback readout ---------------------------------------------------
@@ -14930,6 +14957,12 @@ TEST_CASE ("automation lane model: plugin target clamp 0..1, persist round-trip,
     CHECK (pluginparam::valuesClose (0.5f, 0.5f + 1.0e-8f));
     CHECK_FALSE (pluginparam::valuesClose (0.5f, 0.5001f));
     CHECK_FALSE (pluginparam::valuesClose (std::numeric_limits<float>::quiet_NaN(), 0.0f));
+    // m6: infinities are never close — even to themselves / a finite value.
+    CHECK_FALSE (pluginparam::valuesClose (std::numeric_limits<float>::infinity(), 1.0f));
+    CHECK_FALSE (pluginparam::valuesClose (std::numeric_limits<float>::infinity(),
+                                           std::numeric_limits<float>::infinity()));
+    CHECK_FALSE (pluginparam::valuesClose (-std::numeric_limits<float>::infinity(),
+                                           -std::numeric_limits<float>::infinity()));
     CHECK (pluginparam::formatNormalizedFallback (0.37f) == "0.37");
     CHECK (pluginparam::formatNormalizedFallback (-1.0f) == "0.00");
     CHECK (pluginparam::formatNormalizedFallback (5.0f) == "1.00");
@@ -15095,6 +15128,80 @@ TEST_CASE ("automation lane model: plugin target clamp 0..1, persist round-trip,
     CHECK (labels[1] == "Vendor / Comp");
     CHECK (labels[2] == "Reverb (2)");
     CHECK (labels[3] == "Other");
+
+    // P2-2d m2: FX label two-pass resolution — both plugin orders (target plugin
+    // before and after the duplicate-name plugin), and same-plugin params never
+    // count as a duplicate across plugins.
+    {
+        autolane::FxLabelPlugin targetPlugin;
+        targetPlugin.pluginLabel = "Reverb";
+        targetPlugin.isTarget = true;
+        targetPlugin.parameters = { { "mix", "Mix" }, { "decay", "Decay" } };
+
+        autolane::FxLabelPlugin otherPlugin;
+        otherPlugin.pluginLabel = "Vendor / Comp";
+        otherPlugin.parameters = { { "threshold", "Decay" }, { "ratio", "Ratio" } };
+
+        // Target BEFORE the duplicate plugin.
+        {
+            juce::String name;
+            bool dup = false;
+            const auto label = fxPluginParamLabel ({ targetPlugin, otherPlugin }, "decay", &name,
+                                                   &dup);
+            CHECK (name == "Decay");
+            CHECK (dup);
+            CHECK (label == "Reverb - Decay");
+        }
+
+        // Target AFTER the duplicate plugin.
+        {
+            auto afterOther = otherPlugin;
+            afterOther.isTarget = true;
+            auto beforeTarget = targetPlugin;
+            beforeTarget.isTarget = false;
+
+            juce::String name;
+            bool dup = false;
+            const auto label = fxPluginParamLabel ({ beforeTarget, afterOther }, "threshold",
+                                                   &name, &dup);
+            CHECK (name == "Decay");
+            CHECK (dup);
+            CHECK (label == "Vendor / Comp - Decay");
+        }
+
+        // Same plugin exposing two params with the same display name is NOT a
+        // cross-plugin duplicate.
+        {
+            autolane::FxLabelPlugin selfDup;
+            selfDup.pluginLabel = "Reverb";
+            selfDup.isTarget = true;
+            selfDup.parameters = { { "decay", "Decay" }, { "decay2", "Decay" } };
+
+            juce::String name;
+            bool dup = false;
+            const auto label = fxPluginParamLabel ({ selfDup }, "decay", &name, &dup);
+            CHECK (name == "Decay");
+            CHECK_FALSE (dup);
+            CHECK (label == "Decay");
+        }
+
+        // Unique name -> plain parameter name; empty display name falls back to paramID.
+        {
+            juce::String name;
+            bool dup = true;
+            const auto label = fxPluginParamLabel ({ targetPlugin, otherPlugin }, "mix", &name,
+                                                   &dup);
+            CHECK (name == "Mix");
+            CHECK_FALSE (dup);
+            CHECK (label == "Mix");
+        }
+
+        autolane::FxLabelPlugin emptyName;
+        emptyName.pluginLabel = "Reverb";
+        emptyName.isTarget = true;
+        emptyName.parameters = { { "wet", "" } };
+        CHECK (fxPluginParamLabel ({ emptyName }, "wet") == "wet");
+    }
 
     // Scene/region change invalidates the lane cache (P2-2d follow-up).
     CHECK_FALSE (sceneChangeInvalidatesLaneCache (2, 2));
@@ -15271,14 +15378,14 @@ TEST_CASE ("ui text: automation lane strings fit their slots (P2-1d)")
 
 
 // P2-1d (M2) / P2-2d: the AUTO badge respects the B/FX minimum widths on narrow
-// strips; P2-2d raises the usable badge minimum to 24 px and hides it on strips
-// narrower than 62 px (incl. 54-61 px).
+// strips; P2-2d raises the usable badge minimum to 24 px and hides it only on
+// strips narrower than 54 px (24 + 2 + 12 + 2 + 14 = 54).
 TEST_CASE ("mixer layout: AUTO badge keeps B and FX minimums on narrow strips (P2-1d)")
 {
     using namespace rrs::mixer_layout;
 
     CHECK (autoBadgeMinWidth == 24);
-    CHECK (autoBadgeMinStripWidth == 62);
+    CHECK (autoBadgeMinStripWidth == 54);
 
     // P2-2d: one pass end never double-toasts `Auto_PassRecorded` within 300 ms.
     CHECK (shouldReportPassRecorded (0, 1000));
@@ -15287,7 +15394,7 @@ TEST_CASE ("mixer layout: AUTO badge keeps B and FX minimums on narrow strips (P
     CHECK_FALSE (shouldReportPassRecorded (1000, 1299));
     CHECK (shouldReportPassRecorded (1000, 1300));
 
-    for (const int width : { 38, 46, 50, 54, 60, 61 })
+    for (const int width : { 38, 46, 50 })
     {
         const juce::Rectangle<int> row { 0, 0, width, fxRowHeight };
         const auto layout = layoutTrackFxRow (row);
@@ -15300,7 +15407,7 @@ TEST_CASE ("mixer layout: AUTO badge keeps B and FX minimums on narrow strips (P
         CHECK (layout.bypass.getWidth() == layout.bypassWidth - 2);
         CHECK (layout.fx.getWidth() == layout.fxWidth - 2);
 
-        // Strips narrower than 62 px never show the badge (no 16-23 px half-badges).
+        // Strips narrower than 54 px never show the badge (no 16-23 px half-badges).
         CHECK (layout.autoWidth == 0);
         CHECK (layout.autoBadge.isEmpty());
 
@@ -15311,32 +15418,34 @@ TEST_CASE ("mixer layout: AUTO badge keeps B and FX minimums on narrow strips (P
         CHECK (layout.bypassWidth + fxRowGap + layout.fxWidth == width);
     }
 
-    // 62 px is the first strip width that fits a 24 px badge with B/FX minimums.
+    // 54 px (24 + 2 + 12 + 2 + 14): badge visible with B/FX minimums intact.
+    struct Expectation { int width; int autoWidth; int bypassWidth; int fxWidth; };
+    for (const auto& expected : { Expectation { 54, 24, 12, 14 },
+                                  Expectation { 60, 24, 12, 20 },
+                                  Expectation { 61, 24, 12, 21 },
+                                  Expectation { 70, 24, 14, 28 },
+                                  Expectation { 100, 33, 18, 45 } })
     {
-        const auto first = layoutTrackFxRow ({ 0, 0, 62, fxRowHeight });
-        CHECK (first.autoWidth == 24);
-        CHECK (first.bypassWidth >= bypassMinWidth);
-        CHECK (first.fxWidth >= fxMinWidth);
-        CHECK (first.autoBadge.getWidth() == first.autoWidth - 2);
-    }
+        const int width = expected.width;
+        const juce::Rectangle<int> row { 0, 0, width, fxRowHeight };
+        const auto layout = layoutTrackFxRow (row);
+        INFO ("fxRow width " << width << " auto " << layout.autoWidth << " bypass "
+                             << layout.bypassWidth << " fx " << layout.fxWidth);
 
-    // 70 px: 24 px badge, 14 px B, 28 px FX (sum: 24 + 2 + 14 + 2 + 28 = 70).
-    {
-        const auto medium = layoutTrackFxRow ({ 0, 0, 70, fxRowHeight });
-        CHECK (medium.autoWidth == 24);
-        CHECK (medium.bypassWidth == 14);
-        CHECK (medium.fxWidth == 28);
-        CHECK (medium.autoBadge.getWidth() == 22);
-        CHECK (medium.bypass.getWidth() == 12);
-        CHECK (medium.fx.getWidth() == 26);
+        CHECK (layout.autoWidth == expected.autoWidth);
+        CHECK (layout.bypassWidth == expected.bypassWidth);
+        CHECK (layout.fxWidth == expected.fxWidth);
+        CHECK (layout.autoWidth >= autoBadgeMinWidth);
+        CHECK (layout.bypassWidth >= bypassMinWidth);
+        CHECK (layout.fxWidth >= fxMinWidth);
+        CHECK (layout.autoBadge.getWidth() == layout.autoWidth - 2);
+        CHECK (layout.bypass.getWidth() == layout.bypassWidth - 2);
+        CHECK (layout.fx.getWidth() == layout.fxWidth - 2);
+        CHECK (layout.autoBadge.getRight() <= layout.fx.getX());
+        CHECK (layout.fx.getRight() <= layout.bypass.getX());
+        CHECK (layout.bypass.getRight() <= row.getRight());
+        CHECK (layout.autoWidth + fxRowGap + layout.bypassWidth + fxRowGap
+                   + layout.fxWidth
+               == width);
     }
-
-    // A wide strip keeps the full 24..34 px badge and the 12..18 px B chip.
-    const auto wide = layoutTrackFxRow ({ 0, 0, 100, fxRowHeight });
-    CHECK (wide.autoWidth == 33);
-    CHECK (wide.bypassWidth == 18);
-    CHECK (wide.fxWidth == 45);
-    CHECK (wide.autoBadge.getWidth() == 31);
-    CHECK (wide.bypass.getWidth() == 16);
-    CHECK (wide.fx.getWidth() == 43);
 }

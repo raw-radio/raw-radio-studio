@@ -106,6 +106,11 @@ namespace rrs
 
         bool hasRows() const noexcept { return ! rowsByIndex.empty(); }
 
+        // Test/diagnostic accessors (pure local state; no Session).
+        int rowCountForTest() const noexcept { return (int) rowsByIndex.size(); }
+        int highlightedIndexForTest() const noexcept { return highlighted; }
+        int scrollOffsetForTest() const noexcept { return scrollOffset; }
+
         int contentListHeight() const noexcept
         {
             int h = 0;

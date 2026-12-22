@@ -85,19 +85,22 @@ namespace rrs::mixer_layout
     //
     // The badge sits LEFT of the existing `B` (bypass) and `FX` chips in the 14 px
     // fxRow. P2-2d: the smallest usable badge is 24 px (16-23 px half-badges are
-    // never drawn); the badge is hidden on strips narrower than 62 px (incl. the
-    // 54-61 px range — B >= 12 / FX >= 14 keep their minimums) and the row's
-    // remaining space still reserves B/FX minimums. Compact strip: empty rect = not
-    // drawn/clicked. The caller applies `.reduced(1,1)` to the returned rectangles
-    // for both paint and hit-testing, so the click zones match what is drawn.
+    // never drawn); the badge is hidden on strips narrower than 54 px (24 + 2 + 12 +
+    // 2 + 14). B >= 12 / FX >= 14 keep their minimums. Compact strip: empty rect =
+    // not drawn/clicked. The caller applies `.reduced(1,1)` to the returned
+    // rectangles for both paint and hit-testing, so the click zones match what is
+    // drawn.
     inline constexpr int fxRowHeight = 14;
     inline constexpr int fxRowGap = 2;
     inline constexpr int autoBadgeMinWidth = 24;
     inline constexpr int autoBadgePreferredMinWidth = 24;
     inline constexpr int autoBadgeMaxWidth = 34;
-    inline constexpr int autoBadgeMinStripWidth = 62;
     inline constexpr int bypassMinWidth = 12;
     inline constexpr int fxMinWidth = 14;
+    // The AUTOMATION badge reserves 24 badge + 2 gap + B-min 12 + 2 gap + FX-min 14
+    // = 54 px; strips narrower than that hide the badge (B/FX keep their minimums).
+    inline constexpr int autoBadgeMinStripWidth = autoBadgeMinWidth + fxRowGap + bypassMinWidth
+                                                  + fxRowGap + fxMinWidth;
 
     struct TrackFxRowLayout
     {

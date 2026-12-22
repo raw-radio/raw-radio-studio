@@ -132,7 +132,19 @@ namespace rrs::pluginparam
         if (bytes.getSize() == 0)
             return juce::String();
 
-        return juce::String::fromUTF8 ((const char*) bytes.getData(), (int) bytes.getSize());
+        const auto* raw = (const char*) bytes.getData();
+        const auto size = (int) bytes.getSize();
+
+        // Reject NUL bytes (%00) and invalid UTF-8 sequences.
+        for (int i = 0; i < size; ++i)
+            if (raw[i] == 0)
+                return std::nullopt;
+
+        if (! juce::CharPointer_UTF8::isValidString (
+                (const juce::CharPointer_UTF8::CharType*) raw, size))
+            return std::nullopt;
+
+        return juce::String::fromUTF8 (raw, size);
     }
 
     /** Formats the persisted target string (ASCII, no spaces). Empty components are
@@ -178,13 +190,9 @@ namespace rrs::pluginparam
         if (text.isEmpty())
             return std::nullopt;
 
+        // Split manually (NOT `addTokens(..., "")`): an empty external vendor/name
+        // component (two consecutive ':') must be preserved.
         juce::StringArray parts;
-        parts.addTokens (text, ":", "");
-        parts.removeEmptyStrings (false);
-
-        // `addTokens(..., "")` drops empty tokens, so split manually to preserve the
-        // empty external vendor/name component.
-        parts.clear();
         int start = 0;
 
         for (int i = 0; i <= text.length(); ++i)
@@ -263,21 +271,28 @@ namespace rrs::pluginparam
         return out;
     }
 
+    /** Copies the identity fields of a persisted target into `out`. The persisted
+        component is a 0-based OCCURRENCE among same-typeId builtins (or the external
+        ordinal); it is NOT the chain index (`Target.pluginIndex` is the builtin's
+        index among all builtins). `out.pluginIndex` is left at -1 (unresolved) —
+        callers resolve it against the current chain (`Session::
+        resolvePersistedPluginParameterTarget`). */
     inline void fillTargetFromPersisted (const PersistedTarget& persisted, Target& out)
     {
         out.builtin = persisted.builtin;
         out.typeId = persisted.builtin ? persisted.typeId : juce::String();
         out.vendor = persisted.builtin ? juce::String() : persisted.vendor;
         out.name = persisted.builtin ? juce::String() : persisted.name;
-        out.pluginIndex = persisted.occurrence;
+        out.pluginIndex = -1;
         out.paramID = persisted.paramId;
         out.clipIndex = -1;
     }
 
-    /** Epsilon comparison for native plugin parameter values (static setter no-op). */
+    /** Epsilon comparison for native plugin parameter values (static setter no-op).
+        NaN and infinities are never "close" to anything (including themselves). */
     inline bool valuesClose (float a, float b) noexcept
     {
-        if (std::isnan (a) || std::isnan (b))
+        if (! std::isfinite (a) || ! std::isfinite (b))
             return false;
 
         if (a == b)

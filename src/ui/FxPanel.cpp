@@ -234,6 +234,12 @@ namespace rrs
             writing = writingToUse;
             badgeBusy = busyToUse;
             masterNoWrite = masterNoWriteToUse;
+
+            // P2-2d m7: the slider tooltip carries the master-plugin note too.
+            const auto tip = masterNoWrite
+                                 ? baseTooltip + "\n" + tr (TextKey::Auto_MasterPluginNoWrite)
+                                 : baseTooltip;
+            slider.setTooltip (tip);
             repaint();
         }
 
@@ -272,6 +278,26 @@ namespace rrs
                 onAutoClick();
         }
 
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const bool hover = hasBadge && ! badgeBusy && autoBadgeRect().contains (e.getPosition());
+
+            if (hover != badgeHover)
+            {
+                badgeHover = hover;
+                repaint();
+            }
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (badgeHover)
+            {
+                badgeHover = false;
+                repaint();
+            }
+        }
+
         void paint (juce::Graphics& g) override
         {
             g.setColour (brand::textPrimary);
@@ -287,21 +313,23 @@ namespace rrs
                 {
                     g.setColour (brand::record.withAlpha (0.22f));
                     g.fillRoundedRectangle (badgeRect, 3.0f);
-                    g.setColour (brand::record);
+                    g.setColour (badgeHover && ! badgeBusy ? brand::borderHover : brand::record);
                     g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
                 }
                 else if (armed)
                 {
                     g.setColour (brand::accentMuted);
                     g.fillRoundedRectangle (badgeRect, 3.0f);
-                    g.setColour (badgeBusy ? brand::border : brand::accent);
+                    g.setColour (badgeBusy ? brand::border
+                                           : (badgeHover ? brand::borderHover : brand::accent));
                     g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
                 }
                 else
                 {
                     g.setColour (brand::bgPanel);
                     g.fillRoundedRectangle (badgeRect, 3.0f);
-                    g.setColour (brand::border);
+                    g.setColour (badgeBusy ? brand::border
+                                           : (badgeHover ? brand::borderHover : brand::border));
                     g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
                 }
 
@@ -401,6 +429,7 @@ namespace rrs
         bool armed = false;
         bool writing = false;
         bool badgeBusy = false;
+        bool badgeHover = false;
         bool masterNoWrite = false;
 
         juce::Rectangle<int> labelBounds;
@@ -433,6 +462,7 @@ namespace rrs
             slider.setColour (juce::Slider::thumbColourId, brand::accent);
             slider.setColour (juce::Slider::trackColourId, brand::accent);
             slider.setColour (juce::Slider::backgroundColourId, brand::meterTrough);
+            slider.setTooltip (info.paramID);
             slider.onPress = [this]
             {
                 if (dragging)
@@ -508,6 +538,21 @@ namespace rrs
             repaint (readoutBounds);
         }
 
+        /** P2-2d m8: live-drag readout formatting cache (quantised 1e-4). Returns
+            true when the row should format a new readout string. */
+        bool prepareLiveReadout (float normalised)
+        {
+            const int quantised = (int) std::lround ((double) normalised * 10000.0);
+
+            if (quantised == lastLiveReadoutQuantised)
+                return false;
+
+            lastLiveReadoutQuantised = quantised;
+            return true;
+        }
+
+        void resetLiveReadoutCache() noexcept { lastLiveReadoutQuantised = -1; }
+
         const juce::String& getReadout() const noexcept { return readout; }
 
         void setAutomationState (bool hasBadgeToUse, bool armedToUse, bool writingToUse,
@@ -522,6 +567,14 @@ namespace rrs
             writing = writingToUse;
             badgeBusy = busyToUse;
             masterNoWrite = masterNoWriteToUse;
+
+            // P2-2d m7: slider tooltip carries the master-plugin note too.
+            juce::String tip = info.paramID;
+
+            if (masterNoWrite)
+                tip << "\n" << tr (TextKey::Auto_MasterPluginNoWrite);
+
+            slider.setTooltip (tip);
             repaint();
         }
 
@@ -571,21 +624,23 @@ namespace rrs
                 {
                     g.setColour (brand::record.withAlpha (0.22f));
                     g.fillRoundedRectangle (badgeRect, 3.0f);
-                    g.setColour (brand::record);
+                    g.setColour (badgeHover && ! badgeBusy ? brand::borderHover : brand::record);
                     g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
                 }
                 else if (armed)
                 {
                     g.setColour (brand::accentMuted);
                     g.fillRoundedRectangle (badgeRect, 3.0f);
-                    g.setColour (badgeBusy ? brand::border : brand::accent);
+                    g.setColour (badgeBusy ? brand::border
+                                           : (badgeHover ? brand::borderHover : brand::accent));
                     g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
                 }
                 else
                 {
                     g.setColour (brand::bgPanel);
                     g.fillRoundedRectangle (badgeRect, 3.0f);
-                    g.setColour (brand::border);
+                    g.setColour (badgeBusy ? brand::border
+                                           : (badgeHover ? brand::borderHover : brand::border));
                     g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
                 }
 
@@ -624,6 +679,26 @@ namespace rrs
                 onAutoClick();
         }
 
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const bool hover = hasBadge && ! badgeBusy && autoBadgeRect().contains (e.getPosition());
+
+            if (hover != badgeHover)
+            {
+                badgeHover = hover;
+                repaint();
+            }
+        }
+
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            if (badgeHover)
+            {
+                badgeHover = false;
+                repaint();
+            }
+        }
+
     private:
         Session::PluginParameterInfo info;
         pluginparam::Target target;
@@ -636,7 +711,9 @@ namespace rrs
         bool armed = false;
         bool writing = false;
         bool badgeBusy = false;
+        bool badgeHover = false;
         bool masterNoWrite = false;
+        int lastLiveReadoutQuantised = -1;
         juce::Rectangle<int> labelBounds;
         juce::Rectangle<int> readoutBounds;
         GuidanceSlider slider;
@@ -2124,18 +2201,25 @@ namespace rrs
         setStatus (tr (TextKey::Auto_MasterPluginNoWrite), false);
     }
 
-    bool FxPanel::beginRowGestureFor (const juce::String& paramId, bool external,
-                                      const pluginparam::Target& target)
+    FxPanel::RowGestureStart FxPanel::beginRowGestureFor (const juce::String& paramId,
+                                                          bool external,
+                                                          const pluginparam::Target& target)
     {
-        rowGestureActive = true;
-        rowGestureExternal = external;
+        rowGestureActive = false;
+        rowGestureExternal = false;
         rowGestureTarget = target;
         rowGestureParamId = paramId;
         rowGestureWrite = false;
-        rowGestureHintShown = false;
+        rowGestureRefused = false;
+        rowGestureStaticOpen = false;
 
         if (locked)
-            return false;
+        {
+            // Refused (render lock): never fall back to the static path.
+            rowGestureRefused = true;
+            rowGestureStart = RowGestureStart::refused;
+            return rowGestureStart;
+        }
 
         if (target.master)
         {
@@ -2143,11 +2227,19 @@ namespace rrs
                 && session.getMasterAutomationMode() != Session::AutomationMode::read)
                 reportMasterPluginNoWriteHint();
 
-            return false;
+            rowGestureActive = true;
+            rowGestureExternal = external;
+            rowGestureStart = RowGestureStart::staticPath;
+            return rowGestureStart;
         }
 
         if (source == fxwin::Source::Clip)
-            return false;
+        {
+            rowGestureActive = true;
+            rowGestureExternal = external;
+            rowGestureStart = RowGestureStart::staticPath;
+            return rowGestureStart;
+        }
 
         if (automation::writesOnValueChange (session.isPlaying(),
                                              session.getAutomationMode (trackIndex),
@@ -2157,42 +2249,94 @@ namespace rrs
 
             if (session.beginPluginAutomationWrite (target, error))
             {
+                rowGestureActive = true;
+                rowGestureExternal = external;
                 rowGestureWrite = true;
-                return true;
+                rowGestureStart = RowGestureStart::write;
+                return rowGestureStart;
             }
 
+            // P2-2d review B1: a refused write gesture (another pass open, resolve
+            // error, ...) MUST NOT fall through to the static setter/transaction —
+            // that would change the value and seal the other target's pass.
             setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed), true);
-            return false;
+            rowGestureRefused = true;
+            rowGestureStart = RowGestureStart::refused;
+            return rowGestureStart;
         }
 
         if (! session.isPlaying() && ! session.isRecording()
             && session.getAutomationMode (trackIndex) != Session::AutomationMode::read)
             reportNotPlayingHint();
 
-        return false;
+        rowGestureActive = true;
+        rowGestureExternal = external;
+        rowGestureStart = RowGestureStart::staticPath;
+        return rowGestureStart;
     }
 
     void FxPanel::beginParameterGesture (const juce::String& paramId)
     {
+        rowGestureActive = false;
+        rowGestureExternal = false;
+        rowGestureWrite = false;
+        rowGestureRefused = false;
+        rowGestureStaticOpen = false;
+        rowGestureParamId = paramId;
+        rowGestureStart = RowGestureStart::staticPath;
+
         pluginparam::Target target;
 
-        if (builtinAutomationTargetForParam (paramId, target)
-            && beginRowGestureFor (paramId, false, target))
-            return;   // write-on-move pass owns the gesture (no static transaction)
+        if (builtinAutomationTargetForParam (paramId, target))
+        {
+            const auto start = beginRowGestureFor (paramId, false, target);
+
+            if (start == RowGestureStart::write)
+                return;   // write-on-move pass owns the gesture (no static transaction)
+
+            if (start == RowGestureStart::refused)
+                return;   // refused: no static gesture/value change either
+        }
 
         if (paramClipScope)
             session.beginClipBuiltinPluginParameterGesture();
         else
             session.beginBuiltinParameterGesture();
+
+        rowGestureStaticOpen = true;
+        rowGestureActive = true;
     }
 
     void FxPanel::endParameterGesture (const juce::String& paramId)
     {
+        if (rowGestureRefused && paramId == rowGestureParamId)
+        {
+            // Refused gesture end: nothing was changed — just drop the flags and
+            // snap the row back to the live Session value.
+            rowGestureRefused = false;
+            rowGestureActive = false;
+            rowGestureWrite = false;
+            rowGestureExternal = false;
+            rowGestureStaticOpen = false;
+            rowGestureStart = RowGestureStart::staticPath;
+
+            if (isSelectedBuiltin())
+                updateParameterValues();
+            else
+                updateExternalParameterValues();
+
+            refreshAutomationRowStates();
+            return;
+        }
+
         if (rowGestureWrite && rowGestureActive && paramId == rowGestureParamId)
         {
             juce::String error;
             const bool ok = session.endPluginAutomationWrite (rowGestureTarget, error);
             rowGestureWrite = false;
+            rowGestureActive = false;
+            rowGestureExternal = false;
+            rowGestureStart = RowGestureStart::staticPath;
 
             if (! ok)
                 setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
@@ -2200,66 +2344,71 @@ namespace rrs
             else if (! session.isAutomationWriteActive())
                 setStatus (tr (TextKey::Auto_PassRecorded), false);
 
-            refreshAutomationRowStates();
+            updateParameterValues();
             updateExternalParameterValues();
+            refreshAutomationRowStates();
             return;
         }
 
         if (rowGestureExternal)
         {
+            if (! rowGestureActive || paramId != rowGestureParamId)
+            {
+                rowGestureExternal = false;
+                return;
+            }
+
             rowGestureActive = false;
+            rowGestureExternal = false;
+            rowGestureStart = RowGestureStart::staticPath;
 
-            if (rowGestureWrite)
-            {
-                juce::String error;
-                const bool ok = session.endPluginAutomationWrite (rowGestureTarget, error);
-                rowGestureWrite = false;
+            // Static external gesture: ONE setPluginParameterValue (one undo /
+            // save) for the whole drag, applied on release.
+            float value = 0.0f;
 
-                if (! ok)
-                    setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
-                                    true);
-                else if (! session.isAutomationWriteActive())
-                    setStatus (tr (TextKey::Auto_PassRecorded), false);
-            }
+            for (auto& row : externalParamRows)
+                if (row != nullptr && row->getParamId() == paramId)
+                {
+                    value = row->getDisplayedValue();
+                    break;
+                }
+
+            juce::String error;
+
+            if (! session.setPluginParameterValue (rowGestureTarget, value, error, true))
+                setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
+                                true);
             else
-            {
-                // Static external gesture: ONE setPluginParameterValue (one undo /
-                // save) for the whole drag, applied on release.
-                float value = 0.0f;
+                setStatus (juce::String(), false);
 
-                for (auto& row : externalParamRows)
-                    if (row != nullptr && row->getParamId() == paramId)
-                    {
-                        value = row->getDisplayedValue();
-                        break;
-                    }
+            updateExternalParameterValues();
+            refreshAutomationRowStates();
+            return;
+        }
 
-                juce::String error;
+        if (rowGestureStaticOpen && paramId == rowGestureParamId)
+        {
+            rowGestureStaticOpen = false;
+            rowGestureActive = false;
+            rowGestureStart = RowGestureStart::staticPath;
 
-                if (! session.setPluginParameterValue (rowGestureTarget, value, error, true))
-                    setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
-                                    true);
-                else
-                    setStatus (juce::String(), false);
-
-                updateExternalParameterValues();
-            }
+            if (paramClipScope)
+                session.endClipBuiltinPluginParameterGesture();
+            else
+                session.endBuiltinParameterGesture();
 
             refreshAutomationRowStates();
             return;
         }
 
-        if (paramClipScope)
-            session.endClipBuiltinPluginParameterGesture();
-        else
-            session.endBuiltinParameterGesture();
-
         rowGestureActive = false;
-        refreshAutomationRowStates();
     }
 
     void FxPanel::applyParameterLive (const juce::String& paramId, float raw)
     {
+        if (rowGestureRefused && paramId == rowGestureParamId)
+            return;
+
         if (rowGestureWrite && rowGestureActive && paramId == rowGestureParamId)
         {
             float normalised = 0.0f;
@@ -2303,6 +2452,15 @@ namespace rrs
 
     void FxPanel::applyParameterCommit (const juce::String& paramId, float raw)
     {
+        if (rowGestureRefused && paramId == rowGestureParamId)
+        {
+            updateParameterValues();
+            return;
+        }
+
+        if (rowGestureWrite && rowGestureActive && paramId == rowGestureParamId)
+            return;
+
         if (! isSelectedBuiltin())
             return;
 
@@ -2529,6 +2687,7 @@ namespace rrs
                     row->setDisplayedValue (fresh.normalizedValue);
 
                 const auto value = row->isDragging() ? displayed : fresh.normalizedValue;
+                row->resetLiveReadoutCache();
                 row->setReadout (
                     session.formatPluginParameterValue (row->getTarget(), value));
                 break;
@@ -2538,18 +2697,41 @@ namespace rrs
 
     void FxPanel::applyExternalParameterLive (const juce::String& paramId, float normalised)
     {
+        if (rowGestureRefused && paramId == rowGestureParamId)
+            return;
+
         if (rowGestureWrite && rowGestureActive && paramId == rowGestureParamId)
         {
             juce::String error;
 
             if (! session.updatePluginAutomationWrite (rowGestureTarget, normalised, error))
+            {
                 setErrorStatus (error.isNotEmpty() ? error : tr (TextKey::Auto_WriteFailed),
                                 true);
+                return;
+            }
+
+            // P2-2d m8: refresh the row readout during a live write drag (cached
+            // per 1e-4 value step, never formatted in paint()).
+            for (auto& row : externalParamRows)
+                if (row != nullptr && row->getParamId() == paramId
+                    && row->prepareLiveReadout (normalised))
+                {
+                    row->setReadout (session.formatPluginParameterValue (row->getTarget(),
+                                                                         normalised));
+                    break;
+                }
         }
     }
 
     void FxPanel::applyExternalParameterCommit (const juce::String& paramId, float normalised)
     {
+        if (rowGestureRefused && paramId == rowGestureParamId)
+        {
+            updateExternalParameterValues();
+            return;
+        }
+
         if (rowGestureWrite && rowGestureActive && paramId == rowGestureParamId)
             return;
 
@@ -5480,6 +5662,80 @@ namespace rrs
             }
 
         return false;
+    }
+
+    bool FxPanel::beginRowGestureForTest (const juce::String& paramID)
+    {
+        for (auto& row : paramRows)
+            if (row != nullptr && row->getParamKey() == paramID)
+            {
+                if (row->onGestureStart != nullptr)
+                    row->onGestureStart();
+
+                return true;
+            }
+
+        for (auto& row : externalParamRows)
+            if (row != nullptr && row->getParamId() == paramID)
+            {
+                if (row->onGestureStart != nullptr)
+                    row->onGestureStart();
+
+                return true;
+            }
+
+        return false;
+    }
+
+    void FxPanel::updateRowGestureForTest (const juce::String& paramID, float value)
+    {
+        for (auto& row : paramRows)
+            if (row != nullptr && row->getParamKey() == paramID)
+            {
+                if (row->onLiveValue != nullptr)
+                    row->onLiveValue (value);
+
+                return;
+            }
+
+        for (auto& row : externalParamRows)
+            if (row != nullptr && row->getParamId() == paramID)
+            {
+                if (row->onLiveValue != nullptr)
+                    row->onLiveValue (value);
+
+                return;
+            }
+    }
+
+    void FxPanel::endRowGestureForTest (const juce::String& paramID)
+    {
+        for (auto& row : paramRows)
+            if (row != nullptr && row->getParamKey() == paramID)
+            {
+                if (row->onGestureEnd != nullptr)
+                    row->onGestureEnd();
+
+                return;
+            }
+
+        for (auto& row : externalParamRows)
+            if (row != nullptr && row->getParamId() == paramID)
+            {
+                if (row->onGestureEnd != nullptr)
+                    row->onGestureEnd();
+
+                return;
+            }
+    }
+
+    void FxPanel::selectChainRowForTest (int row)
+    {
+        if (row < 0 || row >= (int) entries.size())
+            return;
+
+        selectedRow = row;
+        refresh();
     }
 
     bool FxPanel::hasExternalViewChipsForTest() const

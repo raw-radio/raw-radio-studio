@@ -12713,15 +12713,22 @@ namespace rrs
             return Session::AutomationMode::read;
         }
 
-        /** P2-2b: identity of a plugin write target (the optional plugin/typeId
-            strings are not part of the pass identity — the parameter is already
-            resolved when the pass is opened). */
+        /** P2-2b/P2-2d: identity of a plugin write target (the optional plugin/typeId
+            strings are part of the identity and compared trimmed/case-insensitively,
+            consistent with capture/parse/apply). */
         bool samePluginWriteTarget (const Session::PluginParameterTarget& a,
                                     const Session::PluginParameterTarget& b) noexcept
         {
-            return a.master == b.master && a.trackIndex == b.trackIndex
-                   && a.builtin == b.builtin && a.pluginIndex == b.pluginIndex
-                   && a.paramID == b.paramID && a.clipIndex == b.clipIndex;
+            if (a.master != b.master || a.trackIndex != b.trackIndex
+                || a.builtin != b.builtin || a.pluginIndex != b.pluginIndex
+                || a.paramID != b.paramID || a.clipIndex != b.clipIndex)
+                return false;
+
+            if (a.builtin)
+                return a.typeId.trim().equalsIgnoreCase (b.typeId.trim());
+
+            return a.vendor.trim().equalsIgnoreCase (b.vendor.trim())
+                   && a.name.trim().equalsIgnoreCase (b.name.trim());
         }
 
         /** Defined later in this file (P2-2a helper); forward-declared for the

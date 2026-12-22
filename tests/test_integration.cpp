@@ -85,6 +85,7 @@ int main (int argc, char** argv)
 #include "ui/FxPanel.h"
 #include "ui/InputsTracksPanel.h"
 #include "ui/RoutingListModel.h"
+#include "ui/AutomationFxPicker.h"
 #include "ui/AutomationLaneLayout.h"
 #include "ui/AutomationLaneModel.h"
 #include "ui/AutomationSnap.h"
@@ -36782,6 +36783,16 @@ TEST_CASE ("fx panel: plugin parameter rows expose AUTO/WR and open the lane tar
         CHECK (opened.typeId == "reverb");
         CHECK (opened.paramID == badgeParam);
 
+        // Bypassed builtin: no AUTO badge (UX §4.7.1).
+        REQUIRE (session.setBuiltinPluginEnabled (track, 0, false, error));
+        panel.refresh();
+
+        for (const auto& row : panel.getAutomationRowsForTest())
+            CHECK_FALSE (row.hasBadge);
+
+        REQUIRE (session.setBuiltinPluginEnabled (track, 0, true, error));
+        panel.refresh();
+
         // Clip scope: no AUTO badges (clip plugins are out of v1).
         panel.selectSourceForTest (fxwin::Source::Clip);
         panel.refresh();
@@ -37090,4 +37101,345 @@ TEST_CASE ("automation: lane cache invalidates after a scene with automation (P2
     REQUIRE (controller.setSceneModeEnabled (false, error));
     session.close();
     dir.deleteRecursively();
+}
+
+//==============================================================================
+// P2-2d review B1: a refused write gesture in an FX parameter row (another write
+// pass is open) must NOT fall back to the static setter/transaction — the target's
+// value stays unchanged, the open pass keeps its undo/save ownership, and the row
+// reports the Session error. Also covers P2-2b m2 (samePluginWriteTarget compares
+// typeId/vendor/name trimmed + case-insensitively).
+TEST_CASE ("automation: FxPanel row gesture refusal does not fall back to the static path (P2-2d)")
+{
+    using namespace rrs;
+
+    AutomationPlayRig rig ("automation-fx-row-refusal");
+    auto& pm = rig.audio->engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Auto Gain")
+            return std::make_unique<TestAutomationGainPlugin>();
+
+        return nullptr;
+    };
+    const auto gainDesc = automationGainDescription();
+    pm.knownPluginList.addType (gainDesc);
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 6.0);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+    REQUIRE (track >= 0);
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
+    REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+    REQUIRE (session.insertPlugin (track, gainDesc, -1));
+
+    const auto builtins = session.getTrackBuiltinPlugins (track);
+    REQUIRE (builtins.size() >= 2);
+
+    // B = the first builtin row (selected when the FX window opens); A = the other.
+    const auto& bInfo = builtins.front();
+    const auto& aInfo = builtins.back();
+    const auto bParams = session.getTrackPluginAutomatableParameters (track, true,
+                                                                      bInfo.pluginIndex);
+    const auto aParams = session.getTrackPluginAutomatableParameters (track, true,
+                                                                      aInfo.pluginIndex);
+    REQUIRE (! bParams.empty());
+    REQUIRE (! aParams.empty());
+
+    Session::PluginParameterTarget targetB;
+    targetB.trackIndex = track;
+    targetB.builtin = true;
+    targetB.typeId = bInfo.typeId;
+    targetB.pluginIndex = bInfo.pluginIndex;
+    targetB.paramID = bParams.front().paramID;
+    REQUIRE (session.hasPluginParameterTarget (targetB));
+
+    Session::PluginParameterTarget targetA;
+    targetA.trackIndex = track;
+    targetA.builtin = true;
+    targetA.typeId = aInfo.typeId;
+    targetA.pluginIndex = aInfo.pluginIndex;
+    targetA.paramID = aParams.front().paramID;
+    REQUIRE (session.hasPluginParameterTarget (targetA));
+
+    Session::PluginParameterTarget extTarget;
+    extTarget.trackIndex = track;
+    extTarget.builtin = false;
+    extTarget.vendor = "RAW Radio";
+    extTarget.name = "RRS Test Auto Gain";
+    extTarget.pluginIndex = 0;
+    extTarget.paramID = "gain";
+    REQUIRE (session.hasPluginParameterTarget (extTarget));
+
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    session.setPositionSeconds (0.6);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+
+    PluginHost host (rig.audio->engine());
+    FxPanel panel (session, host);
+    panel.resetForOpen();
+    panel.setTrack (track);
+    panel.refresh();
+
+    bool bRowVisible = false;
+
+    for (const auto& row : panel.getAutomationRowsForTest())
+        if (row.paramID == targetB.paramID)
+            bRowVisible = true;
+
+    REQUIRE (bRowVisible);
+
+    // Open a write pass on A and keep it open (touch: closes only on end).
+    REQUIRE (session.beginPluginAutomationWrite (targetA, error));
+    REQUIRE (session.isAutomationWriteActive());
+    REQUIRE (session.isPluginParameterAutomationRecording (targetA));
+
+    const auto bValueBefore = session.getPluginParameterAutomationValue (targetB);
+    const auto extValueBefore = session.getPluginParameterAutomationValue (extTarget);
+    const auto undoBefore = session.getUndoDescription();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    // --- B1 builtin row: refused begin must not start the static gesture ----------
+    REQUIRE (panel.beginRowGestureForTest (targetB.paramID));
+    CHECK (panel.getStatusIsErrorForTest());
+    CHECK (panel.getStatusTextForTest().contains ("already active"));
+
+    float targetNative = 0.0f;
+    REQUIRE (session.normalisedToNativePluginParameter (targetB, 0.1f, targetNative));
+    panel.updateRowGestureForTest (targetB.paramID, targetNative);
+    panel.endRowGestureForTest (targetB.paramID);
+
+    CHECK (session.getPluginParameterAutomationValue (targetB)
+           == doctest::Approx (bValueBefore).epsilon (0.0001));
+    CHECK (session.isAutomationWriteActive());
+    CHECK (session.isPluginParameterAutomationRecording (targetA));
+    CHECK (session.getUndoDescription() == undoBefore);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+    // --- B1 external row: same refusal path --------------------------------------
+    panel.selectChainRowForTest ((int) builtins.size());   // external is after builtins
+    CHECK (panel.hasExternalViewChipsForTest());
+
+    bool gainRowVisible = false;
+
+    for (const auto& row : panel.getAutomationRowsForTest())
+        if (row.external && row.paramID == "gain")
+            gainRowVisible = true;
+
+    REQUIRE (gainRowVisible);
+
+    REQUIRE (panel.beginRowGestureForTest ("gain"));
+    CHECK (panel.getStatusIsErrorForTest());
+    panel.updateRowGestureForTest ("gain", 0.7f);
+    panel.endRowGestureForTest ("gain");
+
+    CHECK (session.getPluginParameterAutomationValue (extTarget)
+           == doctest::Approx (extValueBefore).epsilon (0.0001));
+    CHECK (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == undoBefore);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+    // Close pass A: records normally as ONE "Automation pass" undo/save.
+    REQUIRE (session.updatePluginAutomationWrite (targetA, 0.3f, error));
+    rig.pump (2);
+    REQUIRE (session.updatePluginAutomationWrite (targetA, 0.6f, error));
+    rig.pump (2);
+    const auto savesBeforeEnd = session.getSaveInvocationCountForTest();
+    REQUIRE (session.endPluginAutomationWrite (targetA, error));
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeEnd + 1);
+    CHECK (session.getPluginParameterAutomationValue (targetB)
+           == doctest::Approx (bValueBefore).epsilon (0.0001));
+    CHECK (session.getPluginParameterAutomationValue (extTarget)
+           == doctest::Approx (extValueBefore).epsilon (0.0001));
+    session.stop();
+    rig.pump (3);
+
+    // --- m9: samePluginWriteTarget compares typeId / vendor+name trimmed + ignore-case
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    session.setPositionSeconds (0.5);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+
+    REQUIRE (session.beginPluginAutomationWrite (targetB, error));
+    auto variantB = targetB;
+    variantB.typeId = "  " + targetB.typeId.toUpperCase() + "  ";
+    // Same target identity (trimmed + case-insensitive): re-arm returns true instead
+    // of refusing with "already active".
+    CHECK (session.beginPluginAutomationWrite (variantB, error));
+    CHECK (error.isEmpty());
+    REQUIRE (session.endPluginAutomationWrite (variantB, error));
+    CHECK_FALSE (session.isAutomationWriteActive());
+
+    REQUIRE (session.beginPluginAutomationWrite (extTarget, error));
+    auto variantExt = extTarget;
+    variantExt.vendor = "  raw RADIO ";
+    variantExt.name = " rrs test auto gain ";
+    CHECK (session.beginPluginAutomationWrite (variantExt, error));
+    CHECK (error.isEmpty());
+    REQUIRE (session.endPluginAutomationWrite (variantExt, error));
+    CHECK_FALSE (session.isAutomationWriteActive());
+
+    // --- m12: successful write passes from FX rows (external + builtin) ----------
+    {
+        REQUIRE (panel.beginRowGestureForTest ("gain"));
+        CHECK (session.isAutomationWriteActive());
+        panel.updateRowGestureForTest ("gain", 0.8f);
+        rig.pump (2);
+        panel.updateRowGestureForTest ("gain", 0.9f);
+        rig.pump (2);
+        panel.endRowGestureForTest ("gain");
+        CHECK_FALSE (session.isAutomationWriteActive());
+        CHECK (session.getUndoDescription() == "Automation pass");
+        REQUIRE_FALSE (session.getPluginParameterAutomation (extTarget).empty());
+        CHECK_FALSE (panel.getStatusIsErrorForTest());
+    }
+
+    {
+        panel.selectChainRowForTest (0);   // builtin B row
+        panel.refresh();
+        float rawA = 0.0f;
+        float rawB = 0.0f;
+        REQUIRE (session.normalisedToNativePluginParameter (targetB, 0.4f, rawA));
+        REQUIRE (session.normalisedToNativePluginParameter (targetB, 0.6f, rawB));
+        REQUIRE (panel.beginRowGestureForTest (targetB.paramID));
+        CHECK (session.isAutomationWriteActive());
+        panel.updateRowGestureForTest (targetB.paramID, rawA);
+        rig.pump (2);
+        panel.updateRowGestureForTest (targetB.paramID, rawB);
+        rig.pump (2);
+        panel.endRowGestureForTest (targetB.paramID);
+        CHECK_FALSE (session.isAutomationWriteActive());
+        CHECK (session.getUndoDescription() == "Automation pass");
+        REQUIRE_FALSE (session.getPluginParameterAutomation (targetB).empty());
+        CHECK_FALSE (panel.getStatusIsErrorForTest());
+    }
+
+    session.stop();
+    rig.pump (3);
+
+    session.close();
+    pm.createPluginInstance = previousFactory;
+    rig.dir.deleteRecursively();
+}
+
+//==============================================================================
+// P2-2d m12: AutomationFxPicker local interaction — empty state, keyboard
+// navigation skipping group headers (rows only), scroll following the highlight,
+// Enter choosing the highlighted row and Esc closing.
+TEST_CASE ("automation fx picker: empty state, keyboard navigation, scroll and choose (P2-2d)")
+{
+    using namespace rrs;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    AutomationFxPicker picker;
+    picker.setSize (AutomationFxPicker::preferredWidth, picker.preferredHeight());
+
+    // Empty content: empty state with the documented height, no rows.
+    {
+        picker.setContent ({});
+        CHECK_FALSE (picker.hasRows());
+        CHECK (picker.rowCountForTest() == 0);
+        CHECK (picker.preferredHeight() == 2 * AutomationFxPicker::padding
+                                               + AutomationFxPicker::titleHeight + 48);
+
+        juce::String lastChosen;
+        bool closed = false;
+        picker.onChoose = [&lastChosen] (const pluginparam::Target& t) { lastChosen = t.paramID; };
+        picker.onClose = [&closed] { closed = true; };
+
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::downKey)));
+        CHECK (lastChosen.isEmpty());
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::returnKey)));
+        CHECK (lastChosen.isEmpty());
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::escapeKey)));
+        CHECK (closed);
+    }
+
+    // Many rows (content > 286 px viewport) -> max height 320, scroll follows.
+    {
+        std::vector<AutomationFxPicker::Group> groups;
+
+        for (int g = 0; g < 2; ++g)
+        {
+            AutomationFxPicker::Group group;
+            group.label = "Plugin " + juce::String (g + 1);
+
+            for (int r = 0; r < 12; ++r)
+            {
+                AutomationFxPicker::Row row;
+                row.label = "Param " + juce::String (g * 12 + r);
+                row.paramId = "p" + juce::String (g * 12 + r);
+                row.target.builtin = true;
+                row.target.typeId = "reverb";
+                row.target.pluginIndex = g;
+                row.target.paramID = row.paramId;
+                row.selected = (g == 0 && r == 0);
+                group.rows.push_back (row);
+            }
+
+            groups.push_back (std::move (group));
+        }
+
+        juce::String chosen;
+        bool closed = false;
+        picker.onChoose = [&chosen] (const pluginparam::Target& t) { chosen = t.paramID; };
+        picker.onClose = [&closed] { closed = true; };
+
+        picker.setContent (std::move (groups));
+        picker.setSize (AutomationFxPicker::preferredWidth, picker.preferredHeight());
+
+        CHECK (picker.hasRows());
+        CHECK (picker.rowCountForTest() == 24);
+        CHECK (picker.preferredHeight() == AutomationFxPicker::maxHeight);
+        CHECK (picker.highlightedIndexForTest() == 0);
+        CHECK (picker.scrollOffsetForTest() == 0);
+
+        // Down through the viewport scrolls the list; group headers are skipped
+        // (indexes are row-only 0..23).
+        for (int i = 0; i < 14; ++i)
+            CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::downKey)));
+
+        CHECK (picker.highlightedIndexForTest() == 14);
+        CHECK (picker.scrollOffsetForTest() > 0);
+
+        // Up moves one row back and keeps it visible.
+        const int scrollAt14 = picker.scrollOffsetForTest();
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::upKey)));
+        CHECK (picker.highlightedIndexForTest() == 13);
+        CHECK (picker.scrollOffsetForTest() <= scrollAt14);
+
+        // Clamp at the end and the start.
+        for (int i = 0; i < 50; ++i)
+            picker.handleKey (juce::KeyPress (juce::KeyPress::downKey));
+
+        CHECK (picker.highlightedIndexForTest() == 23);
+
+        for (int i = 0; i < 50; ++i)
+            picker.handleKey (juce::KeyPress (juce::KeyPress::upKey));
+
+        CHECK (picker.highlightedIndexForTest() == 0);
+        CHECK (picker.scrollOffsetForTest() <= 20);   // row 0 visible (header may scroll off)
+
+        // Enter chooses the highlighted row (p0); Esc closes without choosing.
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::returnKey)));
+        CHECK (chosen == "p0");
+
+        picker.handleKey (juce::KeyPress (juce::KeyPress::downKey));
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::escapeKey)));
+        CHECK (closed);
+        CHECK (chosen == "p0");
+    }
 }

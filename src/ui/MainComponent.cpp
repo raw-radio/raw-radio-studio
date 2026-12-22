@@ -412,8 +412,7 @@ namespace rrs
         {
             juce::String error;
             const bool ok = sceneController.setSceneModeEnabled (shouldEnable, error);
-            auto& laneDirty = automationCacheDirty;
-            laneDirty = true;   // P2-2d: a scene mode change (or restore) invalidates lane curve caches
+            automationCacheDirty = true;   // P2-2d: a scene mode change (or restore) invalidates lane curve caches
             if (ok)
                 scenesFollowRegionsRestored = false;
 
@@ -5236,28 +5235,7 @@ namespace rrs
         const auto fxLabelFor = [this] (bool master, int trackIndex,
                                         const pluginparam::Target& target) -> juce::String
         {
-            auto paramName = target.paramID;
-            juce::String pluginLabel;
-            bool duplicateName = false;
-
-            const auto inspect = [&] (const juce::String& label,
-                                      const std::vector<Session::PluginParameterInfo>& params,
-                                      bool isTargetPlugin)
-            {
-                for (const auto& info : params)
-                {
-                    const auto name = info.name.isNotEmpty() ? info.name : info.paramID;
-
-                    if (isTargetPlugin && info.paramID == target.paramID)
-                        paramName = name;
-
-                    if (! isTargetPlugin && name == paramName)
-                        duplicateName = true;
-                }
-
-                if (isTargetPlugin && pluginLabel.isEmpty())
-                    pluginLabel = label;
-            };
+            std::vector<autolane::FxLabelPlugin> plugins;
 
             if (target.builtin)
             {
@@ -5267,16 +5245,21 @@ namespace rrs
                 for (const auto& info : builtins)
                 {
                     const auto* type = rrs::builtin::find (info.typeId);
-                    const auto label = type != nullptr ? type->displayName : info.typeId;
-                    const bool samePlugin = info.pluginIndex == target.pluginIndex
-                                            && (target.typeId.isEmpty()
-                                                || info.typeId.equalsIgnoreCase (target.typeId));
-                    inspect (label,
-                             master ? session.getMasterPluginAutomatableParameters (
-                                          true, info.pluginIndex)
-                                    : session.getTrackPluginAutomatableParameters (
-                                          trackIndex, true, info.pluginIndex),
-                             samePlugin);
+                    autolane::FxLabelPlugin plugin;
+                    plugin.pluginLabel = type != nullptr ? type->displayName : info.typeId;
+                    plugin.isTarget = info.pluginIndex == target.pluginIndex
+                                      && (target.typeId.isEmpty()
+                                          || info.typeId.equalsIgnoreCase (target.typeId));
+                    const auto params = master
+                                            ? session.getMasterPluginAutomatableParameters (
+                                                  true, info.pluginIndex)
+                                            : session.getTrackPluginAutomatableParameters (
+                                                  trackIndex, true, info.pluginIndex);
+
+                    for (const auto& p : params)
+                        plugin.parameters.emplace_back (p.paramID, p.name);
+
+                    plugins.push_back (std::move (plugin));
                 }
             }
             else
@@ -5286,23 +5269,25 @@ namespace rrs
 
                 for (const auto& id : externals)
                 {
-                    const auto label = fxwin::externalLabel (id.vendor, id.name);
-                    const bool samePlugin = id.index == target.pluginIndex
-                                            && id.vendor.trim().equalsIgnoreCase (target.vendor.trim())
-                                            && id.name.trim().equalsIgnoreCase (target.name.trim());
-                    inspect (label,
-                             master ? session.getMasterPluginAutomatableParameters (
-                                          false, id.index)
-                                    : session.getTrackPluginAutomatableParameters (
-                                          trackIndex, false, id.index),
-                             samePlugin);
+                    autolane::FxLabelPlugin plugin;
+                    plugin.pluginLabel = fxwin::externalLabel (id.vendor, id.name);
+                    plugin.isTarget = id.index == target.pluginIndex
+                                      && id.vendor.trim().equalsIgnoreCase (target.vendor.trim())
+                                      && id.name.trim().equalsIgnoreCase (target.name.trim());
+                    const auto params = master
+                                            ? session.getMasterPluginAutomatableParameters (
+                                                  false, id.index)
+                                            : session.getTrackPluginAutomatableParameters (
+                                                  trackIndex, false, id.index);
+
+                    for (const auto& p : params)
+                        plugin.parameters.emplace_back (p.paramID, p.name);
+
+                    plugins.push_back (std::move (plugin));
                 }
             }
 
-            if (duplicateName && pluginLabel.isNotEmpty())
-                return pluginLabel + " - " + paramName;
-
-            return paramName;
+            return autolane::fxPluginParamLabel (plugins, target.paramID);
         };
 
         const auto params = automationStackParams();
@@ -6029,6 +6014,9 @@ namespace rrs
         {
             for (const auto& info : session.getMasterBuiltinPlugins())
             {
+                if (! info.enabled)
+                    continue;
+
                 const auto params = session.getMasterPluginAutomatableParameters (true,
                                                                                   info.pluginIndex);
 
@@ -6057,7 +6045,7 @@ namespace rrs
 
             for (const auto& id : session.getMasterPlugins())
             {
-                if (id.missing || id.isInstrument)
+                if (! id.enabled || id.missing || id.isInstrument)
                     continue;
 
                 const auto params = session.getMasterPluginAutomatableParameters (false,
@@ -6090,6 +6078,9 @@ namespace rrs
         {
             for (const auto& info : session.getTrackBuiltinPlugins (selectedTrackIndex))
             {
+                if (! info.enabled)
+                    continue;
+
                 const auto params = session.getTrackPluginAutomatableParameters (
                     selectedTrackIndex, true, info.pluginIndex);
 
@@ -6118,7 +6109,7 @@ namespace rrs
 
             for (const auto& id : session.getTrackPlugins (selectedTrackIndex))
             {
-                if (id.missing || id.isInstrument)
+                if (! id.enabled || id.missing || id.isInstrument)
                     continue;
 
                 const auto params = session.getTrackPluginAutomatableParameters (
@@ -6168,9 +6159,10 @@ namespace rrs
         if (anchor.isEmpty())
             anchor = lane.rect;
 
-        const int w = juce::jmin (AutomationFxPicker::preferredWidth,
-                                  AutomationFxPicker::maxWidth,
-                                  juce::jmax (160, getWidth() - 8));
+        const int w = juce::jlimit (AutomationFxPicker::minWidth, AutomationFxPicker::maxWidth,
+                                    juce::jmin (AutomationFxPicker::preferredWidth,
+                                                juce::jmax (AutomationFxPicker::minWidth,
+                                                            getWidth() - 8)));
         const int h = automationFxPicker.preferredHeight();
         int x = anchor.getX();
         int y = anchor.getBottom() + 2;
@@ -6207,7 +6199,7 @@ namespace rrs
         const pluginparam::Target* selected = lane.fxActive ? &lane.fxTarget : nullptr;
         pluginparam::Target savedTarget;
 
-        if (selected == nullptr && lane.fxConfigured)
+        if (selected == nullptr)
         {
             const auto& raw = master ? automationMasterFxTarget : automationFxTarget;
 

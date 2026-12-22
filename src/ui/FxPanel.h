@@ -222,6 +222,12 @@ namespace rrs
         std::vector<AutomationRowInfo> getAutomationRowsForTest() const;
         /** P2-2d: triggers the same action as clicking a row's AUTO badge. */
         bool triggerAutomationBadgeForTest (const juce::String& paramID);
+        /** P2-2d B1: drives the same row-gesture callbacks as the slider drag
+            (builtin value is native raw; external value is normalised). */
+        bool beginRowGestureForTest (const juce::String& paramID);
+        void updateRowGestureForTest (const juce::String& paramID, float value);
+        void endRowGestureForTest (const juce::String& paramID);
+        void selectChainRowForTest (int row);
         bool hasExternalViewChipsForTest() const;
         bool isExternalAutomationViewForTest() const { return showingExternalAutomation(); }
         void setExternalAutomationViewForTest (bool automation);
@@ -278,8 +284,9 @@ namespace rrs
         void refreshAutomationRowStates();
         void applyExternalParameterLive (const juce::String& paramId, float normalised);
         void applyExternalParameterCommit (const juce::String& paramId, float normalised);
-        bool beginRowGestureFor (const juce::String& paramId, bool external,
-                                 const pluginparam::Target& target);
+        enum class RowGestureStart { write, staticPath, refused };
+        RowGestureStart beginRowGestureFor (const juce::String& paramId, bool external,
+                                            const pluginparam::Target& target);
         void endRowGestureFor (const juce::String& paramId);
         void openLaneForAutomationTarget (const pluginparam::Target& target);
         bool builtinAutomationTargetForParam (const juce::String& paramId,
@@ -461,11 +468,12 @@ namespace rrs
         std::vector<Session::PluginParameterInfo> builtinAutomatable;
         pluginparam::Target rowGestureTarget;
         juce::String rowGestureParamId;
+        RowGestureStart rowGestureStart = RowGestureStart::staticPath;
         bool rowGestureActive = false;
         bool rowGestureExternal = false;
         bool rowGestureWrite = false;
-        bool rowGestureHintShown = false;
-        bool rowGestureStaticMasterHintShown = false;
+        bool rowGestureRefused = false;
+        bool rowGestureStaticOpen = false;
         juce::int64 lastFxNotPlayingHintMs = 0;
         pluginparam::Target lastOpenedAutomationTarget;
         bool openedAutomationTargetValid = false;

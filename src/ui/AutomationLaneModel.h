@@ -136,6 +136,83 @@ namespace rrs::autolane
         return out;
     }
 
+    /** P2-2d m2: two-pass FX label resolution for the lane gutter / picker:
+        pass 1 finds the target parameter's display name (fallback paramID), pass 2
+        scans OTHER plugins for a parameter with the same display name -> duplicate
+        (<plugin> - <param>). Pure so both plugin orders are unit-testable. */
+    struct FxLabelPlugin
+    {
+        juce::String pluginLabel;
+        bool isTarget = false;
+        // (paramID, display name) pairs in catalogue order.
+        std::vector<std::pair<juce::String, juce::String>> parameters;
+    };
+
+    inline juce::String fxPluginParamLabel (const std::vector<FxLabelPlugin>& plugins,
+                                            const juce::String& targetParamId,
+                                            juce::String* paramNameOut = nullptr,
+                                            bool* duplicateOut = nullptr)
+    {
+        juce::String paramName = targetParamId;
+        juce::String targetPluginLabel;
+        bool foundTarget = false;
+
+        // Pass 1: target parameter name + plugin label.
+        for (const auto& plugin : plugins)
+        {
+            if (! plugin.isTarget)
+                continue;
+
+            targetPluginLabel = plugin.pluginLabel;
+
+            for (const auto& entry : plugin.parameters)
+                if (entry.first == targetParamId)
+                {
+                    paramName = entry.second.isNotEmpty() ? entry.second : entry.first;
+                    foundTarget = true;
+                    break;
+                }
+
+            break;
+        }
+
+        juce::ignoreUnused (foundTarget);
+
+        // Pass 2: any OTHER plugin exposing a parameter with the same display name.
+        bool duplicate = false;
+
+        for (const auto& plugin : plugins)
+        {
+            if (plugin.isTarget)
+                continue;
+
+            for (const auto& entry : plugin.parameters)
+            {
+                const auto name = entry.second.isNotEmpty() ? entry.second : entry.first;
+
+                if (name == paramName)
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+
+            if (duplicate)
+                break;
+        }
+
+        if (paramNameOut != nullptr)
+            *paramNameOut = paramName;
+
+        if (duplicateOut != nullptr)
+            *duplicateOut = duplicate;
+
+        if (duplicate && targetPluginLabel.isNotEmpty())
+            return targetPluginLabel + " - " + paramName;
+
+        return paramName;
+    }
+
     /** P2-2d: a scene/region switch (or applying a scene) invalidates the open
         lane cache even when no explicit session change notification arrived. */
     inline bool sceneChangeInvalidatesLaneCache (int previousRegionId,
