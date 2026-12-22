@@ -1521,9 +1521,10 @@ namespace rrs
         // `Track::automationMode` with its volume/pan (the engine stores the mode per
         // track and `te::getAutomationMode(parameter)` resolves it via the owner
         // track); there is no per-plugin mode. Master-chain plugin parameters support
-        // reading/writing curves here, but master plugin mode / write-on-move is NOT
-        // supported yet (P2-2b): this API adds no write mode for plugin parameters and
-        // never touches the master track's mode.
+        // reading/writing curves here, but master plugin write-on-move is refused
+        // (`Master plugin parameters do not support write-on-move.`, P2-2b): a master
+        // plugin curve is read/rendered/recipe-only and never changes the master
+        // track's mode. Write-on-move for track plugins is in the P2-2b block below.
         //
         // Limits: at most `pluginparam::maxPoints` (10 000) points per curve. An
         // empty list in `setPluginParameterAutomation` clears the curve.
@@ -1755,6 +1756,55 @@ namespace rrs
             open until the transport stops. */
         bool endAutomationWrite (AutomationScope scope, int trackIndex,
                                  AutomationParameter parameter, juce::String& error);
+
+        // --- P2-2b: plugin parameter write-on-move (FR-AUT-8 phase 2) -------------
+        //
+        // Track effects (built-in or hosted external, including return/bus tracks)
+        // write through the same ONE "Automation pass" transaction as volume/pan:
+        // `beginPluginAutomationWrite` opens/joins the pass, `updatePluginAutomationWrite`
+        // sends NORMALISED 0..1 values through the engine's AutomatableParameter
+        // (`parameterChangeGestureBegin/End` + `setParameter(native)` via
+        // `pluginparam::normalisedToNative`; the engine's AutomationRecordManager
+        // flushes the points at 10 Hz), `endPluginAutomationWrite` ends the gesture
+        // and seals touch/write passes (latch keeps the pass open until transport
+        // stop). Track plugin parameters share `Track::automationMode` with the
+        // track's volume/pan; `read` and non-playing transports refuse. A linked-pair
+        // member's plugin parameters are ALLOWED (the pair API covers only
+        // volume/pan). Master plugin parameters refuse write-on-move with
+        // `Master plugin parameters do not support write-on-move.`; clip plugins,
+        // instruments and protected nodes refuse with the P2-2a resolution errors.
+        // Empty passes leave no undo step and no save; `persist=false` records live
+        // (one undo step) but never saves. While `isRecording()` (a take rolls) or
+        // during an offline render the write API is refused.
+
+        /** Starts (or joins an open auto-punch-in pass for) a write-on-move gesture
+            for `target`'s plugin parameter. Refused when: no session, master target,
+            unresolved parameter (clip/instrument/protected/missing), a take is
+            recording, transport not playing, offline rendering, `Read` mode, or an
+            open pass/gesture belongs to another target. Opens the ONE transaction
+            "Automation pass" and calls `parameterChangeGestureBegin`. */
+        bool beginPluginAutomationWrite (const PluginParameterTarget& target,
+                                         juce::String& error, bool persist = true);
+
+        /** Sends a NORMALISED 0..1 value for the open plugin gesture (finite and
+            0..1 checked; outside range is refused). Message thread only; records into
+            the open "Automation pass" (no save/restart/refresh here). */
+        bool updatePluginAutomationWrite (const PluginParameterTarget& target,
+                                          float normalisedValue, juce::String& error);
+
+        /** Ends the open plugin gesture; touch/write punch out and the pass is sealed
+            (one save when `persist` and something was recorded); latch (or another
+            parameter still auto-punching) keeps the pass open until transport stop. */
+        bool endPluginAutomationWrite (const PluginParameterTarget& target,
+                                       juce::String& error);
+
+        /** True while the engine reports this plugin parameter as recording
+            automation (write pass in progress). */
+        bool isPluginParameterAutomationRecording (const PluginParameterTarget& target) const;
+
+        /** Current live value of the plugin parameter as NORMALISED 0..1 (0 when the
+            target does not resolve). */
+        float getPluginParameterAutomationValue (const PluginParameterTarget& target) const;
 
         /** True while a write pass (gesture or Write play-start punch-in) is open. */
         bool isAutomationWriteActive() const noexcept { return automationPass.active; }
@@ -3261,15 +3311,19 @@ namespace rrs
         bool isOffsetGestureActiveFor (AutomationScope scope, int trackIndex,
                                        AutomationParameter parameter) const noexcept;
 
-        /** P2-1b: the open automation write pass (FR-AUT-4/5). One pass = one undo
-            transaction ("Automation pass"); `autoPunchIn` = opened at play start for
-            Write-mode targets that already have curves (engine `punchInWriteParams`
-            for tracks; master parameters have no owner track in the engine, so the
-            Session opens their gesture right after play starts). */
+        /** P2-1b/P2-2b: the open automation write pass (FR-AUT-4/5). One pass = one
+            undo transaction ("Automation pass"); `autoPunchIn` = opened at play start
+            for Write-mode targets that already have curves (engine `punchInWriteParams`
+            for tracks and their effect plugins; master parameters have no owner track
+            in the engine, so the Session opens their gesture right after play starts).
+            A plugin pass sets `plugin = true` and identifies its target in
+            `pluginTarget`; `scope`/`parameter` stay volume/pan-only there. */
         struct AutomationWritePass
         {
             bool active = false;
             bool autoPunchIn = false;
+            bool plugin = false;          ///< P2-2b: a plugin-parameter pass (track effect)
+            PluginParameterTarget pluginTarget; ///< valid when `plugin`
             AutomationScope scope = AutomationScope::track;
             int trackIndex = -1;
             AutomationParameter parameter = AutomationParameter::Volume;

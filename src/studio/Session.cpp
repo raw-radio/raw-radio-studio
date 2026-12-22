@@ -12646,6 +12646,21 @@ namespace rrs
 
             return Session::AutomationMode::read;
         }
+
+        /** P2-2b: identity of a plugin write target (the optional plugin/typeId
+            strings are not part of the pass identity — the parameter is already
+            resolved when the pass is opened). */
+        bool samePluginWriteTarget (const Session::PluginParameterTarget& a,
+                                    const Session::PluginParameterTarget& b) noexcept
+        {
+            return a.master == b.master && a.trackIndex == b.trackIndex
+                   && a.builtin == b.builtin && a.pluginIndex == b.pluginIndex
+                   && a.paramID == b.paramID && a.clipIndex == b.clipIndex;
+        }
+
+        /** Defined later in this file (P2-2a helper); forward-declared for the
+            play-start punch-in scan. */
+        bool isProtectedPluginForAutomation (te::Plugin& plugin);
     }
 
     Session::AutomationMode Session::automationModeFor (AutomationScope scope, int trackIndex) const
@@ -12848,19 +12863,60 @@ namespace rrs
             if (track == nullptr)
                 continue;
 
-            auto* volume = track->getVolumePlugin();
-
-            if (volume == nullptr)
-                continue;
-
-            const bool volCurve = volume->volParam != nullptr && volume->volParam->hasAutomationPoints();
-            const bool panCurve = volume->panParam != nullptr && volume->panParam->hasAutomationPoints();
-
-            if (volCurve || panCurve)
+            if (auto* volume = track->getVolumePlugin())
             {
-                anyTrackWrite = true;
-                break;
+                const bool volCurve = volume->volParam != nullptr && volume->volParam->hasAutomationPoints();
+                const bool panCurve = volume->panParam != nullptr && volume->panParam->hasAutomationPoints();
+
+                if (volCurve || panCurve)
+                {
+                    anyTrackWrite = true;
+                    break;
+                }
             }
+
+            // P2-2b: the engine's `punchInWriteParams` also punches in every
+            // automatable plugin parameter on a Write-mode track (owner track =
+            // this track), so a plugin curve opens the same pass at play start.
+            for (auto* plugin : track->pluginList)
+            {
+                if (plugin == nullptr || isProtectedPluginForAutomation (*plugin))
+                    continue;
+
+                bool instrument = false;
+
+                if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                    instrument = external->isSynth() || external->desc.isInstrument;
+                else
+                    instrument = plugin->isSynth();
+
+                if (instrument)
+                    continue;
+
+                bool hasCurve = false;
+
+                for (auto* parameter : plugin->getAutomatableParameters())
+                {
+                    if (parameter == nullptr || ! parameter->isParameterActive()
+                        || parameter->paramID.isEmpty())
+                        continue;
+
+                    if (parameter->hasAutomationPoints())
+                    {
+                        hasCurve = true;
+                        break;
+                    }
+                }
+
+                if (hasCurve)
+                {
+                    anyTrackWrite = true;
+                    break;
+                }
+            }
+
+            if (anyTrackWrite)
+                break;
         }
 
         const bool masterWrite = automationModeFor (AutomationScope::master, -1) == AutomationMode::write;
@@ -12928,7 +12984,20 @@ namespace rrs
         if (manager.isRecordingAutomation())
             automationPass.sawRecording = true;
 
-        if (automationPass.scope == AutomationScope::master)
+        if (automationPass.plugin)
+        {
+            // P2-2b: plugin parameter pass — the engine reports recording per
+            // parameter (`isCurrentlyRecording` / `isParameterRecording`).
+            juce::String resolveError;
+            auto* parameter = resolvePluginParameterTarget (automationPass.pluginTarget,
+                                                            resolveError);
+
+            if (parameter != nullptr
+                && (parameter->isCurrentlyRecording()
+                    || manager.isParameterRecording (parameter)))
+                automationPass.sawRecording = true;
+        }
+        else if (automationPass.scope == AutomationScope::master)
         {
             if (isMasterAutomationRecording (automationPass.parameter))
             {
@@ -12966,20 +13035,31 @@ namespace rrs
 
         if (automationPass.gestureOpen)
         {
-            if (auto* ap = resolveAutomationParameter (automationPass.scope,
-                                                       automationPass.trackIndex,
-                                                       automationPass.parameter))
-                ap->parameterChangeGestureEnd();
+            if (automationPass.plugin)
+            {
+                juce::String resolveError;
+
+                if (auto* parameter = resolvePluginParameterTarget (automationPass.pluginTarget,
+                                                                     resolveError))
+                    parameter->parameterChangeGestureEnd();
+            }
+            else
+            {
+                if (auto* ap = resolveAutomationParameter (automationPass.scope,
+                                                           automationPass.trackIndex,
+                                                           automationPass.parameter))
+                    ap->parameterChangeGestureEnd();
+
+                if (automationPass.scope == AutomationScope::master)
+                {
+                    const auto index = static_cast<int> (automationPass.parameter);
+
+                    if (index >= 0 && index < 2)
+                        automationPass.masterAutoGestureOpen[index] = false;
+                }
+            }
 
             automationPass.gestureOpen = false;
-
-            if (automationPass.scope == AutomationScope::master)
-            {
-                const auto index = static_cast<int> (automationPass.parameter);
-
-                if (index >= 0 && index < 2)
-                    automationPass.masterAutoGestureOpen[index] = false;
-            }
         }
 
         // Any still-open master write-punch-in gesture (never adopted by a drag).
@@ -13014,6 +13094,10 @@ namespace rrs
             return setAutomationError (error, lastError,
                                        "The transport is not playing; automation is not recorded.");
 
+        if (edit->isRendering())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded during an offline render.");
+
         auto* parameterToWrite = resolveAutomationParameter (scope, trackIndex, parameter);
 
         if (parameterToWrite == nullptr)
@@ -13044,6 +13128,10 @@ namespace rrs
         // An offset gesture cannot overlap a write pass.
         if (offsetGesture.active)
             endAutomationOffsetGesture();
+
+        if (automationPass.active && automationPass.plugin)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is already active.");
 
         if (automationPass.active)
         {
@@ -13141,6 +13229,10 @@ namespace rrs
         if (edit == nullptr)
             return setAutomationError (error, lastError, "No open session.");
 
+        if (automationPass.active && automationPass.plugin)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is already active.");
+
         if (! automationPass.active || ! automationPass.gestureOpen
             || automationPass.scope != scope || automationPass.parameter != parameter
             || (scope == AutomationScope::track && automationPass.trackIndex != trackIndex))
@@ -13154,6 +13246,10 @@ namespace rrs
         if (! isPlaying())
             return setAutomationError (error, lastError,
                                        "The transport is not playing; automation is not recorded.");
+
+        if (edit->isRendering())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded during an offline render.");
 
         if (! std::isfinite (value))
             return setAutomationError (error, lastError, "The value is not a finite number.");
@@ -13209,7 +13305,8 @@ namespace rrs
         if (edit == nullptr)
             return setAutomationError (error, lastError, "No open session.");
 
-        if (! automationPass.active || automationPass.scope != scope
+        if (! automationPass.active || automationPass.plugin
+            || automationPass.scope != scope
             || automationPass.parameter != parameter
             || (scope == AutomationScope::track && automationPass.trackIndex != trackIndex))
             return setAutomationError (error, lastError,
@@ -13257,6 +13354,263 @@ namespace rrs
         finishAutomationPass (/*saveIfDirty*/ true);
         lastError.clear();
         return true;
+    }
+
+    //==============================================================================
+    // P2-2b: plugin parameter write-on-move (FR-AUT-8 phase 2). Track effect
+    // parameters share Track::automationMode with volume/pan; the pass is the SAME
+    // "Automation pass" transaction, written through the engine's
+    // AutomatableParameter gesture + setParameter (native value via
+    // pluginparam::normalisedToNative). Master plugin parameters refuse write.
+    bool Session::beginPluginAutomationWrite (const PluginParameterTarget& target,
+                                              juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (target.master)
+            return setAutomationError (error, lastError,
+                                       "Master plugin parameters do not support write-on-move.");
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return setAutomationError (error, lastError, resolveError);
+
+        if (isRecording())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded while a take is rolling.");
+
+        if (! isPlaying())
+            return setAutomationError (error, lastError,
+                                       "The transport is not playing; automation is not recorded.");
+
+        if (edit->isRendering())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded during an offline render.");
+
+        const auto mode = automationModeFor (AutomationScope::track, target.trackIndex);
+
+        if (! automation::writesOnValueChange (isPlaying(), mode, isRecording()))
+            return setAutomationError (error, lastError,
+                                       "Automation mode is Read; nothing is recorded.");
+
+        // An offset gesture cannot overlap a write pass.
+        if (offsetGesture.active)
+            endAutomationOffsetGesture();
+
+        if (automationPass.active)
+        {
+            // A volume/pan gesture may not overlap a plugin pass.
+            if (automationPass.plugin && automationPass.gestureOpen)
+            {
+                if (samePluginWriteTarget (automationPass.pluginTarget, target))
+                {
+                    lastError.clear();
+                    return true;
+                }
+
+                return setAutomationError (error, lastError,
+                                           "An automation write pass is already active.");
+            }
+
+            if (automationPass.plugin)
+            {
+                // Same latch-continuing plugin target may re-arm its gesture.
+                if (! samePluginWriteTarget (automationPass.pluginTarget, target))
+                    return setAutomationError (error, lastError,
+                                               "An automation write pass is already active.");
+            }
+            else
+            {
+                // A volume/pan gesture is open, or an existing non-auto pass belongs
+                // to another target: refuse.
+                if (automationPass.gestureOpen || ! automationPass.autoPunchIn)
+                    return setAutomationError (error, lastError,
+                                               "An automation write pass is already active.");
+            }
+
+            // Adopt the open pass (Write play-start punch-in or latch re-arm).
+            automationPass.plugin = true;
+            automationPass.pluginTarget = target;
+            automationPass.scope = AutomationScope::track;
+            automationPass.trackIndex = target.trackIndex;
+            automationPass.parameter = AutomationParameter::Volume;
+            automationPass.persist = persist;
+            automationPass.gestureOpen = true;
+
+            parameter->parameterChangeGestureBegin();
+
+            auto& manager = edit->getAutomationRecordManager();
+            automationPass.sawRecording = automationPass.sawRecording
+                                          || manager.isRecordingAutomation()
+                                          || parameter->isCurrentlyRecording()
+                                          || manager.isParameterRecording (parameter);
+            lastError.clear();
+            return true;
+        }
+
+        automationPass = {};
+        automationPass.active = true;
+        automationPass.plugin = true;
+        automationPass.pluginTarget = target;
+        automationPass.scope = AutomationScope::track;
+        automationPass.trackIndex = target.trackIndex;
+        automationPass.parameter = AutomationParameter::Volume;
+        automationPass.gestureOpen = true;
+        automationPass.persist = persist;
+        automationPass.startSeconds = edit->getTransport().getPosition().inSeconds();
+
+        // ONE transaction for the whole pass; JUCE creates it on the first engine
+        // action, so a pass that records nothing leaves no undo step.
+        edit->getUndoManager().beginNewTransaction ("Automation pass");
+
+        parameter->parameterChangeGestureBegin();
+
+        auto& manager = edit->getAutomationRecordManager();
+        automationPass.sawRecording = manager.isRecordingAutomation()
+                                      || parameter->isCurrentlyRecording()
+                                      || manager.isParameterRecording (parameter);
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::updatePluginAutomationWrite (const PluginParameterTarget& target,
+                                               float normalisedValue, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! automationPass.active || ! automationPass.plugin
+            || ! automationPass.gestureOpen
+            || ! samePluginWriteTarget (automationPass.pluginTarget, target))
+            return setAutomationError (error, lastError,
+                                       "No automation write gesture is active for this parameter.");
+
+        if (isRecording())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded while a take is rolling.");
+
+        if (! isPlaying())
+            return setAutomationError (error, lastError,
+                                       "The transport is not playing; automation is not recorded.");
+
+        if (edit->isRendering())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded during an offline render.");
+
+        if (! std::isfinite (normalisedValue))
+            return setAutomationError (error, lastError, "The value is not a finite number.");
+
+        if (normalisedValue < pluginparam::minNormalised
+            || normalisedValue > pluginparam::maxNormalised)
+            return setAutomationError (error, lastError,
+                                       "The normalised value " + juce::String (normalisedValue, 3)
+                                           + " is outside 0 .. 1.");
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return setAutomationError (error, lastError,
+                                       resolveError.isEmpty() ? "The automation parameter is not available."
+                                                              : resolveError);
+
+        const auto oldValue = parameter->getCurrentValue();
+        const auto native = pluginparam::normalisedToNative (parameter->valueRange,
+                                                             normalisedValue);
+
+        // The engine records the value into the pass transaction (message thread
+        // only; playing + writing flag). Never a save/restart/curve refresh here.
+        parameter->setParameter (native, juce::sendNotification);
+
+        auto& manager = edit->getAutomationRecordManager();
+        automationPass.sawRecording = automationPass.sawRecording
+                                      || manager.isRecordingAutomation()
+                                      || parameter->isCurrentlyRecording()
+                                      || manager.isParameterRecording (parameter);
+
+        if (parameter->getCurrentValue() != oldValue)
+            automationPass.dirty = true;
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::endPluginAutomationWrite (const PluginParameterTarget& target,
+                                            juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! automationPass.active || ! automationPass.plugin
+            || ! samePluginWriteTarget (automationPass.pluginTarget, target))
+            return setAutomationError (error, lastError,
+                                       "No automation write gesture is active for this parameter.");
+
+        if (automationPass.gestureOpen)
+        {
+            juce::String resolveError;
+
+            if (auto* parameter = resolvePluginParameterTarget (automationPass.pluginTarget,
+                                                                 resolveError))
+                parameter->parameterChangeGestureEnd();
+
+            automationPass.gestureOpen = false;
+        }
+
+        auto& manager = edit->getAutomationRecordManager();
+
+        // Latch (or another auto-punched parameter) is still recording: the pass
+        // stays open until the transport stops; no save yet.
+        if (manager.isRecordingAutomation()
+            || isPluginParameterAutomationRecording (automationPass.pluginTarget))
+        {
+            recordAutomationPassActivity();
+            lastError.clear();
+            return true;
+        }
+
+        finishAutomationPass (/*saveIfDirty*/ true);
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::isPluginParameterAutomationRecording (const PluginParameterTarget& target) const
+    {
+        if (edit == nullptr)
+            return false;
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return false;
+
+        auto& manager = edit->getAutomationRecordManager();
+        return parameter->isCurrentlyRecording() || manager.isParameterRecording (parameter);
+    }
+
+    float Session::getPluginParameterAutomationValue (const PluginParameterTarget& target) const
+    {
+        if (edit == nullptr)
+            return 0.0f;
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return 0.0f;
+
+        return pluginparam::nativeToNormalised (parameter->valueRange,
+                                                parameter->getCurrentValue());
     }
 
     bool Session::finishAutomationPass (bool saveIfDirty)
@@ -23064,7 +23418,7 @@ namespace rrs
                 recordAutomationPassActivity();
                 armPendingMasterAutoWriteGestures();
             }
-            else if (! recording)
+            else if (! recording && ! edit->isRendering())
             {
                 finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
             }

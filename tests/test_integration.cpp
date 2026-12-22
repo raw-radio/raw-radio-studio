@@ -34228,6 +34228,735 @@ TEST_CASE ("automation: plugin parameter curves change the render (measured >= 1
     dir.deleteRecursively();
 }
 
+// P2-2b (FR-AUT-8 phase 2): plugin parameter write-on-move — track effects share
+// the track automation mode and write into the same ONE "Automation pass" undo
+// transaction as volume/pan (touch/write punch out at gesture end, latch to stop,
+// Write play-start punch-in for plugin-carrying tracks, empty pass no undo/save,
+// persist=false, take guard, normalised validation, offline render resume).
+TEST_CASE ("automation: plugin parameter write-on-move records touch and write passes as one undo transaction (P2-2b)")
+{
+    AutomationPlayRig rig ("automation-plugin-write");
+    auto& pm = rig.audio->engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Auto Gain")
+            return std::make_unique<TestAutomationGainPlugin>();
+
+        return nullptr;
+    };
+    pm.knownPluginList.addType (automationGainDescription());
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 6.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+    REQUIRE (session.insertPlugin (track, automationGainDescription(), -1));
+
+    Session::PluginParameterTarget mixTarget;
+    mixTarget.master = false;
+    mixTarget.trackIndex = track;
+    mixTarget.builtin = true;
+    mixTarget.typeId = "delay";
+    mixTarget.pluginIndex = 0;
+    mixTarget.paramID = "mix proportion";
+
+    Session::PluginParameterTarget gainTarget;
+    gainTarget.master = false;
+    gainTarget.trackIndex = track;
+    gainTarget.builtin = false;
+    gainTarget.vendor = "RAW Radio";
+    gainTarget.name = "RRS Test Auto Gain";
+    gainTarget.pluginIndex = 0;
+    gainTarget.paramID = "gain";
+
+    REQUIRE (session.hasPluginParameterTarget (mixTarget));
+    REQUIRE (session.hasPluginParameterTarget (gainTarget));
+
+    // --- Read refuses; calls outside a pass refuse ---------------------------------
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    CHECK_FALSE (session.beginPluginAutomationWrite (mixTarget, error));
+    CHECK (error.contains ("Read"));
+    CHECK_FALSE (session.beginPluginAutomationWrite (gainTarget, error));
+    CHECK (error.contains ("Read"));
+    CHECK (session.getPluginParameterAutomation (mixTarget).empty());
+    CHECK_FALSE (session.isAutomationWriteActive());
+    session.stop();
+    rig.pump (2);
+
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    CHECK_FALSE (session.beginPluginAutomationWrite (mixTarget, error));
+    CHECK (error.contains ("not playing"));
+    CHECK_FALSE (session.updatePluginAutomationWrite (mixTarget, 0.5f, error));
+    CHECK (error.contains ("No automation write gesture"));
+    CHECK_FALSE (session.endPluginAutomationWrite (mixTarget, error));
+    CHECK (error.contains ("No automation write gesture"));
+
+    // --- Touch: builtin plugin records; punch-out at gesture end; one undo --------
+    session.setPositionSeconds (0.6);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    const auto savesBeforeTouch = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginPluginAutomationWrite (mixTarget, error));
+    CHECK (error.isEmpty());
+    CHECK (session.isAutomationWriteActive());
+    CHECK (session.isPluginParameterAutomationRecording (mixTarget));
+    CHECK_FALSE (session.isPluginParameterAutomationRecording (gainTarget));
+    CHECK (session.getAutomationPassStartSeconds() > 0.0);
+
+    // Another target / volume-pan pass / mode change are refused while open.
+    CHECK_FALSE (session.beginPluginAutomationWrite (gainTarget, error));
+    CHECK (error.contains ("already active"));
+    CHECK_FALSE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                               Session::AutomationParameter::Volume, error));
+    CHECK (error.contains ("already active"));
+    CHECK_FALSE (session.setAutomationMode (track, Session::AutomationMode::latch, error));
+    CHECK (error.contains ("pass"));
+
+    // Curve mutations are refused while a plugin pass is open.
+    CHECK_FALSE (session.setPluginParameterAutomation (mixTarget, { { 0.0, 0.5f, 0.0f } }, error));
+    CHECK (error.contains ("pass"));
+    CHECK_FALSE (session.clearPluginParameterAutomation (mixTarget, error));
+    CHECK (error.contains ("pass"));
+    {
+        Session::AutomationCurveTarget curveTarget;
+        curveTarget.kind = Session::AutomationTargetKind::plugin;
+        curveTarget.plugin = mixTarget;
+        int newIndex = -1;
+        CHECK_FALSE (session.addAutomationPoint (curveTarget, 0.25, 0.5f, 0.0f, newIndex, error));
+        CHECK (error.contains ("pass"));
+    }
+
+    for (int i = 0; i < 6; ++i)
+    {
+        REQUIRE (session.updatePluginAutomationWrite (mixTarget, 0.2f + 0.05f * (float) i,
+                                                      error));
+        rig.pump (2);
+    }
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTouch);
+    CHECK (session.getPluginParameterAutomationValue (mixTarget)
+           == doctest::Approx (0.45f).epsilon (0.02));
+
+    // Validation: NaN/Inf and out-of-range normalised values are refused.
+    const auto valueBeforeInvalid = session.getPluginParameterAutomationValue (mixTarget);
+    CHECK_FALSE (session.updatePluginAutomationWrite (
+        mixTarget, std::numeric_limits<float>::quiet_NaN(), error));
+    CHECK (error.contains ("finite"));
+    CHECK_FALSE (session.updatePluginAutomationWrite (
+        mixTarget, std::numeric_limits<float>::infinity(), error));
+    CHECK (error.contains ("finite"));
+    CHECK_FALSE (session.updatePluginAutomationWrite (mixTarget, 1.25f, error));
+    CHECK (error.contains ("outside 0 .. 1"));
+    CHECK_FALSE (session.updatePluginAutomationWrite (mixTarget, -0.1f, error));
+    CHECK (error.contains ("outside 0 .. 1"));
+    CHECK (session.getPluginParameterAutomationValue (mixTarget)
+           == doctest::Approx (valueBeforeInvalid).epsilon (0.001));
+
+    REQUIRE (session.endPluginAutomationWrite (mixTarget, error));
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK_FALSE (session.isPluginParameterAutomationRecording (mixTarget));
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTouch + 1);
+    REQUIRE_FALSE (session.getPluginParameterAutomation (mixTarget).empty());
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::touch);
+
+    // One undo removes the WHOLE pass; redo restores it.
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (mixTarget).empty());
+    REQUIRE (session.redo());
+    CHECK_FALSE (session.getPluginParameterAutomation (mixTarget).empty());
+    REQUIRE (session.undo());
+    session.stop();
+    rig.pump (3);
+
+    // --- Touch: external plugin records the same way ------------------------------
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    const auto savesBeforeExternal = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginPluginAutomationWrite (gainTarget, error));
+    CHECK (session.isPluginParameterAutomationRecording (gainTarget));
+    REQUIRE (session.updatePluginAutomationWrite (gainTarget, 0.3f, error));
+    rig.pump (2);
+    REQUIRE (session.updatePluginAutomationWrite (gainTarget, 0.6f, error));
+    rig.pump (2);
+    CHECK (session.getPluginParameterAutomationValue (gainTarget)
+           == doctest::Approx (0.6f).epsilon (0.02));
+    REQUIRE (session.endPluginAutomationWrite (gainTarget, error));
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeExternal + 1);
+    REQUIRE_FALSE (session.getPluginParameterAutomation (gainTarget).empty());
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (gainTarget).empty());
+    session.stop();
+    rig.pump (3);
+
+    // --- Latch: pass stays open after gesture end until transport stop ------------
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::latch, error, false));
+    session.setPositionSeconds (0.5);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    const auto savesBeforeLatch = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginPluginAutomationWrite (mixTarget, error));
+    for (int i = 0; i < 3; ++i)
+    {
+        REQUIRE (session.updatePluginAutomationWrite (mixTarget, 0.3f + 0.05f * (float) i, error));
+        rig.pump (2);
+    }
+    REQUIRE (session.endPluginAutomationWrite (mixTarget, error));
+    CHECK (session.isAutomationWriteActive());
+    CHECK (session.isPluginParameterAutomationRecording (mixTarget));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeLatch);
+    rig.pump (8);
+    CHECK (session.isAutomationWriteActive());
+    CHECK_FALSE (session.setAutomationMode (track, Session::AutomationMode::read, error));
+    CHECK (error.contains ("pass"));
+    session.stop();
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK_FALSE (session.isPluginParameterAutomationRecording (mixTarget));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeLatch + 1);
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK_FALSE (session.getPluginParameterAutomation (mixTarget).empty());
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (mixTarget).empty());
+    rig.pump (2);
+
+    // --- Write with an existing curve: play-start punch-in (plugin-carrying) -----
+    REQUIRE (session.setPluginParameterAutomation (
+        mixTarget, { { 0.0, 0.25f, 0.0f }, { 4.0, 0.25f, 0.0f } }, error));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::write, error, false));
+    session.setPositionSeconds (0.0);
+    const auto savesBeforeWrite = session.getSaveInvocationCountForTest();
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    CHECK (session.isAutomationWriteActive());   // plugin curve opens the pass at play start
+    CHECK (session.isPluginParameterAutomationRecording (mixTarget));
+    CHECK (session.getAutomationPassStartSeconds() >= 0.0);
+    REQUIRE (session.beginPluginAutomationWrite (mixTarget, error));
+    for (int i = 0; i < 4; ++i)
+    {
+        REQUIRE (session.updatePluginAutomationWrite (mixTarget, 0.35f + 0.05f * (float) i,
+                                                      error));
+        rig.pump (2);
+    }
+    REQUIRE (session.endPluginAutomationWrite (mixTarget, error));
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::latch); // write -> latch
+    rig.pump (2);
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeWrite + 1);
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK (session.getPluginParameterAutomation (mixTarget).size() > 2);
+
+    // Undo reverts the whole pass including the engine's write -> latch switch.
+    REQUIRE (session.undo());
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::write);
+    {
+        const auto restoredCurve = session.getPluginParameterAutomation (mixTarget);
+        REQUIRE (restoredCurve.size() == 2);
+        CHECK (restoredCurve[0].value == doctest::Approx (0.25f).epsilon (0.01));
+        CHECK (restoredCurve[1].value == doctest::Approx (0.25f).epsilon (0.01));
+    }
+    REQUIRE (session.redo());
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::latch);
+    REQUIRE (session.undo());
+    session.stop();
+    rig.pump (3);
+
+    // --- Write without a curve: no play-start punch-in; first gesture starts -----
+    REQUIRE (session.clearPluginParameterAutomation (mixTarget, error));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::write, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK_FALSE (session.updatePluginAutomationWrite (mixTarget, 0.4f, error));
+    CHECK (error.contains ("No automation write gesture"));
+    REQUIRE (session.beginPluginAutomationWrite (mixTarget, error));
+    CHECK (session.isAutomationWriteActive());
+    REQUIRE (session.updatePluginAutomationWrite (mixTarget, 0.4f, error));
+    rig.pump (2);
+    REQUIRE (session.endPluginAutomationWrite (mixTarget, error));
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::latch);
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK_FALSE (session.getPluginParameterAutomation (mixTarget).empty());
+    session.stop();
+    rig.pump (3);
+
+    // --- Empty pass (Write + existing curve, Stop before engine punch-in) --------
+    REQUIRE (session.setPluginParameterAutomation (
+        mixTarget, { { 0.0, 0.2f, 0.0f }, { 4.0, 0.2f, 0.0f } }, error));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::write, error, false));
+    rig.pump (1);
+    {
+        const auto savesBeforeEmpty = session.getSaveInvocationCountForTest();
+        const auto undoBeforeEmpty = session.getUndoDescription();
+        session.setPositionSeconds (0.0);
+        session.play();
+        session.stop();
+        rig.pump (2);
+        CHECK_FALSE (session.isAutomationWriteActive());
+        CHECK (session.getUndoDescription() == undoBeforeEmpty);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeEmpty);
+        CHECK (session.getPluginParameterAutomation (mixTarget).size() == 2);
+    }
+
+    // --- persist=false: pass records and is one undo step, never saves -----------
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    const auto savesBeforeTransient = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginPluginAutomationWrite (mixTarget, error, /*persist*/ false));
+    REQUIRE (session.updatePluginAutomationWrite (mixTarget, 0.5f, error));
+    rig.pump (2);
+    REQUIRE (session.endPluginAutomationWrite (mixTarget, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTransient);
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK (session.getPluginParameterAutomation (mixTarget).size() > 2);
+    REQUIRE (session.undo());
+    session.stop();
+    rig.pump (3);
+
+    // --- Stop during an open pass seals it (one save, one undo step) -------------
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::latch, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    const auto savesBeforeStop = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginPluginAutomationWrite (mixTarget, error));
+    REQUIRE (session.updatePluginAutomationWrite (mixTarget, 0.55f, error));
+    rig.pump (2);
+    CHECK (session.isAutomationWriteActive());
+    session.stop();
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK_FALSE (session.isPluginParameterAutomationRecording (mixTarget));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeStop + 1);
+    CHECK (session.getUndoDescription() == "Automation pass");
+    rig.pump (2);
+
+    // --- A rolling take never records plugin automation -------------------------
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::write, error, false));
+    REQUIRE (session.setPluginParameterAutomation (
+        mixTarget, { { 0.0, 0.3f, 0.0f }, { 4.0, 0.3f, 0.0f } }, error));
+    REQUIRE (session.setTrackArmed (0, true));   // the rig's input track
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+    REQUIRE (session.isRecording());
+    rig.pump (10, 1);
+    CHECK_FALSE (session.beginPluginAutomationWrite (mixTarget, error));
+    CHECK (error.contains ("take"));
+    session.stop();
+    rig.pump (3);
+    CHECK_FALSE (session.isPluginParameterAutomationRecording (mixTarget));
+    CHECK (session.getPluginParameterAutomation (mixTarget).size() == 2);
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::write);
+
+    // --- Offline render during playback resumes with a plugin-carrying pass ------
+    REQUIRE (session.setTrackArmed (0, false));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::write, error, false));
+    REQUIRE (session.setPluginParameterAutomation (
+        mixTarget, { { 0.0, 0.3f, 0.0f }, { 4.0, 0.3f, 0.0f } }, error));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    CHECK (session.isAutomationWriteActive());
+    const auto snapshot = session.captureTransportForOfflineRender();
+    CHECK (snapshot.wasPlaying);
+
+    auto dest = rig.dir.getChildFile ("plugin-render-resume.wav");
+    dest.deleteFile();
+    std::atomic<bool> finished { false };
+    bool rendered = false;
+    auto handle = WavExport::start (*session.getEdit(), dest,
+                                    [&] (bool success, juce::File, juce::String)
+                                    {
+                                        rendered = success;
+                                        finished = true;
+                                    });
+    REQUIRE (handle != nullptr);
+
+    for (int i = 0; i < 400 && ! finished.load(); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+
+    REQUIRE (finished.load());
+    REQUIRE (rendered);
+    handle.reset();
+
+    session.restoreTransportAfterOfflineRender (snapshot);
+    CHECK (session.isPlaying());
+    rig.pump (6);
+
+    if (session.getAutomationMode (track) == Session::AutomationMode::write)
+        CHECK (session.isAutomationWriteActive());
+
+    REQUIRE (session.beginPluginAutomationWrite (mixTarget, error));
+    REQUIRE (session.updatePluginAutomationWrite (mixTarget, 0.65f, error));
+    rig.pump (2);
+    REQUIRE (session.endPluginAutomationWrite (mixTarget, error));
+
+    if (session.isAutomationWriteActive())
+    {
+        session.stop();
+        rig.pump (2);
+    }
+
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == "Automation pass");
+    REQUIRE (session.undo());
+    {
+        const auto after = session.getPluginParameterAutomation (mixTarget);
+        REQUIRE (after.size() == 2);
+        CHECK (after[0].value == doctest::Approx (0.3f).epsilon (0.01));
+    }
+    session.stop();
+    rig.pump (2);
+
+    session.close();
+    pm.createPluginInstance = previousFactory;
+}
+
+TEST_CASE ("automation: plugin parameter write-on-move refuses master, protected, instrument and clip targets (P2-2b)")
+{
+    AutomationPlayRig rig ("automation-plugin-write-refusals");
+    auto& pm = rig.audio->engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Inst")
+            return std::make_unique<TestGainPlugin>();
+
+        return nullptr;
+    };
+
+    juce::PluginDescription instDesc;
+    instDesc.name = "RRS Test Inst";
+    instDesc.pluginFormatName = "VST3";
+    instDesc.fileOrIdentifier = "rrs_test_inst";
+    instDesc.manufacturerName = "RAW Radio";
+    instDesc.category = "Synth";
+    instDesc.isInstrument = true;
+    instDesc.numInputChannels = 0;
+    instDesc.numOutputChannels = 2;
+    pm.knownPluginList.addType (instDesc);
+
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+    REQUIRE (session.insertInstrumentPlugin (track, instDesc));
+    const int instTrack = session.getLastInstrumentInsertTrack();
+    REQUIRE (instTrack >= 0);
+
+    Session::PluginParameterTarget delayMix;
+    delayMix.master = false;
+    delayMix.trackIndex = track;
+    delayMix.builtin = true;
+    delayMix.typeId = "delay";
+    delayMix.pluginIndex = 0;
+    delayMix.paramID = "mix proportion";
+    REQUIRE (session.hasPluginParameterTarget (delayMix));
+
+    Session::PluginParameterTarget masterGain;
+    masterGain.master = true;
+    masterGain.trackIndex = -1;
+    masterGain.builtin = true;
+    masterGain.typeId = "compressor";
+    masterGain.pluginIndex = 0;
+    masterGain.paramID = "output gain";
+    REQUIRE (session.hasPluginParameterTarget (masterGain));
+
+    // Instruments are out of scope. Checked BEFORE playback initialises the hosted
+    // instance (Tracktion replaces `desc` with the instance's own description on
+    // prepare; TestGainPlugin reports itself as a plain effect).
+    {
+        Session::PluginParameterTarget instTarget;
+        instTarget.master = false;
+        instTarget.trackIndex = instTrack;
+        instTarget.builtin = false;
+        instTarget.vendor = "RAW Radio";
+        instTarget.name = "RRS Test Inst";
+        instTarget.pluginIndex = 0;
+        instTarget.paramID = "dry";
+        CHECK_FALSE (session.beginPluginAutomationWrite (instTarget, error));
+        CHECK (error.contains ("not supported"));
+        CHECK_FALSE (session.isPluginParameterAutomationRecording (instTarget));
+        CHECK (session.getPluginParameterAutomationValue (instTarget) == doctest::Approx (0.0f));
+    }
+
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::write, error, false));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+
+    // Master plugin write is refused (EN error), while curves still read/write.
+    CHECK_FALSE (session.beginPluginAutomationWrite (masterGain, error));
+    CHECK (error == "Master plugin parameters do not support write-on-move.");
+    CHECK_FALSE (session.isPluginParameterAutomationRecording (masterGain));
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getPluginParameterAutomationValue (masterGain)
+           == doctest::Approx (10.0f / 34.0f).epsilon (0.02)); // 0 dB of -10..+24
+    REQUIRE (session.setPluginParameterAutomation (
+        masterGain, { { 0.0, 0.4f, 0.0f }, { 1.0, 0.6f, 0.0f } }, error));
+    CHECK (session.getPluginParameterAutomation (masterGain).size() == 2);
+    CHECK_FALSE (session.beginPluginAutomationWrite (masterGain, error));
+    CHECK (error == "Master plugin parameters do not support write-on-move.");
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::write);
+
+    // Clip plugins (clipIndex >= 0) are out of scope.
+    {
+        auto clipTarget = delayMix;
+        clipTarget.clipIndex = 0;
+        CHECK_FALSE (session.beginPluginAutomationWrite (clipTarget, error));
+        CHECK (error.contains ("not supported"));
+    }
+
+    // Protected engine nodes are never addressable.
+    {
+        Session::PluginParameterTarget protectedTarget;
+        protectedTarget.master = false;
+        protectedTarget.trackIndex = track;
+        protectedTarget.builtin = true;
+        protectedTarget.pluginIndex = 0;
+        protectedTarget.paramID = "volume";
+        CHECK_FALSE (session.beginPluginAutomationWrite (protectedTarget, error));
+        CHECK (error.contains ("No such plugin"));
+        CHECK_FALSE (session.setPluginParameterAutomation (
+            protectedTarget, { { 0.0, 0.5f, 0.0f } }, error));
+        CHECK_FALSE (error.isEmpty());
+    }
+
+    // Missing track / plugin / parameter resolve errors.
+    {
+        auto t = delayMix;
+        t.trackIndex = 999;
+        CHECK_FALSE (session.beginPluginAutomationWrite (t, error));
+        CHECK (error.contains ("No such track"));
+        t = delayMix;
+        t.pluginIndex = 5;
+        CHECK_FALSE (session.beginPluginAutomationWrite (t, error));
+        CHECK (error.contains ("No such plugin"));
+        t = delayMix;
+        t.paramID = "nope";
+        CHECK_FALSE (session.beginPluginAutomationWrite (t, error));
+        CHECK (error.contains ("No such plugin parameter"));
+        t = delayMix;
+        t.builtin = false;
+        CHECK_FALSE (session.beginPluginAutomationWrite (t, error));
+        CHECK (error.contains ("No such plugin"));
+    }
+
+    CHECK_FALSE (session.isAutomationWriteActive());
+    session.stop();
+    rig.pump (2);
+    session.close();
+    pm.createPluginInstance = previousFactory;
+}
+
+TEST_CASE ("automation: plugin parameter mode is the track mode and is unchanged by other parameters (P2-2b)")
+{
+    AutomationPlayRig rig ("automation-plugin-mode");
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+
+    Session::PluginParameterTarget mixTarget;
+    mixTarget.master = false;
+    mixTarget.trackIndex = track;
+    mixTarget.builtin = true;
+    mixTarget.typeId = "delay";
+    mixTarget.pluginIndex = 0;
+    mixTarget.paramID = "mix proportion";
+
+    REQUIRE (session.setPluginParameterAutomation (
+        mixTarget, { { 0.0, 0.2f, 0.0f }, { 4.0, 0.8f, 0.0f } }, error));
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::read);
+
+    auto* delayPlugin = findBuiltinPluginByTypeForTest (session, track, false, "delay");
+    REQUIRE (delayPlugin != nullptr);
+    auto engineMix = delayPlugin->getAutomatableParameterByID ("mix proportion");
+    REQUIRE (engineMix != nullptr);
+    CHECK (static_cast<int> (te::getAutomationMode (*engineMix))
+           == static_cast<int> (te::AutomationMode::read));
+
+    // Changing the track mode is visible to the plugin parameter and keeps points.
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    CHECK (static_cast<int> (te::getAutomationMode (*engineMix))
+           == static_cast<int> (te::AutomationMode::touch));
+    CHECK (session.getPluginParameterAutomation (mixTarget).size() == 2);
+
+    // A volume/pan write pass still works and leaves the plugin curve untouched.
+    REQUIRE (session.setTrackAutomation (track, Session::AutomationParameter::Volume,
+                                         { { 0.0, -6.0f, 0.0f }, { 4.0, -3.0f, 0.0f } }, error));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    REQUIRE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                           Session::AutomationParameter::Volume, error));
+    CHECK_FALSE (session.beginPluginAutomationWrite (mixTarget, error));
+    CHECK (error.contains ("already active"));
+    REQUIRE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                            Session::AutomationParameter::Volume, -9.0f, error));
+    rig.pump (2);
+    REQUIRE (session.endAutomationWrite (Session::AutomationScope::track, track,
+                                         Session::AutomationParameter::Volume, error));
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::touch);
+    CHECK (session.getPluginParameterAutomation (mixTarget).size() == 2);
+    CHECK_FALSE (session.isPluginParameterAutomationRecording (mixTarget));
+    REQUIRE (session.undo());
+    CHECK (session.getTrackAutomation (track, Session::AutomationParameter::Volume).size() == 2);
+    CHECK (session.getPluginParameterAutomation (mixTarget).size() == 2);
+    session.stop();
+    rig.pump (3);
+
+    // Mode flips (latch -> read) persist state and never delete plugin points.
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::latch, error, false));
+    CHECK (static_cast<int> (te::getAutomationMode (*engineMix))
+           == static_cast<int> (te::AutomationMode::latch));
+    CHECK (session.getPluginParameterAutomation (mixTarget).size() == 2);
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::read, error, false));
+    CHECK (static_cast<int> (te::getAutomationMode (*engineMix))
+           == static_cast<int> (te::AutomationMode::read));
+    CHECK (session.getPluginParameterAutomation (mixTarget).size() == 2);
+
+    // A master mode is independent from the track mode.
+    REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::write, error, false));
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::read);
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::write);
+
+    engineMix.reset();
+    delayPlugin = nullptr;
+    session.close();
+}
+
+TEST_CASE ("automation: plugin parameter write-on-move is allowed on a linked pair member (P2-2b)")
+{
+    auto dir = scratchDirectory ("automation-plugin-pair-write");
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getLinkGroups().size() == 1);
+
+    juce::String error;
+    const int track = 0;
+    REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+
+    Session::PluginParameterTarget mixTarget;
+    mixTarget.master = false;
+    mixTarget.trackIndex = track;
+    mixTarget.builtin = true;
+    mixTarget.typeId = "delay";
+    mixTarget.pluginIndex = 0;
+    mixTarget.paramID = "mix proportion";
+    REQUIRE (session.hasPluginParameterTarget (mixTarget));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+    auto pump = [&] (int ticks)
+    {
+        for (int i = 0; i < ticks; ++i)
+        {
+            for (int b = 0; b < 2; ++b)
+                player->process (silence);
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        }
+    };
+
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    pump (6);
+    REQUIRE (session.isPlaying());
+
+    // Volume/pan write-on-move refuses a pair member; plugin parameters are allowed.
+    CHECK_FALSE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                               Session::AutomationParameter::Volume, error));
+    CHECK (error.contains ("linked pair"));
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginPluginAutomationWrite (mixTarget, error));
+    CHECK (error.isEmpty());
+    CHECK (session.isAutomationWriteActive());
+    CHECK (session.isPluginParameterAutomationRecording (mixTarget));
+    REQUIRE (session.updatePluginAutomationWrite (mixTarget, 0.3f, error));
+    pump (2);
+    REQUIRE (session.updatePluginAutomationWrite (mixTarget, 0.6f, error));
+    pump (2);
+    REQUIRE (session.endPluginAutomationWrite (mixTarget, error));
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    REQUIRE_FALSE (session.getPluginParameterAutomation (mixTarget).empty());
+
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (mixTarget).empty());
+    session.stop();
+    pump (3);
+
+    player.reset();
+    session.close();
+}
+
 // P2-2c (FR-AUT-7/8): recipe v5 pluginAutomation[] — plugin parameter curves on a
 // track's built-in and external effects, a cue-mix return and the master: apply,
 // capture (optional: true, normalized values), idempotent repeat, exact same-curve
