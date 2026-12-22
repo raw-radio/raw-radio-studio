@@ -141,6 +141,7 @@ namespace rrs
         /** P2-1b: automation helpers shared by the fader/pan drag and the wheel. */
         void reportAutomationWriteFailed();
         void reportNotPlayingHint();
+        void reportPassRecorded();
         bool hasStripAutomationCurve (const StripControls&, Session::AutomationParameter) const;
         Session::AutomationMode stripAutomationMode (const StripControls&) const;
         float panValueAtX (const StripControls&, int x) const;
@@ -233,6 +234,9 @@ namespace rrs
         Session::AutomationScope wheelOffsetScope = Session::AutomationScope::track;
         int wheelOffsetTrack = -1;
         juce::int64 lastNotPlayingHintMs = 0;
+        /** P2-2d: throttles `Auto_PassRecorded` so a pass end is shown once (a
+            transport-stop-during-drag + mouseUp/undo can never double-toast). */
+        juce::int64 lastPassRecordedStatusMs = 0;
 
         /** P2-1d: open automation lane state for the AUTO badge. */
         int automationLaneTrackIndex = -1;

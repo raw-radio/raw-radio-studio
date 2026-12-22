@@ -85,6 +85,7 @@ int main (int argc, char** argv)
 #include "ui/FxPanel.h"
 #include "ui/InputsTracksPanel.h"
 #include "ui/RoutingListModel.h"
+#include "ui/AutomationFxPicker.h"
 #include "ui/AutomationLaneLayout.h"
 #include "ui/AutomationLaneModel.h"
 #include "ui/AutomationSnap.h"
@@ -36216,4 +36217,1332 @@ TEST_CASE ("mix recipe v5: pluginAutomation curves are separate undo transaction
 
     session.close();
     dir.deleteRecursively();
+}
+
+//==============================================================================
+// P2-2d (FR-AUT-8 phase 2): the plugin-parameter lane model drives the Session
+// plugin-kind point API (normalized 0..1, one undo per action), the persisted
+// target string round-trips through the current chain, orphan targets fall back,
+// master-plugin curves edit without write-on-move, and the follow-up no-ops
+// (identical set/clear plugin automation) create no undo/save.
+TEST_CASE ("automation: plugin parameter lane edits go through the lane model and one undo each (P2-2d)")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("automation-plugin-lane-p2-2d");
+    const auto editFile = dir.getChildFile ("PluginLane.tracktionedit");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+    REQUIRE (track >= 0);
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
+    INFO (error.toStdString());
+
+    int pluginIndex = -1;
+    juce::String typeId;
+
+    for (const auto& info : session.getTrackBuiltinPlugins (track))
+        if (info.typeId == "reverb")
+        {
+            pluginIndex = info.pluginIndex;
+            typeId = info.typeId;
+        }
+
+    REQUIRE (pluginIndex >= 0);
+
+    const auto params = session.getTrackPluginAutomatableParameters (track, true, pluginIndex);
+    REQUIRE (! params.empty());
+
+    juce::String paramId;
+
+    for (const auto& info : params)
+        if (info.paramID.equalsIgnoreCase ("wet level") || info.name.equalsIgnoreCase ("wet level"))
+            paramId = info.paramID;
+
+    if (paramId.isEmpty())
+        paramId = params.front().paramID;
+
+    REQUIRE (paramId.isNotEmpty());
+
+    Session::PluginParameterTarget target;
+    target.trackIndex = track;
+    target.builtin = true;
+    target.typeId = typeId;
+    target.pluginIndex = pluginIndex;
+    target.paramID = paramId;
+    REQUIRE (session.hasPluginParameterTarget (target));
+
+    // Lane model -> AutomationCurveTarget (plugin kind).
+    autolane::LaneState state;
+    state.trackIndex = track;
+    state.fxActive = true;
+    state.pluginTarget = target;
+    const auto curveTarget = autolane::curveTargetForLane (state);
+    REQUIRE (curveTarget.kind == Session::AutomationTargetKind::plugin);
+    CHECK (session.hasAutomationTarget (curveTarget));
+
+    // Add via the pure lane model (clamped 0..1), commit through ONE Session call.
+    {
+        std::vector<automation::Point> preview;
+        const auto added = autolane::addPoint (autolane::ValueAxis::normalized, preview, 1.0,
+                                               1.7f, 10.0, 0.001);
+        REQUIRE (added.added);
+        CHECK (preview[0].value == doctest::Approx (1.0f));
+
+        int newIndex = -1;
+        REQUIRE (session.addAutomationPoint (curveTarget, preview[0].timeSeconds,
+                                             preview[0].value, 0.0f, newIndex, error));
+        INFO (error.toStdString());
+        CHECK (newIndex == 0);
+        CHECK (session.getUndoDescription() == "Add automation point");
+
+        auto points = session.getAutomationPoints (curveTarget);
+        REQUIRE (points.size() == 1);
+        CHECK (points[0].timeSeconds == doctest::Approx (1.0));
+        CHECK (points[0].value == doctest::Approx (1.0f));
+
+        REQUIRE (session.undo());
+        CHECK (session.getAutomationPoints (curveTarget).empty());
+        REQUIRE (session.redo());
+        CHECK (session.getAutomationPoints (curveTarget).size() == 1);
+    }
+
+    // Second point (clamped low) + move via the model (neighbour gap) → one undo.
+    {
+        std::vector<automation::Point> preview = session.getAutomationPoints (curveTarget);
+        const auto added = autolane::addPoint (autolane::ValueAxis::normalized, preview, 3.0,
+                                               -0.4f, 10.0, 0.001);
+        REQUIRE (added.added);
+        CHECK (preview[1].value == doctest::Approx (0.0f));
+
+        int newIndex = -1;
+        REQUIRE (session.addAutomationPoint (curveTarget, preview[1].timeSeconds,
+                                             preview[1].value, 0.0f, newIndex, error));
+        CHECK (newIndex == 1);
+        CHECK (session.getUndoDescription() == "Add automation point");
+
+        preview = session.getAutomationPoints (curveTarget);
+        REQUIRE (autolane::movePoint (autolane::ValueAxis::normalized, preview, 0, 2.0, 0.25f,
+                                      10.0, 0.001));
+        REQUIRE (session.moveAutomationPoint (curveTarget, 0, preview[0].timeSeconds,
+                                              preview[0].value, error));
+        CHECK (session.getUndoDescription() == "Move automation point");
+
+        auto moved = session.getAutomationPoints (curveTarget);
+        REQUIRE (moved.size() == 2);
+        CHECK (moved[0].timeSeconds == doctest::Approx (2.0));
+        CHECK (moved[0].value == doctest::Approx (0.25f));
+
+        // Identical move = no-op (undo description unchanged).
+        REQUIRE (session.moveAutomationPoint (curveTarget, 0, moved[0].timeSeconds,
+                                              moved[0].value, error));
+        CHECK (session.getUndoDescription() == "Move automation point");
+
+        // Curve shape via the model → one undo; repeated shape is a no-op.
+        REQUIRE (session.setAutomationPointCurve (curveTarget, 0, 0.5f, error));
+        CHECK (session.getUndoDescription() == "Curve shape");
+        REQUIRE (session.setAutomationPointCurve (curveTarget, 0, 0.5f, error));
+        CHECK (session.getUndoDescription() == "Curve shape");
+
+        // Delete point (model) → one undo.
+        auto toDelete = session.getAutomationPoints (curveTarget);
+        REQUIRE (autolane::deletePoint (toDelete, 1));
+        REQUIRE (session.deleteAutomationPoint (curveTarget, 1, error));
+        CHECK (session.getUndoDescription() == "Delete automation point");
+        CHECK (session.getAutomationPoints (curveTarget).size() == 1);
+
+        // Clear curve → one undo; clearing an already empty curve is a no-op.
+        REQUIRE (session.clearAutomationCurve (curveTarget, error));
+        CHECK (session.getUndoDescription() == "Clear automation curve");
+        CHECK (session.getAutomationPoints (curveTarget).empty());
+
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        REQUIRE (session.clearAutomationCurve (curveTarget, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+        CHECK (session.getUndoDescription() == "Clear automation curve");
+    }
+
+    // Follow-up: identical setPluginParameterAutomation / clear on empty are no-ops
+    // (no undo transaction, no save, no playback restart).
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto undoBefore = session.getUndoDescription();
+
+        REQUIRE (session.setPluginParameterAutomation (target, {}, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+        CHECK (session.getUndoDescription() == undoBefore);
+
+        std::vector<Session::PluginAutomationPoint> curve {
+            { 0.5, 0.2f, 0.0f }, { 2.5, 0.8f, -0.25f } };
+        REQUIRE (session.setPluginParameterAutomation (target, curve, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+        CHECK (session.getUndoDescription() == "Plugin parameter automation");
+        CHECK (session.hasTrackPluginAutomationCurve (track));
+
+        const auto savesAfterSet = session.getSaveInvocationCountForTest();
+        const auto undoAfterSet = session.getUndoDescription();
+        REQUIRE (session.setPluginParameterAutomation (target, curve, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesAfterSet);
+        CHECK (session.getUndoDescription() == undoAfterSet);
+
+        REQUIRE (session.clearPluginParameterAutomation (target, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesAfterSet + 1);
+        CHECK (session.getUndoDescription() == "Clear plugin parameter automation");
+
+        const auto savesAfterClear = session.getSaveInvocationCountForTest();
+        const auto undoAfterClear = session.getUndoDescription();
+        REQUIRE (session.clearPluginParameterAutomation (target, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesAfterClear);
+        CHECK (session.getUndoDescription() == undoAfterClear);
+        CHECK_FALSE (session.hasTrackPluginAutomationCurve (track));
+    }
+
+    // Orphan target: lane converter yields a plugin target that does not resolve;
+    // the Session refuses the point edit with the EN resolve error.
+    {
+        auto orphanTarget = target;
+        orphanTarget.paramID = "no-such-param";
+        autolane::LaneState orphanState;
+        orphanState.trackIndex = track;
+        orphanState.fxActive = true;
+        orphanState.pluginTarget = orphanTarget;
+        const auto orphanCurve = autolane::curveTargetForLane (orphanState);
+        CHECK_FALSE (session.hasAutomationTarget (orphanCurve));
+
+        int newIndex = -1;
+        CHECK_FALSE (session.addAutomationPoint (orphanCurve, 1.0, 0.5f, 0.0f, newIndex, error));
+        CHECK (error.contains ("No such plugin parameter"));
+    }
+
+    // Persist target string round-trip (builtin: typeId + occurrence + paramID).
+    {
+        const auto serialized = session.serializePluginParameterTarget (target);
+        INFO (serialized.toStdString());
+        const auto expectedPrefix = "builtin:" + typeId + ":0:";
+        CHECK (serialized.startsWith (expectedPrefix));
+        CHECK (session.getUndoDescription().isNotEmpty());
+
+        Session::PluginParameterTarget resolved;
+        REQUIRE (session.resolvePersistedPluginParameterTarget (false, track, serialized,
+                                                                 resolved));
+        CHECK (resolved.builtin);
+        CHECK (resolved.master == false);
+        CHECK (resolved.trackIndex == track);
+        CHECK (resolved.typeId.equalsIgnoreCase (typeId));
+        CHECK (resolved.pluginIndex == pluginIndex);
+        CHECK (resolved.paramID == paramId);
+
+        Session::PluginParameterTarget junk;
+        CHECK_FALSE (session.resolvePersistedPluginParameterTarget (false, track, "garbage",
+                                                                     junk));
+        CHECK_FALSE (session.resolvePersistedPluginParameterTarget (false, track, "",
+                                                                     junk));
+        CHECK_FALSE (session.resolvePersistedPluginParameterTarget (false, 999, serialized,
+                                                                     junk));
+    }
+
+    // formatPluginParameterValue: plugin text when available, `0.37` fallback when
+    // the target does not resolve.
+    {
+        auto orphan = target;
+        orphan.paramID = "no-such-param";
+        CHECK (session.formatPluginParameterValue (orphan, 0.37f) == "0.37");
+        CHECK (session.formatPluginParameterValue (orphan, 2.0f) == "1.00");
+        CHECK (session.formatPluginParameterValue (target, 0.37f).isNotEmpty());
+    }
+
+    // Master-plugin: curves read/edit through the same plugin-kind point API, but
+    // write-on-move is refused (P2-2b) and the master mode is untouched.
+    {
+        REQUIRE (session.insertMasterBuiltinPlugin ("reverb", error));
+        int masterPluginIndex = -1;
+        juce::String masterTypeId;
+
+        for (const auto& info : session.getMasterBuiltinPlugins())
+            if (info.typeId == "reverb")
+            {
+                masterPluginIndex = info.pluginIndex;
+                masterTypeId = info.typeId;
+            }
+
+        REQUIRE (masterPluginIndex >= 0);
+
+        const auto masterParams = session.getMasterPluginAutomatableParameters (true,
+                                                                                 masterPluginIndex);
+        REQUIRE (! masterParams.empty());
+
+        Session::PluginParameterTarget masterTarget;
+        masterTarget.master = true;
+        masterTarget.trackIndex = -1;
+        masterTarget.builtin = true;
+        masterTarget.typeId = masterTypeId;
+        masterTarget.pluginIndex = masterPluginIndex;
+        masterTarget.paramID = paramId.isNotEmpty() ? paramId : masterParams.front().paramID;
+
+        if (! session.hasPluginParameterTarget (masterTarget))
+            masterTarget.paramID = masterParams.front().paramID;
+
+        REQUIRE (session.hasPluginParameterTarget (masterTarget));
+
+        autolane::LaneState masterState;
+        masterState.isMaster = true;
+        masterState.fxActive = true;
+        masterState.pluginTarget = masterTarget;
+        masterState.modeEditable = true;
+        const auto masterCurve = autolane::curveTargetForLane (masterState);
+        CHECK (masterCurve.kind == Session::AutomationTargetKind::plugin);
+        CHECK_FALSE (autolane::laneModeEnabled (masterState));
+
+        int newIndex = -1;
+        REQUIRE (session.addAutomationPoint (masterCurve, 0.75, 0.6f, 0.0f, newIndex, error));
+        CHECK (newIndex == 0);
+
+        auto points = session.getAutomationPoints (masterCurve);
+        REQUIRE (points.size() == 1);
+        CHECK (points[0].value == doctest::Approx (0.6f));
+        CHECK (session.hasMasterPluginAutomationCurve());
+
+        CHECK (session.getMasterAutomationMode() == Session::AutomationMode::read);
+        CHECK_FALSE (session.beginPluginAutomationWrite (masterTarget, error));
+        CHECK (error == "Master plugin parameters do not support write-on-move.");
+        CHECK (session.getMasterAutomationMode() == Session::AutomationMode::read);
+
+        const auto masterSerialized = session.serializePluginParameterTarget (masterTarget);
+        Session::PluginParameterTarget masterResolved;
+        REQUIRE (session.resolvePersistedPluginParameterTarget (true, -1, masterSerialized,
+                                                                 masterResolved));
+        CHECK (masterResolved.master);
+        CHECK (masterResolved.builtin);
+        CHECK (masterResolved.pluginIndex == masterPluginIndex);
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P2-2d backend follow-ups (P2-2a/2b review): case/trim external identity, epsilon
+// static setter (no empty undo/save), plugin text readout (`getText` -> "37%") with
+// the normalized fallback, no-op set/clear plugin automation.
+TEST_CASE ("automation: plugin parameter backend follow-ups — identity, epsilon setter, readout (P2-2d)")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("automation-plugin-followups");
+    const auto editFile = dir.getChildFile ("PluginFollowups.tracktionedit");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+    REQUIRE (track >= 0);
+
+    auto& pm = audio.engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Auto Gain")
+            return std::make_unique<TestAutomationGainPlugin>();
+
+        return nullptr;
+    };
+    const auto desc = automationGainDescription();
+    pm.knownPluginList.addType (desc);
+    REQUIRE (session.insertPlugin (track, desc, -1));
+    REQUIRE (findExternalPluginForTest (session, track, false, 0) != nullptr);
+
+    const auto params = session.getTrackPluginAutomatableParameters (track, false, 0);
+    REQUIRE (! params.empty());
+    Session::PluginParameterInfo gainInfo;
+    REQUIRE (findPluginParamInfo (params, "gain", gainInfo));
+    CHECK (gainInfo.name == "Gain");
+
+    // Case/trim identity: external plugin resolves with trimmed, case-insensitive
+    // vendor/name (matched against the hosted plugin description).
+    Session::PluginParameterTarget target;
+    target.trackIndex = track;
+    target.builtin = false;
+    target.vendor = "  raw RADIO ";
+    target.name = " rrs test auto gain ";
+    target.pluginIndex = 0;
+    target.paramID = "gain";
+    REQUIRE (session.hasPluginParameterTarget (target));
+
+    // Serialized external target uses the canonical vendor/name and the ordinal.
+    const auto serialized = session.serializePluginParameterTarget (target);
+    INFO (serialized.toStdString());
+    CHECK (serialized.startsWith ("external:RAW%20Radio:RRS%20Test%20Auto%20Gain:0:"));
+    CHECK (serialized.endsWith (":gain"));
+
+    Session::PluginParameterTarget resolved;
+    REQUIRE (session.resolvePersistedPluginParameterTarget (false, track, serialized,
+                                                             resolved));
+    CHECK_FALSE (resolved.builtin);
+    CHECK(resolved.vendor.equalsIgnoreCase ("RAW Radio"));
+    CHECK(resolved.name.equalsIgnoreCase ("RRS Test Auto Gain"));
+    CHECK (resolved.pluginIndex == 0);
+    CHECK (resolved.paramID == "gain");
+
+    // Format readout: the plugin's own getText(native) -> "37%" / "50%"; the
+    // normalized fallback is used only when the target does not resolve.
+    CHECK (session.formatPluginParameterValue (target, 0.37f) == "37%");
+    CHECK (session.formatPluginParameterValue (target, 0.5f) == "50%");
+    CHECK (session.formatPluginParameterValue (target, 0.0f) == "0%");
+    CHECK (session.formatPluginParameterValue (target, 1.0f) == "100%");
+
+    auto orphan = target;
+    orphan.paramID = "missing";
+    CHECK (session.formatPluginParameterValue (orphan, 0.37f) == "0.37");
+
+    const auto savesStart = session.getSaveInvocationCountForTest();
+    const auto undoStart = session.getUndoDescription();
+
+    // Epsilon static setter: the current normalized value (0.5 default) — and a
+    // sub-epsilon deltas — are a no-op (no undo transaction, no save).
+    const auto currentNormalised = gainInfo.normalizedValue;
+    REQUIRE (currentNormalised == doctest::Approx (0.5f).epsilon (0.0001));
+    juce::String error;
+    REQUIRE (session.setPluginParameterValue (target, currentNormalised, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesStart);
+    CHECK (session.getUndoDescription() == undoStart);
+
+    REQUIRE (session.setPluginParameterValue (target, currentNormalised + 1.0e-8f, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesStart);
+    CHECK (session.getUndoDescription() == undoStart);
+
+    // A real change: one undo "Set plugin parameter" + one save.
+    REQUIRE (session.setPluginParameterValue (target, 0.25f, error));
+    CHECK (session.getUndoDescription() == "Set plugin parameter");
+    CHECK (session.getSaveInvocationCountForTest() == savesStart + 1);
+    CHECK (session.getPluginParameterAutomationValue (target)
+           == doctest::Approx (0.25f).epsilon (0.001));
+
+    const auto savesAfterSet = session.getSaveInvocationCountForTest();
+    const auto undoAfterSet = session.getUndoDescription();
+    REQUIRE (session.setPluginParameterValue (target, 0.25f + 1.0e-8f, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesAfterSet);
+    CHECK (session.getUndoDescription() == undoAfterSet);
+
+    // Static setter with an identical curve-driven value is guarded/no-op too.
+    std::vector<Session::PluginAutomationPoint> curve { { 0.0, 0.4f, 0.0f },
+                                                        { 2.0, 0.6f, 0.0f } };
+    REQUIRE (session.setPluginParameterAutomation (target, curve, error));
+    const auto savesAfterCurve = session.getSaveInvocationCountForTest();
+    const auto undoAfterCurve = session.getUndoDescription();
+    REQUIRE (session.setPluginParameterAutomation (target, curve, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesAfterCurve);
+    CHECK (session.getUndoDescription() == undoAfterCurve);
+
+    // Static setter on a curve-driven parameter keeps the curve (no undo/save).
+    REQUIRE (session.setPluginParameterValue (target, 0.9f, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesAfterCurve);
+    CHECK (session.getUndoDescription() == undoAfterCurve);
+    CHECK (session.getPluginParameterAutomation (target).size() == 2);
+
+    // Clearing an empty curve is a no-op (no undo/save).
+    REQUIRE (session.clearPluginParameterAutomation (target, error));
+    const auto savesAfterClear = session.getSaveInvocationCountForTest();
+    const auto undoAfterClear = session.getUndoDescription();
+    CHECK (session.getUndoDescription() == "Clear plugin parameter automation");
+    REQUIRE (session.clearPluginParameterAutomation (target, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesAfterClear);
+    CHECK (session.getUndoDescription() == undoAfterClear);
+
+    // Builtin static setter with epsilon equality also creates no empty undo/save.
+    REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
+    int reverbIndex = -1;
+
+    for (const auto& info : session.getTrackBuiltinPlugins (track))
+        if (info.typeId == "reverb")
+            reverbIndex = info.pluginIndex;
+
+    REQUIRE (reverbIndex >= 0);
+    const auto reverbAuto = session.getTrackPluginAutomatableParameters (track, true,
+                                                                         reverbIndex);
+    REQUIRE (! reverbAuto.empty());
+
+    Session::PluginParameterTarget builtinTarget;
+    builtinTarget.trackIndex = track;
+    builtinTarget.builtin = true;
+    builtinTarget.typeId = "reverb";
+    builtinTarget.pluginIndex = reverbIndex;
+    builtinTarget.paramID = reverbAuto.front().paramID;
+    REQUIRE (session.hasPluginParameterTarget (builtinTarget));
+
+    const auto savesBeforeBuiltin = session.getSaveInvocationCountForTest();
+    const auto undoBeforeBuiltin = session.getUndoDescription();
+    REQUIRE (session.setPluginParameterValue (builtinTarget,
+                                              reverbAuto.front().normalizedValue, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeBuiltin);
+    CHECK (session.getUndoDescription() == undoBeforeBuiltin);
+
+    session.close();
+    pm.createPluginInstance = previousFactory;
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P2-2d: FX window parameter rows expose AUTO/WR state and open the lane target
+// (headless via test hooks; builtin + external, track + master, clip scope).
+TEST_CASE ("fx panel: plugin parameter rows expose AUTO/WR and open the lane target (P2-2d)")
+{
+    using namespace rrs;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    // --- builtin ParamRow: AUTO badge, armed via the lane-open provider ------------
+    {
+        auto dir = scratchDirectory ("fx-panel-automation-builtin");
+        const auto editFile = dir.getChildFile ("FxBuiltinAuto.tracktionedit");
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+
+        auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+        REQUIRE (tone.existsAsFile());
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+        REQUIRE (track >= 0);
+
+        juce::String error;
+        REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
+        INFO (error.toStdString());
+
+        PluginHost host (audio.engine());
+        FxPanel panel (session, host);
+        panel.resetForOpen();
+        panel.setTrack (track);
+        panel.refresh();
+
+        auto rows = panel.getAutomationRowsForTest();
+        REQUIRE (! rows.empty());
+
+        juce::String badgeParam;
+
+        for (const auto& row : rows)
+        {
+            CHECK_FALSE (row.external);
+            if (row.hasBadge && badgeParam.isEmpty())
+                badgeParam = row.paramID;
+        }
+
+        REQUIRE (badgeParam.isNotEmpty());
+
+        // The provider marks exactly one parameter's lane as open -> armed.
+        pluginparam::Target armedTarget;
+        panel.automationLaneOpenProvider = [&armedTarget] (const pluginparam::Target& target)
+        {
+            return target.paramID == armedTarget.paramID && armedTarget.paramID.isNotEmpty();
+        };
+
+        for (const auto& row : rows)
+            if (row.paramID == badgeParam)
+            {
+                // Build the matching target via the public Session helper (through the
+                // row's own catalogue): use the first reverb builtin target.
+                armedTarget.master = false;
+                armedTarget.trackIndex = track;
+                armedTarget.builtin = true;
+                armedTarget.typeId = "reverb";
+                armedTarget.pluginIndex = 0;
+                armedTarget.paramID = row.paramID;
+            }
+
+        panel.refresh();
+        rows = panel.getAutomationRowsForTest();
+
+        for (const auto& row : rows)
+        {
+            if (! row.hasBadge)
+                continue;
+
+            CHECK (row.armed == (row.paramID == badgeParam));
+            CHECK_FALSE (row.writing);
+            CHECK_FALSE (row.masterNoWrite);
+        }
+
+        // Clicking AUTO opens the lane on that exact target.
+        CHECK_FALSE (panel.hasOpenedAutomationTargetForTest());
+        CHECK (panel.triggerAutomationBadgeForTest (badgeParam));
+        CHECK (panel.hasOpenedAutomationTargetForTest());
+        const auto opened = panel.getLastOpenedAutomationTargetForTest();
+        CHECK_FALSE (opened.master);
+        CHECK (opened.builtin);
+        CHECK (opened.trackIndex == track);
+        CHECK (opened.typeId == "reverb");
+        CHECK (opened.paramID == badgeParam);
+
+        // Bypassed builtin: no AUTO badge (UX §4.7.1).
+        REQUIRE (session.setBuiltinPluginEnabled (track, 0, false, error));
+        panel.refresh();
+
+        for (const auto& row : panel.getAutomationRowsForTest())
+            CHECK_FALSE (row.hasBadge);
+
+        REQUIRE (session.setBuiltinPluginEnabled (track, 0, true, error));
+        panel.refresh();
+
+        // Clip scope: no AUTO badges (clip plugins are out of v1).
+        panel.selectSourceForTest (fxwin::Source::Clip);
+        panel.refresh();
+
+        for (const auto& row : panel.getAutomationRowsForTest())
+        {
+            CHECK_FALSE (row.hasBadge);
+            CHECK_FALSE (row.armed);
+        }
+
+        // Master scope: builtin rows carry masterNoWrite (no write-on-move hint)
+        // and their AUTO target is the master chain.
+        REQUIRE (session.insertMasterBuiltinPlugin ("reverb", error));
+        panel.openMaster();
+        panel.refresh();
+
+        auto masterRows = panel.getAutomationRowsForTest();
+        REQUIRE (! masterRows.empty());
+        bool sawMasterBadge = false;
+
+        for (const auto& row : masterRows)
+            if (row.hasBadge)
+            {
+                sawMasterBadge = true;
+                CHECK (row.masterNoWrite);
+                CHECK_FALSE (row.writing);
+            }
+
+        CHECK (sawMasterBadge);
+        CHECK (panel.triggerAutomationBadgeForTest (badgeParam));
+        const auto masterOpened = panel.getLastOpenedAutomationTargetForTest();
+        CHECK (masterOpened.master);
+        CHECK (masterOpened.builtin);
+
+        dir.deleteRecursively();
+    }
+
+    // --- external effect: Automation view rows, 28 px layout state, readout ----------
+    {
+        auto dir = scratchDirectory ("fx-panel-automation-external");
+        const auto editFile = dir.getChildFile ("FxExternalAuto.tracktionedit");
+        AudioEngine audio (false);
+
+        auto& pm = audio.engine().getPluginManager();
+        auto previousFactory = pm.createPluginInstance;
+        pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+            -> std::unique_ptr<juce::AudioPluginInstance>
+        {
+            if (d.name == "RRS Test Auto Gain")
+                return std::make_unique<TestAutomationGainPlugin>();
+
+            return nullptr;
+        };
+        const auto desc = automationGainDescription();
+        pm.knownPluginList.addType (desc);
+
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+
+        auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+        REQUIRE (tone.existsAsFile());
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+        REQUIRE (track >= 0);
+        REQUIRE (session.insertPlugin (track, desc, -1));
+
+        PluginHost host (audio.engine());
+        FxPanel panel (session, host);
+        panel.resetForOpen();
+        panel.setTrack (track);
+        panel.refresh();
+
+        // No in-window editor -> the Automation view is the default; view chips show.
+        CHECK (panel.hasExternalViewChipsForTest());
+        CHECK (panel.isExternalAutomationViewForTest());
+
+        auto rows = panel.getAutomationRowsForTest();
+
+        for (const auto& r : rows)
+            INFO ("row external=" << (int) r.external << " id=" << r.paramID.toStdString()
+                                  << " name=" << r.name.toStdString() << " badge="
+                                  << (int) r.hasBadge);
+
+        auto findGainRow = [] (const std::vector<FxPanel::AutomationRowInfo>& list)
+            -> const FxPanel::AutomationRowInfo*
+        {
+            for (const auto& r : list)
+                if (r.paramID == "gain")
+                    return &r;
+
+            return nullptr;
+        };
+
+        const auto* gainRow = findGainRow (rows);
+        REQUIRE (gainRow != nullptr);
+        CHECK (gainRow->external);
+        CHECK (gainRow->name == "Gain");
+        CHECK (gainRow->hasBadge);
+        CHECK_FALSE (gainRow->armed);
+        CHECK_FALSE (gainRow->writing);
+        CHECK_FALSE (gainRow->masterNoWrite);
+        CHECK (gainRow->normalisedValue == doctest::Approx (0.5f));
+        CHECK (gainRow->readout == "50%");
+
+        // Armed through the lane provider + AUTO click opens the external target.
+        panel.automationLaneOpenProvider = [] (const pluginparam::Target& target)
+        {
+            return target.paramID == "gain" && ! target.builtin;
+        };
+        panel.refresh();
+        rows = panel.getAutomationRowsForTest();
+        gainRow = findGainRow (rows);
+        REQUIRE (gainRow != nullptr);
+        CHECK (gainRow->armed);
+
+        CHECK (panel.triggerAutomationBadgeForTest ("gain"));
+        CHECK (panel.hasOpenedAutomationTargetForTest());
+        const auto opened = panel.getLastOpenedAutomationTargetForTest();
+        CHECK_FALSE (opened.master);
+        CHECK_FALSE (opened.builtin);
+        CHECK (opened.vendor.equalsIgnoreCase ("RAW Radio"));
+        CHECK (opened.name.equalsIgnoreCase ("RRS Test Auto Gain"));
+        CHECK (opened.pluginIndex == 0);
+        CHECK (opened.paramID == "gain");
+
+        // View toggle keeps the external rows rebuildable and the editor alive (no
+        // editor here — just the view state + row list).
+        panel.setExternalAutomationViewForTest (false);
+        CHECK_FALSE (panel.isExternalAutomationViewForTest());
+        CHECK (panel.getAutomationRowsForTest().empty());
+        CHECK (panel.hasExternalViewChipsForTest());
+
+        panel.setExternalAutomationViewForTest (true);
+        CHECK (panel.isExternalAutomationViewForTest());
+        rows = panel.getAutomationRowsForTest();
+        gainRow = findGainRow (rows);
+        REQUIRE (gainRow != nullptr);
+
+        // External live value changes reach the row readout via refresh.
+        juce::String error;
+        Session::PluginParameterTarget target;
+        target.trackIndex = track;
+        target.builtin = false;
+        target.vendor = "RAW Radio";
+        target.name = "RRS Test Auto Gain";
+        target.pluginIndex = 0;
+        target.paramID = "gain";
+        REQUIRE (session.setPluginParameterValue (target, 0.37f, error));
+        panel.refresh();
+        rows = panel.getAutomationRowsForTest();
+        gainRow = findGainRow (rows);
+        REQUIRE (gainRow != nullptr);
+        CHECK (gainRow->normalisedValue == doctest::Approx (0.37f).epsilon (0.001));
+        CHECK (gainRow->readout == "37%");
+
+        // Master external effect: rows are present, `masterNoWrite` is set and the
+        // AUTO click targets the master chain.
+        juce::String masterError;
+        REQUIRE (session.insertMasterPlugin (desc, masterError));
+        INFO (masterError.toStdString());
+        panel.openMaster();
+        panel.refresh();
+
+        CHECK (panel.hasExternalViewChipsForTest());
+        CHECK (panel.isExternalAutomationViewForTest());
+        rows = panel.getAutomationRowsForTest();
+        gainRow = findGainRow (rows);
+        REQUIRE (gainRow != nullptr);
+        CHECK (gainRow->external);
+        CHECK (gainRow->hasBadge);
+        CHECK (gainRow->masterNoWrite);
+        CHECK_FALSE (gainRow->writing);
+
+        panel.automationLaneOpenProvider = [] (const pluginparam::Target&) { return false; };
+        panel.refresh();
+        CHECK (panel.triggerAutomationBadgeForTest ("gain"));
+        const auto masterOpened = panel.getLastOpenedAutomationTargetForTest();
+        CHECK (masterOpened.master);
+        CHECK_FALSE (masterOpened.builtin);
+        CHECK (masterOpened.paramID == "gain");
+
+        session.close();
+        pm.createPluginInstance = previousFactory;
+        dir.deleteRecursively();
+    }
+}
+
+//==============================================================================
+// P2-2d follow-up: switching regions in "Scenes follow regions" mode applies a
+// scene whose ONLY change is pluginAutomation with persist=false (no session change
+// message). The region-id change is what marks the open lane cache dirty (unit
+// helper `sceneChangeInvalidatesLaneCache`); here the underlying curve indeed
+// changes on the builtin plugin parameter.
+TEST_CASE ("automation: lane cache invalidates after a scene with automation (P2-2d)")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("automation-scene-lane-cache");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("SceneLaneCache.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+    REQUIRE (track >= 0);
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
+    INFO (error.toStdString());
+
+    int pluginIndex = -1;
+
+    for (const auto& info : session.getTrackBuiltinPlugins (track))
+        if (info.typeId == "reverb")
+            pluginIndex = info.pluginIndex;
+
+    REQUIRE (pluginIndex >= 0);
+
+    const auto params = session.getTrackPluginAutomatableParameters (track, true, pluginIndex);
+    REQUIRE (! params.empty());
+
+    juce::String paramId;
+
+    for (const auto& info : params)
+        if (info.paramID.equalsIgnoreCase ("wet level") || info.name.equalsIgnoreCase ("wet level"))
+            paramId = info.paramID;
+
+    if (paramId.isEmpty())
+        paramId = params.front().paramID;
+
+    REQUIRE (paramId.isNotEmpty());
+
+    Session::PluginParameterTarget target;
+    target.trackIndex = track;
+    target.builtin = true;
+    target.typeId = "reverb";
+    target.pluginIndex = pluginIndex;
+    target.paramID = paramId;
+    REQUIRE (session.hasPluginParameterTarget (target));
+
+    REQUIRE (session.addRegion (0.0, 1.0));
+    REQUIRE (session.addRegion (1.0, 2.0));
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    const auto regionA = markers[0].markerId;
+    const auto regionB = markers[1].markerId;
+
+    const auto escapedParamId = juce::String (paramId).replace ("\\", "\\\\")
+                                    .replace ("\"", "\\\"");
+
+    const auto sceneJson =
+        juce::String ("{ \"version\": 5, \"pluginAutomation\": [ { \"scope\": \"track\", "
+                      "\"trackIndex\": ")
+        + juce::String (track + 1) + ", \"builtin\": \"reverb\", \"paramId\": \""
+        + escapedParamId
+        + "\", \"points\": [ { \"time\": 0.0, \"value\": 0.25 }, { \"time\": 1.0, "
+          "\"value\": 0.75 } ] } ] }";
+
+    REQUIRE (session.setMixScene (regionA, sceneJson, error));
+    INFO (error.toStdString());
+
+    // Region B's scene changes only the plugin curve to a different value (sparse
+    // scene): the lane must re-read the curve on the region switch.
+    const auto sceneJsonB =
+        juce::String ("{ \"version\": 5, \"pluginAutomation\": [ { \"scope\": \"track\", "
+                      "\"trackIndex\": ")
+        + juce::String (track + 1) + ", \"builtin\": \"reverb\", \"paramId\": \""
+        + escapedParamId
+        + "\", \"points\": [ { \"time\": 0.0, \"value\": 0.9 } ] } ] }";
+    REQUIRE (session.setMixScene (regionB, sceneJsonB, error));
+    INFO (error.toStdString());
+
+    session.setPositionSeconds (0.5);
+    CHECK (session.getPluginParameterAutomation (target).empty());
+
+    RegionSceneController controller (session);
+    REQUIRE (controller.setSceneModeEnabled (true, error, /*applyActiveRegionScene*/ true));
+    INFO (error.toStdString());
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == regionA);
+
+    // The scene applied the plugin curve (persist=false) — the only change.
+    auto points = session.getPluginParameterAutomation (target);
+    REQUIRE (points.size() == 2);
+    CHECK (points[0].value == doctest::Approx (0.25f));
+    CHECK (points[1].value == doctest::Approx (0.75f));
+
+    // Leaving A for B applies B's different plugin curve.
+    REQUIRE (controller.switchToRegion (regionB, error));
+    INFO (error.toStdString());
+    CHECK (autolane::sceneChangeInvalidatesLaneCache (regionA, regionB));
+    points = session.getPluginParameterAutomation (target);
+    REQUIRE (points.size() == 1);
+    CHECK (points[0].value == doctest::Approx (0.9f));
+
+    // Returning to A re-applies the scene's plugin curve.
+    REQUIRE (controller.switchToRegion (regionA, error));
+    INFO (error.toStdString());
+    CHECK (autolane::sceneChangeInvalidatesLaneCache (regionB, regionA));
+    points = session.getPluginParameterAutomation (target);
+    REQUIRE (points.size() == 2);
+    CHECK (points[0].value == doctest::Approx (0.25f));
+
+    REQUIRE (controller.setSceneModeEnabled (false, error));
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P2-2d review B1: a refused write gesture in an FX parameter row (another write
+// pass is open) must NOT fall back to the static setter/transaction — the target's
+// value stays unchanged, the open pass keeps its undo/save ownership, and the row
+// reports the Session error. Split into two sessions: the builtin-only one also
+// checks strict pass undo/save ownership; the external one checks the refusal and
+// pass-A undo before the external plugin gets a curve (Tracktion's
+// ExternalPlugin::flushPluginStateToValueTree writes a state chunk through the
+// UndoManager on save, which can add an empty-named stray undo action after a pass
+// seal once the external state follows a curve — pre-existing engine behaviour).
+// Also covers P2-2b m2 (samePluginWriteTarget compares typeId/vendor/name trimmed
+// + case-insensitively) and m12 successful FX-row write passes.
+TEST_CASE ("automation: FxPanel row gesture refusal does not fall back to the static path (P2-2d)")
+{
+    using namespace rrs;
+
+    // --- Part 1: builtin-only (no external state flush) ---------------------------
+    {
+        AutomationPlayRig rig ("automation-fx-row-refusal-builtin");
+        REQUIRE (rig.start());
+        auto& session = *rig.session;
+
+        auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 6.0);
+        REQUIRE (tone.existsAsFile());
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+        REQUIRE (track >= 0);
+
+        juce::String error;
+        REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
+        REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+
+        const auto builtins = session.getTrackBuiltinPlugins (track);
+        REQUIRE (builtins.size() >= 2);
+
+        // B = the first builtin row (selected when the FX window opens); A = the other.
+        const auto& bInfo = builtins.front();
+        const auto& aInfo = builtins.back();
+        const auto bParams = session.getTrackPluginAutomatableParameters (track, true,
+                                                                          bInfo.pluginIndex);
+        const auto aParams = session.getTrackPluginAutomatableParameters (track, true,
+                                                                          aInfo.pluginIndex);
+        REQUIRE (! bParams.empty());
+        REQUIRE (! aParams.empty());
+
+        Session::PluginParameterTarget targetB;
+        targetB.trackIndex = track;
+        targetB.builtin = true;
+        targetB.typeId = bInfo.typeId;
+        targetB.pluginIndex = bInfo.pluginIndex;
+        targetB.paramID = bParams.front().paramID;
+        REQUIRE (session.hasPluginParameterTarget (targetB));
+
+        Session::PluginParameterTarget targetA;
+        targetA.trackIndex = track;
+        targetA.builtin = true;
+        targetA.typeId = aInfo.typeId;
+        targetA.pluginIndex = aInfo.pluginIndex;
+        targetA.paramID = aParams.front().paramID;
+        REQUIRE (session.hasPluginParameterTarget (targetA));
+
+        REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+        session.setPositionSeconds (0.6);
+        session.play();
+        rig.pump (6);
+        REQUIRE (session.isPlaying());
+
+        PluginHost host (rig.audio->engine());
+        FxPanel panel (session, host);
+        panel.resetForOpen();
+        panel.setTrack (track);
+        panel.refresh();
+
+        bool bRowVisible = false;
+
+        for (const auto& row : panel.getAutomationRowsForTest())
+            if (row.paramID == targetB.paramID)
+                bRowVisible = true;
+
+        REQUIRE (bRowVisible);
+
+        // Open a write pass on A and keep it open (touch: closes only on end).
+        REQUIRE (session.beginPluginAutomationWrite (targetA, error));
+        REQUIRE (session.isAutomationWriteActive());
+        REQUIRE (session.isPluginParameterAutomationRecording (targetA));
+
+        const auto bValueBefore = session.getPluginParameterAutomationValue (targetB);
+        const auto undoBefore = session.getUndoDescription();
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+
+        // B1 builtin row: refused begin must not start the static gesture.
+        REQUIRE (panel.beginRowGestureForTest (targetB.paramID));
+        CHECK (panel.getStatusIsErrorForTest());
+        CHECK (panel.getStatusTextForTest().contains ("already active"));
+
+        float targetNative = 0.0f;
+        REQUIRE (session.normalisedToNativePluginParameter (targetB, 0.1f, targetNative));
+        panel.updateRowGestureForTest (targetB.paramID, targetNative);
+        panel.endRowGestureForTest (targetB.paramID);
+
+        CHECK (session.getPluginParameterAutomationValue (targetB)
+               == doctest::Approx (bValueBefore).epsilon (0.0001));
+        CHECK (session.isAutomationWriteActive());
+        CHECK (session.isPluginParameterAutomationRecording (targetA));
+        CHECK (session.getUndoDescription() == undoBefore);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+        // Close pass A: ONE "Automation pass" undo/save; one undo removes the whole
+        // pass (no separate transaction from the refused B gesture).
+        REQUIRE (session.updatePluginAutomationWrite (targetA, 0.3f, error));
+        rig.pump (2);
+        REQUIRE (session.updatePluginAutomationWrite (targetA, 0.6f, error));
+        rig.pump (2);
+        const auto savesBeforeEnd = session.getSaveInvocationCountForTest();
+        REQUIRE (session.endPluginAutomationWrite (targetA, error));
+        CHECK_FALSE (session.isAutomationWriteActive());
+        CHECK (session.getUndoDescription() == "Automation pass");
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeEnd + 1);
+        CHECK (session.getPluginParameterAutomationValue (targetB)
+               == doctest::Approx (bValueBefore).epsilon (0.0001));
+        REQUIRE_FALSE (session.getPluginParameterAutomation (targetA).empty());
+        REQUIRE (session.undo());
+        CHECK (session.getPluginParameterAutomation (targetA).empty());
+        CHECK (session.getPluginParameterAutomation (targetB).empty());
+
+        session.stop();
+        rig.pump (2);
+
+        // m9 builtin: samePluginWriteTarget compares typeId trimmed + ignore-case.
+        REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+        session.setPositionSeconds (0.5);
+        session.play();
+        rig.pump (6);
+        REQUIRE (session.isPlaying());
+
+        REQUIRE (session.beginPluginAutomationWrite (targetB, error));
+        auto variantB = targetB;
+        variantB.typeId = "  " + targetB.typeId.toUpperCase() + "  ";
+        CHECK (session.beginPluginAutomationWrite (variantB, error));
+        CHECK (error.isEmpty());
+        REQUIRE (session.endPluginAutomationWrite (variantB, error));
+        CHECK_FALSE (session.isAutomationWriteActive());
+
+        // m12: successful builtin write pass from the FX row hook.
+        panel.selectChainRowForTest (0);
+        panel.refresh();
+        float rawA = 0.0f;
+        float rawB = 0.0f;
+        REQUIRE (session.normalisedToNativePluginParameter (targetB, 0.4f, rawA));
+        REQUIRE (session.normalisedToNativePluginParameter (targetB, 0.6f, rawB));
+        REQUIRE (panel.beginRowGestureForTest (targetB.paramID));
+        CHECK (session.isAutomationWriteActive());
+        panel.updateRowGestureForTest (targetB.paramID, rawA);
+        rig.pump (2);
+        panel.updateRowGestureForTest (targetB.paramID, rawB);
+        rig.pump (2);
+        panel.endRowGestureForTest (targetB.paramID);
+        CHECK_FALSE (session.isAutomationWriteActive());
+        CHECK (session.getUndoDescription() == "Automation pass");
+        REQUIRE_FALSE (session.getPluginParameterAutomation (targetB).empty());
+        CHECK_FALSE (panel.getStatusIsErrorForTest());
+
+        session.stop();
+        rig.pump (3);
+
+        session.close();
+        rig.dir.deleteRecursively();
+    }
+
+    // --- Part 2: external plugin (refusal + pass-A undo before any external curve) --
+    {
+        AutomationPlayRig rig ("automation-fx-row-refusal-external");
+        auto& pm = rig.audio->engine().getPluginManager();
+        auto previousFactory = pm.createPluginInstance;
+        pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+            -> std::unique_ptr<juce::AudioPluginInstance>
+        {
+            if (d.name == "RRS Test Auto Gain")
+                return std::make_unique<TestAutomationGainPlugin>();
+
+            return nullptr;
+        };
+        const auto gainDesc = automationGainDescription();
+        pm.knownPluginList.addType (gainDesc);
+        REQUIRE (rig.start());
+        auto& session = *rig.session;
+
+        auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 6.0);
+        REQUIRE (tone.existsAsFile());
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+        REQUIRE (track >= 0);
+
+        juce::String error;
+        REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+        REQUIRE (session.insertPlugin (track, gainDesc, -1));
+
+        const auto builtins = session.getTrackBuiltinPlugins (track);
+        REQUIRE (! builtins.empty());
+        const auto aParams = session.getTrackPluginAutomatableParameters (
+            track, true, builtins.front().pluginIndex);
+        REQUIRE (! aParams.empty());
+
+        Session::PluginParameterTarget targetA;
+        targetA.trackIndex = track;
+        targetA.builtin = true;
+        targetA.typeId = builtins.front().typeId;
+        targetA.pluginIndex = builtins.front().pluginIndex;
+        targetA.paramID = aParams.front().paramID;
+        REQUIRE (session.hasPluginParameterTarget (targetA));
+
+        Session::PluginParameterTarget extTarget;
+        extTarget.trackIndex = track;
+        extTarget.builtin = false;
+        extTarget.vendor = "RAW Radio";
+        extTarget.name = "RRS Test Auto Gain";
+        extTarget.pluginIndex = 0;
+        extTarget.paramID = "gain";
+        REQUIRE (session.hasPluginParameterTarget (extTarget));
+
+        REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+        session.setPositionSeconds (0.6);
+        session.play();
+        rig.pump (6);
+        REQUIRE (session.isPlaying());
+
+        PluginHost host (rig.audio->engine());
+        FxPanel panel (session, host);
+        panel.resetForOpen();
+        panel.setTrack (track);
+        panel.refresh();
+
+        panel.selectChainRowForTest ((int) builtins.size());   // external is after builtins
+        CHECK (panel.hasExternalViewChipsForTest());
+
+        bool gainRowVisible = false;
+
+        for (const auto& row : panel.getAutomationRowsForTest())
+            if (row.external && row.paramID == "gain")
+                gainRowVisible = true;
+
+        REQUIRE (gainRowVisible);
+
+        // Open a write pass on A (builtin) and keep it open.
+        REQUIRE (session.beginPluginAutomationWrite (targetA, error));
+        REQUIRE (session.isAutomationWriteActive());
+        REQUIRE (session.isPluginParameterAutomationRecording (targetA));
+
+        const auto extValueBefore = session.getPluginParameterAutomationValue (extTarget);
+        const auto undoBefore = session.getUndoDescription();
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+
+        // B1 external row: same refusal path (no static setter, no value change).
+        REQUIRE (panel.beginRowGestureForTest ("gain"));
+        CHECK (panel.getStatusIsErrorForTest());
+        CHECK (panel.getStatusTextForTest().contains ("already active"));
+        panel.updateRowGestureForTest ("gain", 0.7f);
+        panel.endRowGestureForTest ("gain");
+
+        CHECK (session.getPluginParameterAutomationValue (extTarget)
+               == doctest::Approx (extValueBefore).epsilon (0.0001));
+        CHECK (session.isAutomationWriteActive());
+        CHECK (session.isPluginParameterAutomationRecording (targetA));
+        CHECK (session.getUndoDescription() == undoBefore);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+        // Close pass A while the external plugin still has NO curve (static state):
+        // one undo removes the whole pass.
+        REQUIRE (session.updatePluginAutomationWrite (targetA, 0.3f, error));
+        rig.pump (2);
+        REQUIRE (session.updatePluginAutomationWrite (targetA, 0.6f, error));
+        rig.pump (2);
+        const auto savesBeforeEnd = session.getSaveInvocationCountForTest();
+        REQUIRE (session.endPluginAutomationWrite (targetA, error));
+        CHECK_FALSE (session.isAutomationWriteActive());
+        CHECK (session.getUndoDescription() == "Automation pass");
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeEnd + 1);
+        CHECK (session.getPluginParameterAutomationValue (extTarget)
+               == doctest::Approx (extValueBefore).epsilon (0.0001));
+        REQUIRE_FALSE (session.getPluginParameterAutomation (targetA).empty());
+        REQUIRE (session.undo());
+        CHECK (session.getPluginParameterAutomation (targetA).empty());
+
+        session.stop();
+        rig.pump (2);
+
+        // m9 external: samePluginWriteTarget compares vendor/name trimmed + ignore-case.
+        REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+        session.setPositionSeconds (0.5);
+        session.play();
+        rig.pump (6);
+        REQUIRE (session.isPlaying());
+
+        REQUIRE (session.beginPluginAutomationWrite (extTarget, error));
+        auto variantExt = extTarget;
+        variantExt.vendor = "  raw RADIO ";
+        variantExt.name = " rrs test auto gain ";
+        CHECK (session.beginPluginAutomationWrite (variantExt, error));
+        CHECK (error.isEmpty());
+        REQUIRE (session.endPluginAutomationWrite (variantExt, error));
+        CHECK_FALSE (session.isAutomationWriteActive());
+
+        // m12: successful external write pass from the FX row hook (creates the
+        // external curve; no strict last-transaction-name assertion here because of
+        // Tracktion's ExternalPlugin state-chunk flush through the UndoManager).
+        panel.selectChainRowForTest ((int) builtins.size());
+        CHECK (panel.hasExternalViewChipsForTest());
+        gainRowVisible = false;
+
+        for (const auto& row : panel.getAutomationRowsForTest())
+            if (row.external && row.paramID == "gain")
+                gainRowVisible = true;
+
+        REQUIRE (gainRowVisible);
+        REQUIRE (panel.beginRowGestureForTest ("gain"));
+        CHECK (session.isAutomationWriteActive());
+        panel.updateRowGestureForTest ("gain", 0.8f);
+        rig.pump (2);
+        panel.updateRowGestureForTest ("gain", 0.9f);
+        rig.pump (2);
+        panel.endRowGestureForTest ("gain");
+        CHECK_FALSE (session.isAutomationWriteActive());
+        REQUIRE_FALSE (session.getPluginParameterAutomation (extTarget).empty());
+        CHECK_FALSE (panel.getStatusIsErrorForTest());
+
+        session.stop();
+        rig.pump (3);
+
+        session.close();
+        pm.createPluginInstance = previousFactory;
+        rig.dir.deleteRecursively();
+    }
+}
+
+//==============================================================================
+// P2-2d m12: AutomationFxPicker local interaction — empty state, keyboard
+// navigation skipping group headers (rows only), scroll following the highlight,
+// Enter choosing the highlighted row and Esc closing.
+TEST_CASE ("automation fx picker: empty state, keyboard navigation, scroll and choose (P2-2d)")
+{
+    using namespace rrs;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    AutomationFxPicker picker;
+    picker.setSize (AutomationFxPicker::preferredWidth, picker.preferredHeight());
+
+    // Empty content: empty state with the documented height, no rows.
+    {
+        picker.setContent ({});
+        CHECK_FALSE (picker.hasRows());
+        CHECK (picker.rowCountForTest() == 0);
+        CHECK (picker.preferredHeight() == 2 * AutomationFxPicker::padding
+                                               + AutomationFxPicker::titleHeight + 48);
+
+        juce::String lastChosen;
+        bool closed = false;
+        picker.onChoose = [&lastChosen] (const pluginparam::Target& t) { lastChosen = t.paramID; };
+        picker.onClose = [&closed] { closed = true; };
+
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::downKey)));
+        CHECK (lastChosen.isEmpty());
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::returnKey)));
+        CHECK (lastChosen.isEmpty());
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::escapeKey)));
+        CHECK (closed);
+    }
+
+    // Many rows (content > 286 px viewport) -> max height 320, scroll follows.
+    {
+        std::vector<AutomationFxPicker::Group> groups;
+
+        for (int g = 0; g < 2; ++g)
+        {
+            AutomationFxPicker::Group group;
+            group.label = "Plugin " + juce::String (g + 1);
+
+            for (int r = 0; r < 12; ++r)
+            {
+                AutomationFxPicker::Row row;
+                row.label = "Param " + juce::String (g * 12 + r);
+                row.paramId = "p" + juce::String (g * 12 + r);
+                row.target.builtin = true;
+                row.target.typeId = "reverb";
+                row.target.pluginIndex = g;
+                row.target.paramID = row.paramId;
+                row.selected = (g == 0 && r == 0);
+                group.rows.push_back (row);
+            }
+
+            groups.push_back (std::move (group));
+        }
+
+        juce::String chosen;
+        bool closed = false;
+        picker.onChoose = [&chosen] (const pluginparam::Target& t) { chosen = t.paramID; };
+        picker.onClose = [&closed] { closed = true; };
+
+        picker.setContent (std::move (groups));
+        picker.setSize (AutomationFxPicker::preferredWidth, picker.preferredHeight());
+
+        CHECK (picker.hasRows());
+        CHECK (picker.rowCountForTest() == 24);
+        CHECK (picker.preferredHeight() == AutomationFxPicker::maxHeight);
+        CHECK (picker.highlightedIndexForTest() == 0);
+        CHECK (picker.scrollOffsetForTest() == 0);
+
+        // Down through the viewport scrolls the list; group headers are skipped
+        // (indexes are row-only 0..23).
+        for (int i = 0; i < 14; ++i)
+            CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::downKey)));
+
+        CHECK (picker.highlightedIndexForTest() == 14);
+        CHECK (picker.scrollOffsetForTest() > 0);
+
+        // Up moves one row back and keeps it visible.
+        const int scrollAt14 = picker.scrollOffsetForTest();
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::upKey)));
+        CHECK (picker.highlightedIndexForTest() == 13);
+        CHECK (picker.scrollOffsetForTest() <= scrollAt14);
+
+        // Clamp at the end and the start.
+        for (int i = 0; i < 50; ++i)
+            picker.handleKey (juce::KeyPress (juce::KeyPress::downKey));
+
+        CHECK (picker.highlightedIndexForTest() == 23);
+
+        for (int i = 0; i < 50; ++i)
+            picker.handleKey (juce::KeyPress (juce::KeyPress::upKey));
+
+        CHECK (picker.highlightedIndexForTest() == 0);
+        CHECK (picker.scrollOffsetForTest() <= 20);   // row 0 visible (header may scroll off)
+
+        // Enter chooses the highlighted row (p0); Esc closes without choosing.
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::returnKey)));
+        CHECK (chosen == "p0");
+
+        picker.handleKey (juce::KeyPress (juce::KeyPress::downKey));
+        CHECK (picker.handleKey (juce::KeyPress (juce::KeyPress::escapeKey)));
+        CHECK (closed);
+        CHECK (chosen == "p0");
+    }
 }

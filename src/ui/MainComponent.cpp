@@ -3,6 +3,7 @@
 #include "MainComponent.h"
 
 #include "studio/AppPaths.h"
+#include "studio/BuiltinEffects.h"
 #include "studio/MixRecipeApply.h"
 #include "ui/MixFileModel.h"
 #include "ui/SessionStatusText.h"
@@ -271,6 +272,23 @@ namespace rrs
 
             return session.getClipId (selectedTrackIndex, selectedClipIndex);
         };
+        fxPanel.onOpenAutomationLane = [this] (const pluginparam::Target& target)
+        {
+            openAutomationLaneForPluginParameter (target.master, target.trackIndex, target);
+        };
+        fxPanel.automationLaneOpenProvider = [this] (const pluginparam::Target& target)
+        {
+            return isAutomationLaneOpenForPluginParameter (target);
+        };
+
+        // P2-2d: FX parameter picker overlay (child of the arrangement; positioned
+        // under the lane's `FX v` chip). Its buttons/rows call back into the lane.
+        addChildComponent (automationFxPicker);
+        automationFxPicker.onChoose = [this] (const pluginparam::Target& target)
+        {
+            chooseFxPickerTarget (target);
+        };
+        automationFxPicker.onClose = [this] { closeFxPicker(); };
 
         // Epic 9 markup: the overlay authors markers/regions; refusals and invalid
         // inline edits go to the status line (the same channel the Inputs panel uses).
@@ -394,7 +412,7 @@ namespace rrs
         {
             juce::String error;
             const bool ok = sceneController.setSceneModeEnabled (shouldEnable, error);
-
+            automationCacheDirty = true;   // P2-2d: a scene mode change (or restore) invalidates lane curve caches
             if (ok)
                 scenesFollowRegionsRestored = false;
 
@@ -429,9 +447,22 @@ namespace rrs
 
             if (! sceneController.switchToRegion (markerId, error) && error.isNotEmpty())
                 showStatus (error, true);
+
+            // P2-2d: a scene switch applies with persist=false (no change message), so
+            // the open automation lanes must be invalidated explicitly.
+            automationCacheDirty = true;
+            clearAutomationSelection();
+            refreshAutomationLaneCaches();
+            repaint();
         };
 
-        markerListPanel.onSceneActionDone = [this] { sceneController.noteExternalStateChange(); };
+        markerListPanel.onSceneActionDone = [this]
+        {
+            sceneController.noteExternalStateChange();
+            automationCacheDirty = true;
+            refreshAutomationLaneCaches();
+            repaint();
+        };
 
         // Epic 5 piano-roll editor overlay.
         addChildComponent (pianoRoll);
@@ -3134,6 +3165,8 @@ namespace rrs
         clearAutomationSelection();
         cancelAutomationDrag();
         automationCacheDirty = true;
+        lastSceneRegionForLaneCache = 0;
+        closeFxPicker();
 
         // C3: the FX window describes the previous session's tracks/plugins.
         fxPanel.setVisible (false);
@@ -3632,9 +3665,11 @@ namespace rrs
         settings->setValue (autolane::laneOpenSettingKey, automationLaneOpen);
         settings->setValue (autolane::masterLaneOpenSettingKey, automationMasterLaneOpen);
         settings->setValue (autolane::paramSettingKey,
-                            autolane::paramSettingName (automationParam));
+                            autolane::paramSettingValue (automationParam));
         settings->setValue (autolane::masterParamSettingKey,
-                            autolane::paramSettingName (automationMasterParam));
+                            autolane::paramSettingValue (automationMasterParam));
+        settings->setValue (autolane::fxTargetSettingKey, automationFxTarget);
+        settings->setValue (autolane::masterFxTargetSettingKey, automationMasterFxTarget);
         settings->setValue (autosnap::settingKey, autosnap::gridSettingName (automationSnap));
         settings->setValue (regionscenes::followRegionsSettingKey,
                             regionscenes::serializeFollowRegionsSetting (
@@ -3737,12 +3772,16 @@ namespace rrs
         // The big right-hand meter panel is opt-in (default off: timeline full width).
         showMeterPanel = settings->getBoolValue ("ui.showMeterPanel", false);
 
-        // P2-1d: automation lane view state (app settings, never the project).
+        // P2-1d/P2-2d: automation lane view state (app settings, never the project).
         automationLaneOpen = settings->getBoolValue (autolane::laneOpenSettingKey, false);
         automationMasterLaneOpen = settings->getBoolValue (autolane::masterLaneOpenSettingKey, false);
-        automationParam = autolane::paramFromSetting (settings->getValue (autolane::paramSettingKey));
-        automationMasterParam = autolane::paramFromSetting (
+        automationParam = autolane::laneParamFromSetting (settings->getValue (autolane::paramSettingKey));
+        automationMasterParam = autolane::laneParamFromSetting (
             settings->getValue (autolane::masterParamSettingKey));
+        automationFxTarget = settings->getValue (autolane::fxTargetSettingKey);
+        automationMasterFxTarget = settings->getValue (autolane::masterFxTargetSettingKey);
+        ++automationFxTargetRev;
+        ++automationMasterFxTargetRev;
         automationSnap = autosnap::gridFromSetting (settings->getValue (autosnap::settingKey));
     }
 
@@ -3776,6 +3815,17 @@ namespace rrs
         // Live region scenes: follow the playhead into another region and run the
         // debounced auto-save (cheap no-op when the mode is off / a render is busy).
         sceneController.tick();
+        {
+            const int activeRegionNow = sceneController.getActiveRegionId();
+
+            if (autolane::sceneChangeInvalidatesLaneCache (lastSceneRegionForLaneCache,
+                                                           activeRegionNow))
+            {
+                lastSceneRegionForLaneCache = activeRegionNow;
+                automationCacheDirty = true;
+                clearAutomationSelection();
+            }
+        }
 
         // LW-2/M1: once nothing is recording the cached live-take thumbnails are
         // dead - drop them here (guaranteed to run, so a take's Ptr can never linger
@@ -3853,6 +3903,8 @@ namespace rrs
 
         const auto& state = lane.state;
         const auto parameter = state.parameter;
+        const auto axis = autolane::laneValueAxis (state);
+        const bool fxLane = lane.fxActive;
         const auto rect = lane.rect;
         const auto band = lane.curveBand;
         const bool hoverHere = automationHoverActive
@@ -3918,7 +3970,24 @@ namespace rrs
                              .reduced (3, 0);
             g.setColour (state.recording ? brand::record : brand::textSecondary);
             g.setFont (brand::uiSemiBold (10.0f));
-            g.drawText (badge + " " + target, gutterHeader, juce::Justification::centredLeft, true);
+
+            if (fxLane)
+            {
+                // P2-2d: two lines in the same 22 px (line 1 label, line 2 `FX <param>`).
+                auto line1 = gutterHeader.withTrimmedBottom (gutterHeader.getHeight() - 11);
+                auto line2 = gutterHeader.withTrimmedTop (11);
+                g.drawText (badge + " " + target, line1, juce::Justification::centredLeft,
+                            true);
+                g.setColour (state.recording ? brand::record : brand::textSecondary);
+                g.setFont (brand::uiMedium (9.0f));
+                g.drawText (state.fxGutterLabel, line2, juce::Justification::centredLeft,
+                            true);
+            }
+            else
+            {
+                g.drawText (badge + " " + target, gutterHeader,
+                            juce::Justification::centredLeft, true);
+            }
         }
 
         // --- Header controls (parameter chips / mode / snap / close) ------------------
@@ -3938,7 +4007,7 @@ namespace rrs
 
                 const auto chipParameter = i == 0 ? Session::AutomationParameter::Volume
                                                   : Session::AutomationParameter::Pan;
-                const bool on = parameter == chipParameter;
+                const bool on = ! fxLane && parameter == chipParameter;
                 const bool hovered = hoverHere && paramEnabled
                                      && automationHoverHeader
                                             == (i == 0 ? autolane::HeaderPart::param0
@@ -3957,6 +4026,33 @@ namespace rrs
                                             : (on ? brand::textPrimary : brand::textSecondary));
                 g.setFont (brand::uiMedium (11.0f));
                 g.drawText (chipText, chip, juce::Justification::centred, true);
+            }
+
+            // P2-2d: `FX v` chip (track/master lanes; text + 16 + 10 chevron).
+            if (! layout.fxChip.isEmpty())
+            {
+                const auto chip = layout.fxChip;
+                const bool on = fxLane;
+                const bool hovered = hoverHere && paramEnabled
+                                     && automationHoverHeader == autolane::HeaderPart::fxChip;
+                g.setColour (on ? brand::accentMuted : brand::bgTertiary);
+                g.fillRoundedRectangle (chip.toFloat(), 3.0f);
+                g.setColour (! paramEnabled ? brand::border
+                                            : (on ? brand::borderFocus
+                                                  : (hovered ? brand::borderHover
+                                                             : brand::border)));
+                g.drawRoundedRectangle (chip.toFloat().reduced (0.5f), 3.0f, 1.0f);
+                g.setColour (! paramEnabled ? brand::textDisabled
+                                            : (on ? brand::textPrimary : brand::textSecondary));
+                g.setFont (brand::uiMedium (11.0f));
+                g.drawText (tr (TextKey::Auto_ParamFx), chip.withTrimmedRight (14),
+                            juce::Justification::centred, true);
+
+                const auto cx = (float) chip.getRight() - 9.0f;
+                const auto cy = (float) chip.getCentreY();
+                g.setColour (! paramEnabled ? brand::textDisabled : brand::textSecondary);
+                g.drawLine (cx - 4.0f, cy - 2.0f, cx, cy + 2.0f, 1.2f);
+                g.drawLine (cx, cy + 2.0f, cx + 4.0f, cy - 2.0f, 1.2f);
             }
 
             auto drawCombo = [&] (juce::Rectangle<int> combo, const juce::String& text,
@@ -4017,12 +4113,19 @@ namespace rrs
         // gutter AFTER the band clip is restored).
         const auto drawGridAt = [&] (float value)
         {
-            const auto y = autolane::yForValue (parameter, value, band);
+            const auto y = autolane::yForValue (axis, value, band);
             g.setColour (brand::border.withAlpha (0.5f));
             g.fillRect (juce::Rectangle<float> ((float) band.getX(), y, (float) band.getWidth(), 1.0f));
         };
 
-        if (parameter == Session::AutomationParameter::Volume)
+        if (fxLane)
+        {
+            // P2-2d: normalized 0..1 axis — three lines (0 / 0.5 / 1), no labels.
+            drawGridAt (0.0f);
+            drawGridAt (0.5f);
+            drawGridAt (1.0f);
+        }
+        else if (parameter == Session::AutomationParameter::Volume)
         {
             drawGridAt (6.0f);
             drawGridAt (0.0f);
@@ -4109,9 +4212,9 @@ namespace rrs
         {
             const auto yAt = [&] (double seconds)
             {
-                const auto value = autocurve::valueAtCore (pointCount, parameter, seconds,
-                                                           pointAt (0).value, pointAt);
-                return autolane::yForValue (parameter, value, band);
+                const auto value = autolane::valueAtAxisCore (pointCount, axis, seconds,
+                                                              pointAt (0).value, pointAt);
+                return autolane::yForValue (axis, value, band);
             };
 
             juce::Path path;
@@ -4134,8 +4237,8 @@ namespace rrs
             const auto tRight = autolane::timeForX (band.getRight(), window, trackLaneArea);
             const auto firstPoint = pointAt (0);
             const auto lastPoint = pointAt (pointCount - 1);
-            const auto yFirst = autolane::yForValue (parameter, firstPoint.value, band);
-            const auto yLast = autolane::yForValue (parameter, lastPoint.value, band);
+            const auto yFirst = autolane::yForValue (axis, firstPoint.value, band);
+            const auto yLast = autolane::yForValue (axis, lastPoint.value, band);
             const auto xFirst = (float) autolane::xForTime (firstPoint.timeSeconds, window,
                                                            trackLaneArea);
             const auto xLast = (float) autolane::xForTime (lastPoint.timeSeconds, window,
@@ -4235,7 +4338,7 @@ namespace rrs
         for (int i = 0; i < pointCount; ++i)
         {
             const auto point = pointAt (i);
-            const auto px = autolane::pointPixel (point, parameter, window, trackLaneArea, band);
+            const auto px = autolane::pointPixel (point, axis, window, trackLaneArea, band);
             const bool selected = selectedHere && automationSelectedPoint == i;
             const bool hovered = hoverHere && automationHoverPoint == i
                                  && automationDragKind == AutomationDragKind::none;
@@ -4263,14 +4366,15 @@ namespace rrs
         {
             const auto p1 = pointAt (automationSelectedPoint);
             const auto p2 = pointAt (automationSelectedPoint + 1);
-            const auto handle = autocurve::shapeHandleFor (parameter, p1.timeSeconds, p1.value,
-                                                           p2.timeSeconds, p2.value, p1.curve);
+            const auto handle = autolane::shapeHandleForAxis (axis, p1.timeSeconds, p1.value,
+                                                              p2.timeSeconds, p2.value,
+                                                              p1.curve);
 
             if (handle.valid)
             {
                 const auto hx = (float) autolane::xForTime (handle.timeSeconds, window,
                                                             trackLaneArea);
-                const auto hy = autolane::yForValue (parameter, handle.value, band);
+                const auto hy = autolane::yForValue (axis, handle.value, band);
                 const bool hovered = hoverHere && automationHoverShape
                                      && automationDragKind == AutomationDragKind::none;
                 const bool dragging = dragHere && automationDragKind == AutomationDragKind::shape;
@@ -4295,9 +4399,9 @@ namespace rrs
             if (x >= (float) band.getX() && x <= (float) band.getRight())
             {
                 const auto y = autolane::yForValue (
-                    parameter,
-                    autocurve::valueAtCore (pointCount, parameter, state.playheadSeconds,
-                                            pointAt (0).value, pointAt),
+                    axis,
+                    autolane::valueAtAxisCore (pointCount, axis, state.playheadSeconds,
+                                               pointAt (0).value, pointAt),
                     band);
                 g.setColour (brand::textPrimary.withAlpha (0.6f));
                 g.drawEllipse (x - 2.5f, y - 2.5f, 5.0f, 5.0f, 1.0f);
@@ -4307,6 +4411,9 @@ namespace rrs
         g.restoreState();
 
         // Axis labels in the shared left gutter (same y map as the grid lines).
+        // P2-2d: the normalized plugin axis has no numeric labels (units depend on
+        // the plugin; the readout uses the plugin's own valueToString).
+        if (! fxLane)
         {
             const auto drawAxisLabel = [&] (float value, const juce::String& label)
             {
@@ -5106,26 +5213,7 @@ namespace rrs
     Session::AutomationCurveTarget MainComponent::automationTargetFor (
         const AutomationLaneCache& lane) const
     {
-        Session::AutomationCurveTarget target;
-        target.parameter = lane.state.parameter;
-
-        if (lane.state.isMaster)
-        {
-            target.kind = Session::AutomationTargetKind::master;
-            target.index = -1;
-        }
-        else if (lane.state.isPair)
-        {
-            target.kind = Session::AutomationTargetKind::pair;
-            target.index = lane.state.groupIndex;
-        }
-        else
-        {
-            target.kind = Session::AutomationTargetKind::track;
-            target.index = lane.state.trackIndex;
-        }
-
-        return target;
+        return autolane::curveTargetForLane (lane.state);
     }
 
     MainComponent::AutomationLaneCache& MainComponent::automationLaneForMouse (bool master)
@@ -5141,6 +5229,67 @@ namespace rrs
 
     void MainComponent::refreshAutomationLaneCaches()
     {
+        // (P2-2d) helper: resolve the saved plugin target + its labels off the paint
+        // path. Labels: parameter name (fallback paramID); when another plugin of the
+        // same chain exposes a parameter with the same name -> `<plugin> - <param>`.
+        const auto fxLabelFor = [this] (bool master, int trackIndex,
+                                        const pluginparam::Target& target) -> juce::String
+        {
+            std::vector<autolane::FxLabelPlugin> plugins;
+
+            if (target.builtin)
+            {
+                const auto builtins = master ? session.getMasterBuiltinPlugins()
+                                             : session.getTrackBuiltinPlugins (trackIndex);
+
+                for (const auto& info : builtins)
+                {
+                    const auto* type = rrs::builtin::find (info.typeId);
+                    autolane::FxLabelPlugin plugin;
+                    plugin.pluginLabel = type != nullptr ? type->displayName : info.typeId;
+                    plugin.isTarget = info.pluginIndex == target.pluginIndex
+                                      && (target.typeId.isEmpty()
+                                          || info.typeId.equalsIgnoreCase (target.typeId));
+                    const auto params = master
+                                            ? session.getMasterPluginAutomatableParameters (
+                                                  true, info.pluginIndex)
+                                            : session.getTrackPluginAutomatableParameters (
+                                                  trackIndex, true, info.pluginIndex);
+
+                    for (const auto& p : params)
+                        plugin.parameters.emplace_back (p.paramID, p.name);
+
+                    plugins.push_back (std::move (plugin));
+                }
+            }
+            else
+            {
+                const auto externals = master ? session.getMasterPlugins()
+                                              : session.getTrackPlugins (trackIndex);
+
+                for (const auto& id : externals)
+                {
+                    autolane::FxLabelPlugin plugin;
+                    plugin.pluginLabel = fxwin::externalLabel (id.vendor, id.name);
+                    plugin.isTarget = id.index == target.pluginIndex
+                                      && id.vendor.trim().equalsIgnoreCase (target.vendor.trim())
+                                      && id.name.trim().equalsIgnoreCase (target.name.trim());
+                    const auto params = master
+                                            ? session.getMasterPluginAutomatableParameters (
+                                                  false, id.index)
+                                            : session.getTrackPluginAutomatableParameters (
+                                                  trackIndex, false, id.index);
+
+                    for (const auto& p : params)
+                        plugin.parameters.emplace_back (p.paramID, p.name);
+
+                    plugins.push_back (std::move (plugin));
+                }
+            }
+
+            return autolane::fxPluginParamLabel (plugins, target.paramID);
+        };
+
         const auto params = automationStackParams();
         const int numTracks = params.numTracks;
         const bool trackVisible = showsTrackLane (params) && selectedTrackIndex >= 0
@@ -5165,6 +5314,8 @@ namespace rrs
             automationCacheKey.selectedTrack = selectedTrackIndex;
             automationCacheKey.param = (int) automationParam;
             automationCacheKey.masterParam = (int) automationMasterParam;
+            automationCacheKey.fxTargetRev = automationFxTargetRev;
+            automationCacheKey.masterFxTargetRev = automationMasterFxTargetRev;
             automationCacheKey.trackLaneOpen = automationLaneOpen;
             automationCacheKey.masterLaneOpen = automationMasterLaneOpen;
             automationCacheDirty = false;
@@ -5182,6 +5333,8 @@ namespace rrs
         key.selectedTrack = selectedTrackIndex;
         key.param = (int) automationParam;
         key.masterParam = (int) automationMasterParam;
+        key.fxTargetRev = automationFxTargetRev;
+        key.masterFxTargetRev = automationMasterFxTargetRev;
         key.trackLaneOpen = automationLaneOpen;
         key.masterLaneOpen = automationMasterLaneOpen;
         key.busy = busy;
@@ -5195,6 +5348,8 @@ namespace rrs
                              && key.selectedTrack == automationCacheKey.selectedTrack
                              && key.param == automationCacheKey.param
                              && key.masterParam == automationCacheKey.masterParam
+                             && key.fxTargetRev == automationCacheKey.fxTargetRev
+                             && key.masterFxTargetRev == automationCacheKey.masterFxTargetRev
                              && key.trackLaneOpen == automationCacheKey.trackLaneOpen
                              && key.masterLaneOpen == automationCacheKey.masterLaneOpen
                              && key.busy == automationCacheKey.busy
@@ -5248,6 +5403,10 @@ namespace rrs
             cache.curveBand = {};
             cache.headerMetrics = autolane::HeaderMetrics {};
             cache.points.clear();
+            cache.fxTarget = pluginparam::Target {};
+            cache.fxActive = false;
+            cache.fxConfigured = false;
+            cache.fxMasterPlugin = false;
 
             cache.state.isMaster = isMaster;
             cache.state.busy = busy;
@@ -5262,18 +5421,49 @@ namespace rrs
             cache.rect = rect;
             cache.curveBand = autolane::curveBandFor (rect);
 
+            const auto configured = isMaster ? automationMasterParam : automationParam;
+            cache.fxConfigured = configured == autolane::LaneParam::fx;
+
+            auto resolveFx = [&] () -> bool
+            {
+                if (! cache.fxConfigured)
+                    return false;
+
+                const auto& raw = isMaster ? automationMasterFxTarget : automationFxTarget;
+
+                if (raw.isEmpty())
+                    return false;
+
+                pluginparam::Target resolved;
+
+                if (! session.resolvePersistedPluginParameterTarget (
+                        isMaster, isMaster ? -1 : selectedTrackIndex, raw, resolved))
+                    return false;
+
+                cache.fxTarget = resolved;
+                cache.fxActive = true;
+                cache.fxMasterPlugin = isMaster;
+                return true;
+            };
+
             if (isMaster)
             {
-                cache.state.parameter = automationMasterParam;
+                resolveFx();
+                const auto effective = autolane::effectiveLaneParam (
+                    configured, cache.fxActive);
+                cache.state.parameter = autolane::toParameter (effective);
                 cache.state.mode = session.getMasterAutomationMode();
-                cache.state.modeEditable = true;
-                cache.state.recording = session.isMasterAutomationRecording (
-                    cache.state.parameter);
+                // P2-2d: master-plugin lane — mode selector always disabled and no
+                // live recording (`WR` never shown, P2-2b master write refusal).
+                cache.state.modeEditable = ! cache.fxMasterPlugin;
+                cache.state.recording = cache.fxActive
+                                            ? false
+                                            : session.isMasterAutomationRecording (
+                                                  cache.state.parameter);
             }
             else
             {
                 cache.state.trackIndex = selectedTrackIndex;
-                cache.state.parameter = automationParam;
                 const int group = findLinkGroup (selectedTrackIndex);
 
                 if (group >= 0)
@@ -5282,19 +5472,43 @@ namespace rrs
                     // The pair has no separate engine mode / write-on-move yet
                     // (FR-MX-4 follow-up): mode selector disabled (M-6), no live
                     // recording. The user's track mode is NOT shown as the pair mode.
+                    // P2-2d: the pair lane has no FX chip (pair API covers volume/pan).
                     cache.state.isPair = true;
                     cache.state.groupIndex = group;
+                    cache.state.parameter = autolane::toParameter (
+                        configured == autolane::LaneParam::fx ? autolane::LaneParam::volume
+                                                              : configured);
                     cache.state.mode = Session::AutomationMode::read;
                     cache.state.modeEditable = false;
                     cache.state.recording = false;
                 }
                 else
                 {
+                    resolveFx();
+                    const auto effective = autolane::effectiveLaneParam (
+                        configured, cache.fxActive);
+                    cache.state.parameter = autolane::toParameter (effective);
                     cache.state.mode = session.getAutomationMode (selectedTrackIndex);
                     cache.state.modeEditable = true;
-                    cache.state.recording = session.isAutomationRecording (
-                        selectedTrackIndex, cache.state.parameter);
+                    cache.state.recording = cache.fxActive
+                                                ? session.isPluginParameterAutomationRecording (
+                                                      cache.fxTarget)
+                                                : session.isAutomationRecording (
+                                                      selectedTrackIndex,
+                                                      cache.state.parameter);
                 }
+            }
+
+            cache.state.fxActive = cache.fxActive;
+            cache.state.pluginTarget = cache.fxTarget;
+
+            if (cache.fxActive)
+            {
+                cache.state.fxParamLabel = fxLabelFor (isMaster,
+                                                       isMaster ? -1 : selectedTrackIndex,
+                                                       cache.fxTarget);
+                cache.state.fxGutterLabel = tr (TextKey::Auto_ParamFx) + " "
+                                            + cache.state.fxParamLabel;
             }
 
             const auto target = automationTargetFor (cache);
@@ -5332,6 +5546,17 @@ namespace rrs
         if (automationSelectionLane == AutomationSelectionLane::master
             && ! selectionValid (masterLaneCache, AutomationSelectionLane::master))
             clearAutomationSelection();
+
+        // Drop the FX parameter picker when it no longer has a live anchor/lane or
+        // while an offline render owns the Edit (UX §2.6).
+        if (automationFxPickerOpen)
+        {
+            const auto& pickerLane = automationFxPickerMaster ? masterLaneCache : trackLaneCache;
+
+            if (busy || pickerLane.rect.isEmpty() || pickerLane.state.recording
+                || pickerLane.state.writeActive)
+                closeFxPicker();
+        }
 
         automationCacheKey = key;
         automationCacheDirty = false;
@@ -5380,14 +5605,20 @@ namespace rrs
             if (isMaster)
             {
                 cache.state.mode = session.getMasterAutomationMode();
-                cache.state.recording = session.isMasterAutomationRecording (
-                    cache.state.parameter);
+                cache.state.recording = cache.fxActive
+                                            ? false
+                                            : session.isMasterAutomationRecording (
+                                                  cache.state.parameter);
             }
             else if (! cache.state.isPair)
             {
                 cache.state.mode = session.getAutomationMode (cache.state.trackIndex);
-                cache.state.recording = session.isAutomationRecording (
-                    cache.state.trackIndex, cache.state.parameter);
+                cache.state.recording = cache.fxActive
+                                            ? session.isPluginParameterAutomationRecording (
+                                                  cache.fxTarget)
+                                            : session.isAutomationRecording (
+                                                  cache.state.trackIndex,
+                                                  cache.state.parameter);
             }
 
             if (cache.state.recording)
@@ -5409,6 +5640,9 @@ namespace rrs
             automationCacheDirty = true;   // one final refresh after the pass ends
 
         automationLivePollerActive = liveNow;
+
+        if (automationFxPickerOpen && liveNow)
+            closeFxPicker();
 
         if (automationSelectionLane == AutomationSelectionLane::track
             && automationSelectedPoint >= (int) trackLaneCache.points.size())
@@ -5495,18 +5729,18 @@ namespace rrs
                     && autolane::laneCurveEditable (lane.state))
                 {
                     const auto window = currentTimelineWindow();
-                    newPoint = autolane::pointIndexAt (lane.points, lane.state.parameter,
-                                                       position, window, trackLaneArea,
-                                                       lane.curveBand);
+                    const auto axis = autolane::laneValueAxis (lane.state);
+                    newPoint = autolane::pointIndexAtAxis (lane.points, axis, position, window,
+                                                           trackLaneArea, lane.curveBand);
 
                     if (newPoint < 0
                         && automationSelectedPoint >= 0
                         && automationSelectionLane
                                == (master ? AutomationSelectionLane::master
                                           : AutomationSelectionLane::track))
-                        newShape = autolane::shapeHandleHit (
-                            lane.points, lane.state.parameter, automationSelectedPoint, position,
-                            window, trackLaneArea, lane.curveBand);
+                        newShape = autolane::shapeHandleHitAxis (
+                            lane.points, axis, automationSelectedPoint, position, window,
+                            trackLaneArea, lane.curveBand);
                 }
             }
         }
@@ -5576,6 +5810,7 @@ namespace rrs
             return;
         }
 
+        closeFxPicker();
         automationLaneOpen = true;
         clearAutomationSelection();
         cancelAutomationDrag();
@@ -5599,6 +5834,7 @@ namespace rrs
             return;
         }
 
+        closeFxPicker();
         automationMasterLaneOpen = true;
         clearAutomationSelection();
         cancelAutomationDrag();
@@ -5618,6 +5854,8 @@ namespace rrs
         if (master ? ! automationMasterLaneOpen : ! automationLaneOpen)
             return;
 
+        closeFxPicker();
+
         if (master)
             automationMasterLaneOpen = false;
         else
@@ -5633,23 +5871,405 @@ namespace rrs
         repaint();
     }
 
-    void MainComponent::setAutomationParameter (bool master, Session::AutomationParameter parameter)
+    bool MainComponent::automationFxTargetEquals (const pluginparam::Target& a,
+                                                  const pluginparam::Target& b) const
+    {
+        if (a.master != b.master || a.builtin != b.builtin || a.pluginIndex != b.pluginIndex)
+            return false;
+
+        if (! a.paramID.equalsIgnoreCase (b.paramID))
+            return false;
+
+        if (a.builtin)
+            return a.typeId.trim().equalsIgnoreCase (b.typeId.trim());
+
+        return a.vendor.trim().equalsIgnoreCase (b.vendor.trim())
+               && a.name.trim().equalsIgnoreCase (b.name.trim());
+    }
+
+    void MainComponent::setAutomationParameter (bool master, autolane::LaneParam parameter)
     {
         auto& lane = automationLaneForMouse (master);
 
         if (! autolane::laneParameterEnabled (lane.state))
             return;
 
+        if (parameter == autolane::LaneParam::fx)
+        {
+            openFxPicker (master);
+            return;
+        }
+
         if (master)
             automationMasterParam = parameter;
         else
             automationParam = parameter;
 
+        closeFxPicker();
         cancelAutomationDrag();
         clearAutomationSelection();
         persistUiState();
+        automationCacheDirty = true;
         refreshAutomationLaneCaches();
         repaint();
+    }
+
+    void MainComponent::setAutomationFxTarget (bool master, const pluginparam::Target& target)
+    {
+        auto scopeTarget = target;
+        scopeTarget.master = master;
+        scopeTarget.trackIndex = master ? -1 : target.trackIndex;
+
+        const auto serialized = session.serializePluginParameterTarget (scopeTarget);
+
+        if (serialized.isEmpty())
+            return;
+
+        if (master)
+        {
+            automationMasterFxTarget = serialized;
+            automationMasterParam = autolane::LaneParam::fx;
+            ++automationMasterFxTargetRev;
+        }
+        else
+        {
+            automationFxTarget = serialized;
+            automationParam = autolane::LaneParam::fx;
+            ++automationFxTargetRev;
+        }
+    }
+
+    void MainComponent::openAutomationLaneForPluginParameter (bool master, int trackIndex,
+                                                              const pluginparam::Target& target)
+    {
+        if (anyExportBusy() || session.getEdit() == nullptr)
+            return;
+
+        if (master)
+        {
+            automationMasterLaneOpen = true;
+            clearAutomationSelection();
+            cancelAutomationDrag();
+            closeFxPicker();
+            setAutomationFxTarget (true, target);
+            updateLaneScrollBar();
+            rebuildTrackLaneRects();
+            revealAutomationLaneRow (true);
+            syncMixerAutomationLaneState();
+            persistUiState();
+            repaint();
+            return;
+        }
+
+        if (! juce::isPositiveAndBelow (trackIndex, session.getNumAudioTracks()))
+            return;
+
+        if (automationFxPickerOpen)
+            closeFxPicker();
+
+        automationLaneOpen = true;
+        selectTrack (trackIndex);
+        clearAutomationSelection();
+        cancelAutomationDrag();
+        setAutomationFxTarget (false, target);
+        updateLaneScrollBar();
+        rebuildTrackLaneRects();
+        revealAutomationLaneRow (false);
+        syncMixerAutomationLaneState();
+        persistUiState();
+        repaint();
+    }
+
+    bool MainComponent::isAutomationLaneOpenForPluginParameter (
+        const pluginparam::Target& target) const
+    {
+        if (target.master)
+            return automationMasterLaneOpen && ! masterLaneCache.rect.isEmpty()
+                   && masterLaneCache.fxActive
+                   && automationFxTargetEquals (masterLaneCache.fxTarget, target);
+
+        return automationLaneOpen && ! trackLaneCache.rect.isEmpty()
+               && trackLaneCache.fxActive && selectedTrackIndex == target.trackIndex
+               && automationFxTargetEquals (trackLaneCache.fxTarget, target);
+    }
+
+    void MainComponent::rebuildFxPickerContent (bool master, const pluginparam::Target* selected)
+    {
+        std::vector<AutomationFxPicker::Group> groups;
+        std::vector<juce::String> baseLabels;
+
+        const auto makeRow = [&] (const juce::String& label, const juce::String& name,
+                                  const juce::String& paramId,
+                                  const pluginparam::Target& target)
+        {
+            AutomationFxPicker::Row row;
+            row.label = name.isNotEmpty() ? name : paramId;
+            row.paramId = paramId;
+            row.target = target;
+            row.selected = selected != nullptr && automationFxTargetEquals (target, *selected);
+            return row;
+        };
+
+        if (master)
+        {
+            for (const auto& info : session.getMasterBuiltinPlugins())
+            {
+                if (! info.enabled)
+                    continue;
+
+                const auto params = session.getMasterPluginAutomatableParameters (true,
+                                                                                  info.pluginIndex);
+
+                if (params.empty())
+                    continue;
+
+                const auto* type = rrs::builtin::find (info.typeId);
+                AutomationFxPicker::Group group;
+                group.label = type != nullptr ? type->displayName : info.typeId;
+                baseLabels.push_back (group.label);
+
+                for (const auto& p : params)
+                {
+                    pluginparam::Target t;
+                    t.master = true;
+                    t.trackIndex = -1;
+                    t.builtin = true;
+                    t.typeId = info.typeId;
+                    t.pluginIndex = info.pluginIndex;
+                    t.paramID = p.paramID;
+                    group.rows.push_back (makeRow (group.label, p.name, p.paramID, t));
+                }
+
+                groups.push_back (std::move (group));
+            }
+
+            for (const auto& id : session.getMasterPlugins())
+            {
+                if (! id.enabled || id.missing || id.isInstrument)
+                    continue;
+
+                const auto params = session.getMasterPluginAutomatableParameters (false,
+                                                                                  id.index);
+
+                if (params.empty())
+                    continue;
+
+                AutomationFxPicker::Group group;
+                group.label = fxwin::externalLabel (id.vendor, id.name);
+                baseLabels.push_back (group.label);
+
+                for (const auto& p : params)
+                {
+                    pluginparam::Target t;
+                    t.master = true;
+                    t.trackIndex = -1;
+                    t.builtin = false;
+                    t.vendor = id.vendor;
+                    t.name = id.name;
+                    t.pluginIndex = id.index;
+                    t.paramID = p.paramID;
+                    group.rows.push_back (makeRow (group.label, p.name, p.paramID, t));
+                }
+
+                groups.push_back (std::move (group));
+            }
+        }
+        else
+        {
+            for (const auto& info : session.getTrackBuiltinPlugins (selectedTrackIndex))
+            {
+                if (! info.enabled)
+                    continue;
+
+                const auto params = session.getTrackPluginAutomatableParameters (
+                    selectedTrackIndex, true, info.pluginIndex);
+
+                if (params.empty())
+                    continue;
+
+                const auto* type = rrs::builtin::find (info.typeId);
+                AutomationFxPicker::Group group;
+                group.label = type != nullptr ? type->displayName : info.typeId;
+                baseLabels.push_back (group.label);
+
+                for (const auto& p : params)
+                {
+                    pluginparam::Target t;
+                    t.master = false;
+                    t.trackIndex = selectedTrackIndex;
+                    t.builtin = true;
+                    t.typeId = info.typeId;
+                    t.pluginIndex = info.pluginIndex;
+                    t.paramID = p.paramID;
+                    group.rows.push_back (makeRow (group.label, p.name, p.paramID, t));
+                }
+
+                groups.push_back (std::move (group));
+            }
+
+            for (const auto& id : session.getTrackPlugins (selectedTrackIndex))
+            {
+                if (! id.enabled || id.missing || id.isInstrument)
+                    continue;
+
+                const auto params = session.getTrackPluginAutomatableParameters (
+                    selectedTrackIndex, false, id.index);
+
+                if (params.empty())
+                    continue;
+
+                AutomationFxPicker::Group group;
+                group.label = fxwin::externalLabel (id.vendor, id.name);
+                baseLabels.push_back (group.label);
+
+                for (const auto& p : params)
+                {
+                    pluginparam::Target t;
+                    t.master = false;
+                    t.trackIndex = selectedTrackIndex;
+                    t.builtin = false;
+                    t.vendor = id.vendor;
+                    t.name = id.name;
+                    t.pluginIndex = id.index;
+                    t.paramID = p.paramID;
+                    group.rows.push_back (makeRow (group.label, p.name, p.paramID, t));
+                }
+
+                groups.push_back (std::move (group));
+            }
+        }
+
+        const auto labels = autolane::disambiguatePluginLabels (baseLabels);
+
+        for (size_t i = 0; i < groups.size() && i < labels.size(); ++i)
+            groups[i].label = labels[i];
+
+        automationFxPicker.setContent (std::move (groups));
+    }
+
+    void MainComponent::layoutFxPicker()
+    {
+        if (! automationFxPickerOpen)
+            return;
+
+        const auto& lane = automationFxPickerMaster ? masterLaneCache : trackLaneCache;
+        const auto layout = automationHeaderLayout (lane);
+        auto anchor = layout.fxChip;
+
+        if (anchor.isEmpty())
+            anchor = lane.rect;
+
+        const int w = juce::jlimit (AutomationFxPicker::minWidth, AutomationFxPicker::maxWidth,
+                                    juce::jmin (AutomationFxPicker::preferredWidth,
+                                                juce::jmax (AutomationFxPicker::minWidth,
+                                                            getWidth() - 8)));
+        const int h = automationFxPicker.preferredHeight();
+        int x = anchor.getX();
+        int y = anchor.getBottom() + 2;
+
+        if (y + h > getHeight() - 4)
+            y = anchor.getY() - h - 2;
+
+        x = juce::jlimit (4, juce::jmax (4, getWidth() - w - 4), x);
+        y = juce::jlimit (4, juce::jmax (4, getHeight() - h - 4), y);
+        automationFxPicker.setBounds (x, y, w, h);
+    }
+
+    void MainComponent::openFxPicker (bool master)
+    {
+        if (anyExportBusy() || session.getEdit() == nullptr)
+            return;
+
+        auto& lane = automationLaneForMouse (master);
+
+        if (lane.rect.isEmpty() || ! autolane::laneParameterEnabled (lane.state))
+            return;
+
+        if (automationFxPickerOpen && automationFxPickerMaster == master)
+        {
+            closeFxPicker();
+            return;
+        }
+
+        // P2-2d: the pair lane has no FX chip / no plugin picker.
+        if (! master && lane.state.isPair)
+            return;
+
+        automationFxPickerMaster = master;
+        const pluginparam::Target* selected = lane.fxActive ? &lane.fxTarget : nullptr;
+        pluginparam::Target savedTarget;
+
+        if (selected == nullptr)
+        {
+            const auto& raw = master ? automationMasterFxTarget : automationFxTarget;
+
+            if (raw.isNotEmpty()
+                && session.resolvePersistedPluginParameterTarget (master,
+                                                                  master ? -1 : selectedTrackIndex,
+                                                                  raw, savedTarget))
+                selected = &savedTarget;
+        }
+
+        rebuildFxPickerContent (master, selected);
+        automationFxPickerOpen = true;
+        automationFxPicker.setVisible (true);
+        layoutFxPicker();
+        automationFxPicker.toFront (false);
+        automationFxPicker.grabKeyboardFocus();
+        repaint();
+    }
+
+    void MainComponent::closeFxPicker()
+    {
+        if (! automationFxPickerOpen && ! automationFxPicker.isVisible())
+            return;
+
+        automationFxPickerOpen = false;
+        automationFxPicker.setVisible (false);
+        repaint();
+    }
+
+    void MainComponent::chooseFxPickerTarget (const pluginparam::Target& target)
+    {
+        const bool master = automationFxPickerMaster;
+        closeFxPicker();
+        setAutomationFxTarget (master, target);
+        cancelAutomationDrag();
+        clearAutomationSelection();
+        automationCacheDirty = true;
+        refreshAutomationLaneCaches();
+        syncMixerAutomationLaneState();
+        persistUiState();
+        repaint();
+    }
+
+    juce::String MainComponent::formatAutomationReadout (bool master, float value)
+    {
+        const auto& lane = automationLaneForMouse (master);
+
+        if (! lane.fxActive)
+            return autolane::formatPointValue (lane.state.parameter, value);
+
+        const int quantised = (int) std::lround ((double) value * 10000.0);
+        const int rev = master ? automationMasterFxTargetRev : automationFxTargetRev;
+
+        if (automationReadoutCache.master == master
+            && automationReadoutCache.sessionSerial == session.getSessionSerial()
+            && automationReadoutCache.pointCount == (int) lane.points.size()
+            && automationReadoutCache.targetRev == rev
+            && automationReadoutCache.valueQuantised == quantised
+            && automationFxTargetEquals (automationReadoutCache.target, lane.fxTarget))
+            return automationReadoutCache.text;
+
+        auto text = session.formatPluginParameterValue (lane.fxTarget, value);
+        automationReadoutCache.master = master;
+        automationReadoutCache.sessionSerial = session.getSessionSerial();
+        automationReadoutCache.pointCount = (int) lane.points.size();
+        automationReadoutCache.targetRev = rev;
+        automationReadoutCache.target = lane.fxTarget;
+        automationReadoutCache.valueQuantised = quantised;
+        automationReadoutCache.text = text;
+        return text;
     }
 
     void MainComponent::setAutomationSnapGrid (autosnap::Grid grid)
@@ -5866,6 +6486,17 @@ namespace rrs
             lane.state.isMaster, lane.state.isPair, Session::AutomationParameter::Volume));
         metrics.paramChipWidth[1] = chipWidth (autolane::paramChipTextKey (
             lane.state.isMaster, lane.state.isPair, Session::AutomationParameter::Pan));
+
+        // P2-2d: `FX v` chip on track/master lanes only (never the pair lane).
+        if (autolane::laneSupportsPluginParameter (lane.state.isMaster, lane.state.isPair))
+        {
+            const auto textW = juce::GlyphArrangement::getStringWidthInt (
+                font, tr (TextKey::Auto_ParamFx));
+            metrics.fxChipWidth = textW + 2 * autolane::chipPaddingX
+                                  + autolane::fxChipChevronWidth;
+            metrics.fxChipMinWidth = textW + 8;
+        }
+
         return metrics;
     }
 
@@ -5951,6 +6582,16 @@ namespace rrs
                 return;
             }
 
+            if (part == autolane::HeaderPart::fxChip)
+            {
+                if (autolane::laneParameterEnabled (lane.state)
+                    && autolane::laneSupportsPluginParameter (lane.state.isMaster,
+                                                              lane.state.isPair))
+                    openFxPicker (master);
+
+                return;
+            }
+
             if (part == autolane::HeaderPart::param0 || part == autolane::HeaderPart::param1)
             {
                 if (! autolane::laneParameterEnabled (lane.state))
@@ -5958,8 +6599,8 @@ namespace rrs
 
                 setAutomationParameter (
                     master, part == autolane::HeaderPart::param0
-                                ? Session::AutomationParameter::Volume
-                                : Session::AutomationParameter::Pan);
+                                ? autolane::LaneParam::volume
+                                : autolane::LaneParam::pan);
                 return;
             }
 
@@ -5986,16 +6627,17 @@ namespace rrs
             return;
 
         const auto window = currentTimelineWindow();
-        const int hitIndex = autolane::pointIndexAt (lane.points, lane.state.parameter, position,
-                                                     window, trackLaneArea, lane.curveBand);
+        const auto axis = autolane::laneValueAxis (lane.state);
+        const int hitIndex = autolane::pointIndexAtAxis (lane.points, axis, position, window,
+                                                         trackLaneArea, lane.curveBand);
         const bool selectedHere = automationSelectionLane
                                       == (master ? AutomationSelectionLane::master
                                                  : AutomationSelectionLane::track)
                                   && automationSelectedPoint >= 0;
         const bool shapeHit = selectedHere
-                              && autolane::shapeHandleHit (
-                                  lane.points, lane.state.parameter, automationSelectedPoint,
-                                  position, window, trackLaneArea, lane.curveBand);
+                              && autolane::shapeHandleHitAxis (
+                                  lane.points, axis, automationSelectedPoint, position, window,
+                                  trackLaneArea, lane.curveBand);
 
         if (e.mods.isPopupMenu())
         {
@@ -6008,8 +6650,8 @@ namespace rrs
 
             showAutomationContextMenu (master, position, hitIndex,
                                        autolane::timeForX (position.x, window, trackLaneArea),
-                                       autolane::valueForY (lane.state.parameter,
-                                                            (float) position.y, lane.curveBand));
+                                       autolane::valueForY (axis, (float) position.y,
+                                                            lane.curveBand));
             repaint (lane.rect);
             return;
         }
@@ -6075,6 +6717,7 @@ namespace rrs
         }
 
         const auto window = currentTimelineWindow();
+        const auto axis = autolane::laneValueAxis (lane.state);
 
         if (automationDragKind == AutomationDragKind::point)
         {
@@ -6096,7 +6739,7 @@ namespace rrs
             double time = autolane::timeForX (e.getPosition().x, window, trackLaneArea);
             time = autosnap::snapTime (time, automationSnap, e.mods.isAltDown());
 
-            float value = autolane::valueForY (lane.state.parameter, (float) e.getPosition().y,
+            float value = autolane::valueForY (axis, (float) e.getPosition().y,
                                                lane.curveBand);
 
             if (e.mods.isShiftDown())
@@ -6105,7 +6748,7 @@ namespace rrs
 
             std::vector<Session::AutomationPoint> preview = lane.points;
 
-            if (! autolane::movePoint (lane.state.parameter, preview, automationDragPoint, time,
+            if (! autolane::movePoint (axis, preview, automationDragPoint, time,
                                        value, maxTime, minGap))
                 return;
 
@@ -6114,8 +6757,9 @@ namespace rrs
 
             showStatus (tr (TextKey::Auto_PointReadout,
                             { { "time", autolane::formatPointTime (automationDragPreviewTime) },
-                              { "value", autolane::formatPointValue (
-                                             lane.state.parameter, automationDragPreviewValue) } }),
+                              { "value", formatAutomationReadout (
+                                             automationDragMaster,
+                                             automationDragPreviewValue) } }),
                         false);
             repaint (lane.rect);
         }
@@ -6123,7 +6767,7 @@ namespace rrs
         {
             const double dragUp = (double) automationDragStart.y - (double) e.getPosition().y;
             const float curve = autolane::curveForHandleDrag (
-                lane.state.parameter, lane.points, automationDragPoint, automationDragStartCurve,
+                axis, lane.points, automationDragPoint, automationDragStartCurve,
                 dragUp, lane.curveBand);
 
             if (std::abs (curve - automationDragPreviewCurve) > 1.0e-7f)
@@ -6243,25 +6887,26 @@ namespace rrs
                                       == (master ? AutomationSelectionLane::master
                                                  : AutomationSelectionLane::track)
                                   && automationSelectedPoint >= 0;
+        const auto axis = autolane::laneValueAxis (lane.state);
 
         // Double-click on the shape handle = linear segment (curve 0; already 0 is a
         // no-op without an undo step, UX §3.4).
         if (selectedHere
-            && autolane::shapeHandleHit (lane.points, lane.state.parameter,
-                                         automationSelectedPoint, position, window,
-                                         trackLaneArea, lane.curveBand))
+            && autolane::shapeHandleHitAxis (lane.points, axis,
+                                             automationSelectedPoint, position, window,
+                                             trackLaneArea, lane.curveBand))
         {
             setAutomationPointCurveLinear (master, automationSelectedPoint);
             return;
         }
 
-        if (autolane::pointIndexAt (lane.points, lane.state.parameter, position, window,
-                                    trackLaneArea, lane.curveBand)
+        if (autolane::pointIndexAtAxis (lane.points, axis, position, window,
+                                        trackLaneArea, lane.curveBand)
             >= 0)
             return;     // double-click on a point is not an add gesture
 
         addAutomationPointAt (master, autolane::timeForX (position.x, window, trackLaneArea),
-                              autolane::valueForY (lane.state.parameter, (float) position.y,
+                              autolane::valueForY (axis, (float) position.y,
                                                    lane.curveBand),
                               e.mods.isAltDown());
     }
@@ -6291,8 +6936,8 @@ namespace rrs
         time = juce::jlimit (0.0, juce::jmax (0.0, maxTime), time);
 
         std::vector<Session::AutomationPoint> preview = lane.points;
-        const auto result = autolane::addPoint (lane.state.parameter, preview, time, value,
-                                                maxTime, minGap);
+        const auto result = autolane::addPoint (autolane::laneValueAxis (lane.state), preview,
+                                                time, value, maxTime, minGap);
 
         if (! result.added)
         {
@@ -6699,6 +7344,13 @@ namespace rrs
                                        ? juce::MouseCursor::PointingHandCursor
                                        : juce::MouseCursor::NormalCursor;
 
+                        if (part == autolane::HeaderPart::fxChip)
+                            return autolane::laneParameterEnabled (lane.state)
+                                           && autolane::laneSupportsPluginParameter (
+                                               lane.state.isMaster, lane.state.isPair)
+                                       ? juce::MouseCursor::PointingHandCursor
+                                       : juce::MouseCursor::NormalCursor;
+
                         if (part == autolane::HeaderPart::mode)
                             return autolane::laneModeEnabled (lane.state)
                                        ? juce::MouseCursor::PointingHandCursor
@@ -6719,9 +7371,10 @@ namespace rrs
                             return juce::MouseCursor::NormalCursor;
 
                         const auto window = currentTimelineWindow();
+                        const auto axis = autolane::laneValueAxis (lane.state);
 
-                        if (autolane::pointIndexAt (lane.points, lane.state.parameter, position,
-                                                    window, trackLaneArea, lane.curveBand)
+                        if (autolane::pointIndexAtAxis (lane.points, axis, position,
+                                                        window, trackLaneArea, lane.curveBand)
                             >= 0)
                             return juce::MouseCursor::PointingHandCursor;
 
@@ -6732,9 +7385,9 @@ namespace rrs
                                                   && automationSelectedPoint >= 0;
 
                         if (selectedHere
-                            && autolane::shapeHandleHit (lane.points, lane.state.parameter,
-                                                         automationSelectedPoint, position,
-                                                         window, trackLaneArea, lane.curveBand))
+                            && autolane::shapeHandleHitAxis (lane.points, axis,
+                                                             automationSelectedPoint, position,
+                                                             window, trackLaneArea, lane.curveBand))
                             return juce::MouseCursor::PointingHandCursor;
 
                         return juce::MouseCursor::CrosshairCursor;
@@ -6800,14 +7453,27 @@ namespace rrs
         const auto layout = automationHeaderLayout (lane);
         const auto part = autolane::headerPartAt (layout, position);
 
-        // N-2: no tooltips on disabled / orphan controls.
+        // N-2: no tooltips on disabled / orphan controls (the master-plugin mode
+        // selector is the documented exception: its disabled state explains why).
         if (part == autolane::HeaderPart::close)
             return autolane::laneCloseEnabled (lane.state) ? tr (TextKey::Auto_LaneCloseTip)
                                                            : juce::String();
 
         if (part == autolane::HeaderPart::mode)
+        {
+            if (autolane::isMasterPluginLane (lane.state))
+                return tr (TextKey::Auto_MasterPluginNoWrite);
+
             return autolane::laneModeEnabled (lane.state) ? tr (TextKey::Auto_ModeTip)
                                                           : juce::String();
+        }
+
+        if (part == autolane::HeaderPart::fxChip)
+            return autolane::laneParameterEnabled (lane.state)
+                           && autolane::laneSupportsPluginParameter (lane.state.isMaster,
+                                                                     lane.state.isPair)
+                       ? tr (TextKey::Auto_FxChipTip)
+                       : juce::String();
 
         if (part == autolane::HeaderPart::snap)
             return autolane::laneSnapEnabled (lane.state) ? tr (TextKey::Auto_SnapTip)
@@ -6826,8 +7492,8 @@ namespace rrs
                                   && automationSelectedPoint >= 0;
         const bool shapeHover = selectedHere
                                 && (automationHoverShape
-                                    || autolane::shapeHandleHit (
-                                        lane.points, lane.state.parameter,
+                                    || autolane::shapeHandleHitAxis (
+                                        lane.points, autolane::laneValueAxis (lane.state),
                                         automationSelectedPoint, position, window,
                                         trackLaneArea, lane.curveBand));
 
@@ -6862,6 +7528,7 @@ namespace rrs
         // P2-1d: a clip/track selection clears the lane point selection (Delete must
         // fall back to "delete clip") and moves the open track lane under the new
         // selected track.
+        closeFxPicker();
         clearAutomationSelection();
         cancelAutomationDrag();
 
@@ -6892,6 +7559,7 @@ namespace rrs
         selectedClipIndex = -1;
         pluginBrowser.setTargetTrack (selectedTrackIndex);
 
+        closeFxPicker();
         clearAutomationSelection();
         cancelAutomationDrag();
 
@@ -7394,6 +8062,14 @@ namespace rrs
 
         grabKeyboardFocus();
 
+        // P2-2d: a click outside the FX parameter picker closes it (and is consumed
+        // so it never edits a clip/lane underneath).
+        if (automationFxPickerOpen)
+        {
+            closeFxPicker();
+            return;
+        }
+
         // A scrolled lane rect can stick out past `trackLaneArea` (gaps by the
         // selection label / above the mixer); only clicks inside the arrangement
         // area may hit a lane. Outside it, drop the clip selection as before.
@@ -7835,6 +8511,14 @@ namespace rrs
         // below anyway.
         if (anyExportBusy())
             return false;
+
+        // P2-2d: the FX parameter picker owns the keyboard while open (Up/Down,
+        // Enter, Esc); other arrangement hotkeys wait until it closes.
+        if (automationFxPickerOpen)
+        {
+            automationFxPicker.handleKey (key);
+            return true;
+        }
 
         // P2-1d: Esc cancels an active automation point / shape-handle drag without
         // writing to the undo stack (like a marker drag cancel).

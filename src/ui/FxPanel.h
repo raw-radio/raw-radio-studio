@@ -38,6 +38,7 @@
 namespace rrs
 {
     class ParamRow;
+    class ExternalParamRow;
     class FxPluginPicker;
 
     /// ComboBox whose items can be individually disabled (MIDI clips in the clip
@@ -134,6 +135,12 @@ namespace rrs
         void setTrack (int trackIndex);
         int getTrackIndex() const noexcept { return trackIndex; }
 
+        /** P2-2d: the AUTO badge of a plugin parameter row asks the host to open the
+            automation lane on that exact target. `automationLaneOpenProvider` tells
+            the rows whether the lane is already open on this target (armed state). */
+        std::function<void (const pluginparam::Target&)> onOpenAutomationLane;
+        std::function<bool (const pluginparam::Target&)> automationLaneOpenProvider;
+
         /** P3-2: points the panel at the MASTER plugin chain. */
         void openMaster();
         bool isMasterSource() const noexcept { return source == fxwin::Source::Master; }
@@ -199,6 +206,36 @@ namespace rrs
         };
         /** What the built-in sliders CURRENTLY display (read-only; test only). */
         std::vector<ParamDisplayInfo> getDisplayedParametersForTest() const;
+        /** P2-2d: automation row state (builtin ParamRow or external Automation row). */
+        struct AutomationRowInfo
+        {
+            juce::String paramID;
+            juce::String name;
+            bool external = false;
+            bool hasBadge = false;
+            bool armed = false;
+            bool writing = false;
+            bool masterNoWrite = false;
+            float normalisedValue = 0.0f;
+            juce::String readout;
+        };
+        std::vector<AutomationRowInfo> getAutomationRowsForTest() const;
+        /** P2-2d: triggers the same action as clicking a row's AUTO badge. */
+        bool triggerAutomationBadgeForTest (const juce::String& paramID);
+        /** P2-2d B1: drives the same row-gesture callbacks as the slider drag
+            (builtin value is native raw; external value is normalised). */
+        bool beginRowGestureForTest (const juce::String& paramID);
+        void updateRowGestureForTest (const juce::String& paramID, float value);
+        void endRowGestureForTest (const juce::String& paramID);
+        void selectChainRowForTest (int row);
+        bool hasExternalViewChipsForTest() const;
+        bool isExternalAutomationViewForTest() const { return showingExternalAutomation(); }
+        void setExternalAutomationViewForTest (bool automation);
+        const pluginparam::Target& getLastOpenedAutomationTargetForTest() const
+        {
+            return lastOpenedAutomationTarget;
+        }
+        bool hasOpenedAutomationTargetForTest() const { return openedAutomationTargetValid; }
         /** Scene badge kind for every chain row (0 none, 1 added, 2 other, 3 missing). */
         std::vector<int> getSceneBadgeKindsForTest() const;
         juce::String getStatusTextForTest() const { return statusText; }
@@ -234,10 +271,35 @@ namespace rrs
         void rebuildParameters();
         void updateParameterValues();
         void syncParametersForSelection();
-        void beginParameterGesture();
-        void endParameterGesture();
+        void beginParameterGesture (const juce::String& paramId);
+        void endParameterGesture (const juce::String& paramId);
         void applyParameterLive (const juce::String& paramId, float raw);
         void applyParameterCommit (const juce::String& paramId, float raw);
+
+        // P2-2d: external Automation view + rows + shared badge/write helpers.
+        void clearExternalParameterRows();
+        void rebuildExternalParameters();
+        void syncExternalParametersForSelection();
+        void updateExternalParameterValues();
+        void refreshAutomationRowStates();
+        void applyExternalParameterLive (const juce::String& paramId, float normalised);
+        void applyExternalParameterCommit (const juce::String& paramId, float normalised);
+        enum class RowGestureStart { write, staticPath, refused };
+        RowGestureStart beginRowGestureFor (const juce::String& paramId, bool external,
+                                            const pluginparam::Target& target);
+        void endRowGestureFor (const juce::String& paramId);
+        void openLaneForAutomationTarget (const pluginparam::Target& target);
+        bool builtinAutomationTargetForParam (const juce::String& paramId,
+                                              pluginparam::Target& out) const;
+        bool externalAutomationTargetForParam (const juce::String& paramId,
+                                               pluginparam::Target& out) const;
+        bool selectedExternalSupportsAutomation() const;
+        bool showingExternalAutomation() const;
+        void resetExternalViewForKey (const fxwin::EditorKey& key);
+        void setExternalAutomationView (bool automation);
+        bool selectedParamIsMasterPlugin() const;
+        void reportNotPlayingHint();
+        void reportMasterPluginNoWriteHint();
 
         fxwin::PanelInputs collectPanelInputs() const;
         fxwin::PanelState currentPanelState() const;
@@ -389,6 +451,34 @@ namespace rrs
         juce::Component paramContent;
         juce::Label paramsHint;
         std::vector<std::unique_ptr<ParamRow>> paramRows;
+
+        // P2-2d: external Automation-view rows (same viewport/content) + view state.
+        std::vector<std::unique_ptr<ExternalParamRow>> externalParamRows;
+        bool externalAutomationView = false;
+        bool externalViewUserChoice = false;
+        fxwin::EditorKey externalViewKey;
+        juce::String externalViewIdentity;
+        juce::String externalParamKey;
+        bool externalParamMasterScope = false;
+        int externalParamTrackIndex = -1;
+        int externalParamPluginIndex = -1;
+
+        // P2-2d: cached automatable catalogue for the selected builtin/external and
+        // the active row write-on-move gesture.
+        std::vector<Session::PluginParameterInfo> builtinAutomatable;
+        pluginparam::Target rowGestureTarget;
+        juce::String rowGestureParamId;
+        RowGestureStart rowGestureStart = RowGestureStart::staticPath;
+        bool rowGestureActive = false;
+        bool rowGestureExternal = false;
+        bool rowGestureWrite = false;
+        bool rowGestureRefused = false;
+        bool rowGestureStaticOpen = false;
+        juce::int64 lastFxNotPlayingHintMs = 0;
+        pluginparam::Target lastOpenedAutomationTarget;
+        bool openedAutomationTargetValid = false;
+        juce::Rectangle<int> viewEditorChipBounds;
+        juce::Rectangle<int> viewAutomationChipBounds;
 
         // Editor host.
         juce::Viewport editorViewport;

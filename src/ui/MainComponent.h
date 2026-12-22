@@ -46,6 +46,7 @@
 #include "ui/RoutingPanel.h"
 #include "ui/SidebarPanel.h"
 #include "ui/Timeline.h"
+#include "ui/AutomationFxPicker.h"
 #include "ui/AutomationLaneLayout.h"
 #include "ui/AutomationLaneModel.h"
 #include "ui/AutomationSnap.h"
@@ -313,6 +314,12 @@ namespace rrs
             juce::Rectangle<int> curveBand;
             autolane::HeaderMetrics headerMetrics;   ///< measured off the paint path
             std::vector<Session::AutomationPoint> points;
+            /** P2-2d: resolved plugin parameter target when the lane shows `fx`
+                (empty/`fxActive=false` on the effective `Vol` fallback). */
+            pluginparam::Target fxTarget;
+            bool fxActive = false;
+            bool fxConfigured = false;    ///< raw setting is fx (even on fallback)
+            bool fxMasterPlugin = false;  ///< master + fxActive (mode disabled/WR none)
         };
 
         autolane::StackParams automationStackParams() const;
@@ -327,7 +334,19 @@ namespace rrs
         void toggleMasterAutomationLane();
         void closeAutomationLane (bool master);
         void revealAutomationLaneRow (bool master);
-        void setAutomationParameter (bool master, Session::AutomationParameter parameter);
+        void setAutomationParameter (bool master, autolane::LaneParam parameter);
+        void setAutomationFxTarget (bool master, const pluginparam::Target& target);
+        void openAutomationLaneForPluginParameter (bool master, int trackIndex,
+                                                   const pluginparam::Target& target);
+        bool isAutomationLaneOpenForPluginParameter (const pluginparam::Target& target) const;
+        bool automationFxTargetEquals (const pluginparam::Target& a,
+                                       const pluginparam::Target& b) const;
+        void openFxPicker (bool master);
+        void closeFxPicker();
+        void layoutFxPicker();
+        void rebuildFxPickerContent (bool master, const pluginparam::Target* selected);
+        void chooseFxPickerTarget (const pluginparam::Target& target);
+        juce::String formatAutomationReadout (bool master, float value);
         void setAutomationSnapGrid (autosnap::Grid grid);
         void showAutomationModeMenu (bool master);
         void showAutomationSnapMenu();
@@ -747,12 +766,39 @@ namespace rrs
         /** Re-entrancy guard while updateLaneScrollBar() moves the scrollbar. */
         bool updatingLaneScrollBar = false;
 
-        // --- P2-1d: automation lane (app settings + cached view state) ---
+        // --- P2-1d/P2-2d: automation lane (app settings + cached view state) ---
         bool automationLaneOpen = false;
         bool automationMasterLaneOpen = false;
-        Session::AutomationParameter automationParam = Session::AutomationParameter::Volume;
-        Session::AutomationParameter automationMasterParam = Session::AutomationParameter::Volume;
+        autolane::LaneParam automationParam = autolane::LaneParam::volume;
+        autolane::LaneParam automationMasterParam = autolane::LaneParam::volume;
+        /** P2-2d: raw persisted plugin targets (`ui.automation*FxTarget`); never
+            rewritten on fallback, only by an explicit picker selection. */
+        juce::String automationFxTarget;
+        juce::String automationMasterFxTarget;
+        int automationFxTargetRev = 1;
+        int automationMasterFxTargetRev = 1;
         autosnap::Grid automationSnap = autosnap::Grid::off;
+
+        AutomationFxPicker automationFxPicker;
+        bool automationFxPickerOpen = false;
+        bool automationFxPickerMaster = false;
+        int lastSceneRegionForLaneCache = 0;
+
+        /** P2-2d: readout cache for plugin-parameter drags — (target, edit/session
+            revision, point count, quantised value) -> formatted text. Never filled
+            from paint(). */
+        struct AutomationReadoutCache
+        {
+            bool master = false;
+            int sessionSerial = -1;
+            int pointCount = -1;
+            int targetRev = -1;
+            pluginparam::Target target;
+            int valueQuantised = -1;
+            juce::String text;
+        };
+
+        AutomationReadoutCache automationReadoutCache;
 
         AutomationLaneCache trackLaneCache;
         AutomationLaneCache masterLaneCache;
@@ -769,6 +815,8 @@ namespace rrs
             int selectedTrack = -2;
             int param = -1;
             int masterParam = -1;
+            int fxTargetRev = -1;
+            int masterFxTargetRev = -1;
             bool trackLaneOpen = false;
             bool masterLaneOpen = false;
             bool busy = false;

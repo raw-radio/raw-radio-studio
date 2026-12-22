@@ -8223,7 +8223,11 @@ namespace rrs
         {
             endRecordPassMutes();
             edit->getTransport().stop (false, false);
-            finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
+
+            // P2-2d follow-up (P2-2b m6): an offline render owns the Edit — a
+            // transport stop raised by the render thread must not seal/save the pass.
+            if (! edit->isRendering())
+                finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
 
             if (automationWriteSuspendedForRecording)
                 restoreAutomationWriteAfterRecording();
@@ -8244,8 +8248,10 @@ namespace rrs
         edit->getTransport().stop (false, false);
 
         // P2-1b: a transport stop punches out latch/write passes and seals the pass
-        // (one save when anything was recorded).
-        finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
+        // (one save when anything was recorded). P2-2d: never finalize/during an
+        // offline render (it owns the Edit and the timer finishes the pass later).
+        if (! edit->isRendering())
+            finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
 
         if (automationWriteSuspendedForRecording)
             restoreAutomationWriteAfterRecording();
@@ -12007,6 +12013,51 @@ namespace rrs
     // Each public call is ONE undo transaction with its own descriptive name and one
     // save at `persist=true`; validation happens before any mutation.
 
+    namespace
+    {
+        bool pluginCurvePointsMatch (const std::vector<pluginparam::Point>& a,
+                                     const std::vector<pluginparam::Point>& b) noexcept
+        {
+            if (a.size() != b.size())
+                return false;
+
+            for (size_t i = 0; i < a.size(); ++i)
+            {
+                if (std::abs (a[i].timeSeconds - b[i].timeSeconds) > 1.0e-9)
+                    return false;
+
+                if (std::abs (a[i].value - b[i].value) > 1.0e-6f)
+                    return false;
+
+                if (std::abs (a[i].curve - b[i].curve) > 1.0e-6f)
+                    return false;
+            }
+
+            return true;
+        }
+
+        std::vector<pluginparam::Point> pluginCurveNormalisedPoints (
+            const te::AutomatableParameter& parameter, const te::Edit& edit)
+        {
+            std::vector<pluginparam::Point> points;
+            auto& curve = parameter.getCurve();
+            points.reserve ((size_t) juce::jmax (0, curve.getNumPoints()));
+
+            for (int i = 0; i < curve.getNumPoints(); ++i)
+            {
+                const auto stored = curve.getPoint (i);
+                pluginparam::Point point;
+                point.timeSeconds = te::toTime (stored.time, edit.tempoSequence).inSeconds();
+                point.value = pluginparam::nativeToNormalised (parameter.valueRange,
+                                                               stored.value);
+                point.curve = stored.curve;
+                points.push_back (point);
+            }
+
+            return points;
+        }
+    }
+
     bool Session::hasAutomationTarget (const AutomationCurveTarget& target) const
     {
         if (edit == nullptr)
@@ -12275,6 +12326,21 @@ namespace rrs
 
                 if (parameter == nullptr)
                     return setAutomationError (error, lastError, resolveError);
+
+                {
+                    std::vector<pluginparam::Point> requested;
+                    requested.reserve (points.size());
+
+                    for (auto& point : points)
+                        requested.push_back ({ point.timeSeconds, point.value, point.curve });
+
+                    if (pluginCurvePointsMatch (
+                            pluginCurveNormalisedPoints (*parameter, *edit), requested))
+                    {
+                        lastError.clear();
+                        return true;   // identical curve: no undo, no save
+                    }
+                }
 
                 um->beginNewTransaction (transactionName);
                 auto& curve = parameter->getCurve();
@@ -12647,15 +12713,22 @@ namespace rrs
             return Session::AutomationMode::read;
         }
 
-        /** P2-2b: identity of a plugin write target (the optional plugin/typeId
-            strings are not part of the pass identity — the parameter is already
-            resolved when the pass is opened). */
+        /** P2-2b/P2-2d: identity of a plugin write target (the optional plugin/typeId
+            strings are part of the identity and compared trimmed/case-insensitively,
+            consistent with capture/parse/apply). */
         bool samePluginWriteTarget (const Session::PluginParameterTarget& a,
                                     const Session::PluginParameterTarget& b) noexcept
         {
-            return a.master == b.master && a.trackIndex == b.trackIndex
-                   && a.builtin == b.builtin && a.pluginIndex == b.pluginIndex
-                   && a.paramID == b.paramID && a.clipIndex == b.clipIndex;
+            if (a.master != b.master || a.trackIndex != b.trackIndex
+                || a.builtin != b.builtin || a.pluginIndex != b.pluginIndex
+                || a.paramID != b.paramID || a.clipIndex != b.clipIndex)
+                return false;
+
+            if (a.builtin)
+                return a.typeId.trim().equalsIgnoreCase (b.typeId.trim());
+
+            return a.vendor.trim().equalsIgnoreCase (b.vendor.trim())
+                   && a.name.trim().equalsIgnoreCase (b.name.trim());
         }
 
         /** Defined later in this file (P2-2a helper); forward-declared for the
@@ -13719,6 +13792,11 @@ namespace rrs
         if (edit == nullptr)
             return;
 
+        // P2-2d follow-up (P2-2b m6): never touch/finalize the pass while an
+        // offline render owns the Edit.
+        if (edit->isRendering())
+            return;
+
         if (automationPass.active)
             finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
 
@@ -14589,12 +14667,6 @@ namespace rrs
         }
     }
 
-    //==============================================================================
-    // P2-2a: plugin parameter automation (FR-AUT-8 phase 2; P2-2). Scope v1:
-    // built-in catalogue effects and hosted external EFFECTS on audio tracks (incl.
-    // return/bus tracks) and the master chain; clip plugins, instruments and the
-    // protected engine nodes are never listed/addressable. Values are NORMALISED
-    // 0..1 at this API boundary; the curve stores the NATIVE value.
     te::Plugin* Session::resolvePluginForAutomation (const PluginParameterTarget& target,
                                                      juce::String& error) const
     {
@@ -14630,8 +14702,13 @@ namespace rrs
             }
             else if (auto* external = masterExternalPluginAt (*edit, target.pluginIndex))
             {
-                if ((target.vendor.isEmpty() || external->desc.manufacturerName == target.vendor)
-                    && (target.name.isEmpty() || external->desc.name == target.name))
+                const auto vendor = target.vendor.trim();
+                const auto name = target.name.trim();
+
+                if ((vendor.isEmpty()
+                     || external->desc.manufacturerName.trim().equalsIgnoreCase (vendor))
+                    && (name.isEmpty()
+                        || external->desc.name.trim().equalsIgnoreCase (name)))
                     plugin = external;
             }
         }
@@ -14659,8 +14736,13 @@ namespace rrs
             }
             else if (auto* external = externalPluginAt (*track, target.pluginIndex))
             {
-                if ((target.vendor.isEmpty() || external->desc.manufacturerName == target.vendor)
-                    && (target.name.isEmpty() || external->desc.name == target.name))
+                const auto vendor = target.vendor.trim();
+                const auto name = target.name.trim();
+
+                if ((vendor.isEmpty()
+                     || external->desc.manufacturerName.trim().equalsIgnoreCase (vendor))
+                    && (name.isEmpty()
+                        || external->desc.name.trim().equalsIgnoreCase (name)))
                     plugin = external;
             }
         }
@@ -14837,6 +14919,15 @@ namespace rrs
         if (parameter == nullptr)
             return setAutomationError (error, lastError, resolveError);
 
+        // P2-2d follow-up (P2-2a review): an identical curve is a NO-OP — no undo
+        // transaction, no save, no playback restart (same contract as point CRUD
+        // and the clear-on-empty path).
+        if (pluginCurvePointsMatch (getPluginParameterAutomation (target), points))
+        {
+            lastError.clear();
+            return true;
+        }
+
         auto* um = &edit->getUndoManager();
         um->beginNewTransaction ("Plugin parameter automation");
 
@@ -14880,6 +14971,13 @@ namespace rrs
 
         if (parameter == nullptr)
             return setAutomationError (error, lastError, resolveError);
+
+        // An already empty curve is a NO-OP (no undo step, no save, no restart).
+        if (parameter->getCurve().getNumPoints() == 0)
+        {
+            lastError.clear();
+            return true;
+        }
 
         auto* um = &edit->getUndoManager();
         um->beginNewTransaction ("Clear plugin parameter automation");
@@ -14929,7 +15027,9 @@ namespace rrs
         const auto native = pluginparam::normalisedToNative (parameter->valueRange,
                                                              normalisedValue);
 
-        if (parameter->getCurrentValue() == native)
+        // P2-2d follow-up: epsilon comparison (no empty undo/save when the value
+        // already equals, not raw ==).
+        if (pluginparam::valuesClose (parameter->getCurrentValue(), native))
         {
             lastError.clear();
             return true;
@@ -14948,8 +15048,11 @@ namespace rrs
         }
 
         beginUndoTransaction ("Set plugin parameter");
-        edit->getUndoManager().perform (new ExternalPluginParameterUndoAction (
-            *this, target, parameter->getCurrentValue(), native));
+
+        if (! edit->getUndoManager().perform (new ExternalPluginParameterUndoAction (
+                *this, target, parameter->getCurrentValue(), native)))
+            return setAutomationError (error, lastError,
+                                       "Could not set the plugin parameter.");
 
         if (persist)
         {
@@ -14959,6 +15062,336 @@ namespace rrs
 
         lastError.clear();
         return true;
+    }
+
+    juce::String Session::formatPluginParameterValue (const PluginParameterTarget& target,
+                                                      float normalisedValue) const
+    {
+        const auto fallback = pluginparam::formatNormalizedFallback (normalisedValue);
+
+        if (edit == nullptr)
+            return fallback;
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return fallback;
+
+        const auto clamped = std::isfinite (normalisedValue)
+                                 ? juce::jlimit (0.0f, 1.0f, normalisedValue)
+                                 : 0.0f;
+        const auto native = pluginparam::normalisedToNative (parameter->valueRange, clamped);
+        auto text = parameter->valueToString (native);
+
+        if (text.isEmpty())
+            return fallback;
+
+        return text;
+    }
+
+    bool Session::nativeToNormalisedPluginParameter (const PluginParameterTarget& target,
+                                                     float nativeValue, float& normalisedOut) const
+    {
+        normalisedOut = 0.0f;
+
+        if (edit == nullptr)
+            return false;
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return false;
+
+        normalisedOut = pluginparam::nativeToNormalised (parameter->valueRange, nativeValue);
+        return true;
+    }
+
+    bool Session::normalisedToNativePluginParameter (const PluginParameterTarget& target,
+                                                     float normalisedValue, float& nativeOut) const
+    {
+        nativeOut = 0.0f;
+
+        if (edit == nullptr)
+            return false;
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return false;
+
+        nativeOut = pluginparam::normalisedToNative (parameter->valueRange, normalisedValue);
+        return true;
+    }
+
+    juce::String Session::serializePluginParameterTarget (const PluginParameterTarget& target) const
+    {
+        if (edit == nullptr || target.paramID.isEmpty())
+            return {};
+
+        juce::String resolveError;
+
+        if (resolvePluginParameterTarget (target, resolveError) == nullptr)
+            return {};
+
+        pluginparam::PersistedTarget persisted;
+
+        if (target.builtin)
+        {
+            const auto builtins = target.master ? getMasterBuiltinPlugins()
+                                                : getTrackBuiltinPlugins (target.trackIndex);
+            juce::String typeId = target.typeId;
+            int occurrence = 0;
+
+            for (const auto& info : builtins)
+            {
+                if (info.pluginIndex == target.pluginIndex)
+                {
+                    if (typeId.isEmpty())
+                        typeId = info.typeId;
+
+                    break;
+                }
+
+                if (info.typeId.equalsIgnoreCase (typeId))
+                    ++occurrence;
+            }
+
+            if (typeId.isEmpty())
+                return {};
+
+            persisted.builtin = true;
+            persisted.typeId = typeId;
+            persisted.occurrence = occurrence;
+            persisted.paramId = target.paramID;
+            return pluginparam::formatPersistedPluginTarget (persisted);
+        }
+
+        auto* plugin = resolvePluginForAutomation (target, resolveError);
+
+        if (plugin == nullptr)
+            return {};
+
+        auto* external = dynamic_cast<te::ExternalPlugin*> (plugin);
+
+        if (external == nullptr)
+            return {};
+
+        persisted.builtin = false;
+        persisted.vendor = external->desc.manufacturerName;
+        persisted.name = external->desc.name;
+        persisted.occurrence = juce::jmax (0, target.pluginIndex);
+        persisted.paramId = target.paramID;
+        return pluginparam::formatPersistedPluginTarget (persisted);
+    }
+
+    bool Session::resolvePersistedPluginParameterTarget (bool master, int trackIndex,
+                                                         const juce::String& persisted,
+                                                         PluginParameterTarget& out) const
+    {
+        if (edit == nullptr)
+            return false;
+
+        const auto parsed = pluginparam::parsePersistedPluginTarget (persisted);
+
+        if (! parsed.has_value())
+            return false;
+
+        std::vector<PluginParameterInfo> parameters;
+        const auto findParam = [&parameters] (const juce::String& paramId)
+        {
+            for (auto& info : parameters)
+                if (info.paramID == paramId)
+                    return true;
+
+            return false;
+        };
+
+        if (parsed->builtin)
+        {
+            const auto builtins = master ? getMasterBuiltinPlugins()
+                                         : getTrackBuiltinPlugins (trackIndex);
+            int occurrence = 0;
+            int pluginIndex = -1;
+            juce::String canonicalTypeId;
+
+            for (const auto& info : builtins)
+            {
+                if (! info.typeId.trim().equalsIgnoreCase (parsed->typeId.trim()))
+                    continue;
+
+                if (occurrence == parsed->occurrence)
+                {
+                    pluginIndex = info.pluginIndex;
+                    canonicalTypeId = info.typeId;
+                    break;
+                }
+
+                ++occurrence;
+            }
+
+            if (pluginIndex < 0)
+                return false;
+
+            parameters = master ? getMasterPluginAutomatableParameters (true, pluginIndex)
+                                : getTrackPluginAutomatableParameters (trackIndex, true,
+                                                                       pluginIndex);
+
+            if (! findParam (parsed->paramId))
+                return false;
+
+            PluginParameterTarget target;
+            target.master = master;
+            target.trackIndex = master ? -1 : trackIndex;
+            target.builtin = true;
+            target.typeId = canonicalTypeId;
+            target.pluginIndex = pluginIndex;
+            target.paramID = parsed->paramId;
+            target.clipIndex = -1;
+            out = target;
+            return true;
+        }
+
+        const auto externals = master ? getMasterPlugins() : getTrackPlugins (trackIndex);
+        int occurrence = 0;
+        int pluginIndex = -1;
+        juce::String canonicalVendor, canonicalName;
+
+        for (const auto& identity : externals)
+        {
+            if (! identity.vendor.trim().equalsIgnoreCase (parsed->vendor.trim())
+                || ! identity.name.trim().equalsIgnoreCase (parsed->name.trim()))
+                continue;
+
+            if (occurrence == parsed->occurrence)
+            {
+                pluginIndex = identity.index;
+                canonicalVendor = identity.vendor;
+                canonicalName = identity.name;
+                break;
+            }
+
+            ++occurrence;
+        }
+
+        if (pluginIndex < 0)
+            return false;
+
+        parameters = master ? getMasterPluginAutomatableParameters (false, pluginIndex)
+                            : getTrackPluginAutomatableParameters (trackIndex, false,
+                                                                   pluginIndex);
+
+        if (! findParam (parsed->paramId))
+            return false;
+
+        PluginParameterTarget target;
+        target.master = master;
+        target.trackIndex = master ? -1 : trackIndex;
+        target.builtin = false;
+        target.vendor = canonicalVendor;
+        target.name = canonicalName;
+        target.pluginIndex = pluginIndex;
+        target.paramID = parsed->paramId;
+        target.clipIndex = -1;
+        out = target;
+        return true;
+    }
+
+    bool Session::hasTrackPluginAutomationCurve (int trackIndex) const
+    {
+        auto* track = getTrack (trackIndex);
+
+        if (edit == nullptr || track == nullptr)
+            return false;
+
+        for (auto* plugin : track->pluginList)
+        {
+            if (plugin == nullptr || isProtectedPluginForAutomation (*plugin))
+                continue;
+
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+            {
+                if (external->isSynth() || external->desc.isInstrument)
+                    continue;
+            }
+            else if (plugin->isSynth())
+            {
+                continue;
+            }
+
+            for (auto* parameter : plugin->getAutomatableParameters())
+                if (parameter != nullptr && parameter->isParameterActive()
+                    && parameter->paramID.isNotEmpty() && parameter->hasAutomationPoints())
+                    return true;
+        }
+
+        return false;
+    }
+
+    bool Session::hasMasterPluginAutomationCurve() const
+    {
+        if (edit == nullptr)
+            return false;
+
+        for (auto* plugin : edit->getMasterPluginList())
+        {
+            if (plugin == nullptr || isProtectedPluginForAutomation (*plugin))
+                continue;
+
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+            {
+                if (external->isSynth() || external->desc.isInstrument)
+                    continue;
+            }
+            else if (plugin->isSynth())
+            {
+                continue;
+            }
+
+            for (auto* parameter : plugin->getAutomatableParameters())
+                if (parameter != nullptr && parameter->isParameterActive()
+                    && parameter->paramID.isNotEmpty() && parameter->hasAutomationPoints())
+                    return true;
+        }
+
+        return false;
+    }
+
+    bool Session::isAnyTrackPluginParameterRecording (int trackIndex) const
+    {
+        auto* track = getTrack (trackIndex);
+
+        if (edit == nullptr || track == nullptr)
+            return false;
+
+        auto& manager = edit->getAutomationRecordManager();
+
+        auto anyRecording = [&] (te::Plugin* plugin)
+        {
+            if (plugin == nullptr)
+                return false;
+
+            for (auto* parameter : plugin->getAutomatableParameters())
+            {
+                if (parameter == nullptr || ! parameter->isParameterActive()
+                    || parameter->paramID.isEmpty())
+                    continue;
+
+                if (parameter->isCurrentlyRecording()
+                    || manager.isParameterRecording (parameter))
+                    return true;
+            }
+
+            return false;
+        };
+
+        for (auto* plugin : track->pluginList)
+            if (anyRecording (plugin))
+                return true;
+
+        return false;
     }
 
     std::vector<Session::BuiltinPluginInfo> Session::getTrackBuiltinPlugins (int trackIndex) const
@@ -15245,7 +15678,7 @@ namespace rrs
             const auto clamped = juce::jlimit (range.getStart(), range.getEnd(), value);
             const auto oldValue = parameter->getCurrentValue();
 
-            if (oldValue == clamped)
+            if (pluginparam::valuesClose (oldValue, clamped))
             {
                 lastError.clear();
                 return true;
@@ -15626,7 +16059,7 @@ namespace rrs
             const auto clamped = juce::jlimit (range.getStart(), range.getEnd(), value);
             const auto oldValue = parameter->getCurrentValue();
 
-            if (oldValue == clamped)
+            if (pluginparam::valuesClose (oldValue, clamped))
             {
                 lastError.clear();
                 return true;

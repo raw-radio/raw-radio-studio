@@ -14334,8 +14334,69 @@ TEST_CASE ("automation lane: header controls layout and hit zones")
     CHECK (narrowLayout.modeCombo.getX() >= narrow.getX() + track_lane::gutterWidth + 4);
     CHECK (narrowLayout.closeButton.getRight() == narrow.getRight() - 4);
     CHECK (narrowLayout.paramChip[0].isEmpty());   // no room left for the chips
+    CHECK (narrowLayout.fxChip.isEmpty());
     CHECK (narrowLayout.snapCombo.getRight() <= narrowLayout.closeButton.getX() - 4);
     CHECK (narrowLayout.modeCombo.getRight() <= narrowLayout.snapCombo.getX() - 4);
+
+    // P2-2d: track/master lanes have three chips `[Vol][Pan][FX v]`; the FX chip
+    // sits next to the mode combo (4 px gap), the parameter chips follow with 2 px
+    // gaps; right-to-left order is FX -> Pan -> Vol.
+    {
+        auto fxMetrics = metrics;
+        fxMetrics.fxChipWidth = 40;
+        fxMetrics.fxChipMinWidth = 19;
+        const juce::Rectangle<int> wide { 8, 10, 600, 64 };
+        const auto fxLayout = autolane::layoutHeader (wide, fxMetrics);
+        CHECK_FALSE (fxLayout.fxChip.isEmpty());
+        CHECK (fxLayout.fxChip.getWidth() == 40);
+        CHECK (fxLayout.fxChip.getRight() == fxLayout.modeCombo.getX() - 4);
+        CHECK (fxLayout.paramChip[1].getRight() == fxLayout.fxChip.getX() - 2);
+        CHECK (fxLayout.paramChip[0].getRight() == fxLayout.paramChip[1].getX() - 2);
+        CHECK (fxLayout.fxChip.getY() == fxLayout.header.getCentreY() - 9);
+        CHECK (fxLayout.paramChip[0].getX() >= wide.getX() + track_lane::gutterWidth + 4);
+        CHECK (autolane::headerPartAt (fxLayout, fxLayout.fxChip.getCentre())
+               == autolane::HeaderPart::fxChip);
+        CHECK (autolane::headerPartAt (fxLayout, fxLayout.paramChip[1].getCentre())
+               == autolane::HeaderPart::param1);
+        CHECK (autolane::headerPartAt (fxLayout, fxLayout.paramChip[0].getCentre())
+               == autolane::HeaderPart::param0);
+
+        // Medium width: FX + Pan fit, Vol may be clipped (never left of the gutter).
+        const juce::Rectangle<int> medium { 0, 0, 420, 64 };
+        const auto mediumLayout = autolane::layoutHeader (medium, fxMetrics);
+        CHECK_FALSE (mediumLayout.fxChip.isEmpty());
+        CHECK (mediumLayout.fxChip.getX() >= medium.getX() + track_lane::gutterWidth + 4);
+        CHECK (mediumLayout.paramChip[0].getRight() <= mediumLayout.paramChip[1].getX() - 2);
+
+        // Too narrow for the FX text + 8 px: the chip hides instead of clipping its
+        // text (the parameter chips keep the old 4 px gap to the mode combo).
+        auto tinyMetrics = metrics;
+        tinyMetrics.fxChipWidth = 40;
+        tinyMetrics.fxChipMinWidth = 40;
+        const juce::Rectangle<int> tight { 0, 0, 340, 64 };
+        const auto tightLayout = autolane::layoutHeader (tight, tinyMetrics);
+        CHECK (tightLayout.fxChip.isEmpty());
+
+        if (! tightLayout.paramChip[1].isEmpty())
+            CHECK (tightLayout.paramChip[1].getRight() <= tightLayout.modeCombo.getX() - 4);
+    }
+
+    // Pair lane: two chips, no FX chip (metrics.fxChipWidth stays 0).
+    {
+        autolane::HeaderMetrics pairMetrics;
+        pairMetrics.paramChipWidth[0] = 48;
+        pairMetrics.paramChipWidth[1] = 48;
+        pairMetrics.paramCount = 2;
+        const juce::Rectangle<int> pairLane { 8, 10, 600, 64 };
+        const auto pairLayout = autolane::layoutHeader (pairLane, pairMetrics);
+        CHECK (pairLayout.fxChip.isEmpty());
+        CHECK (pairLayout.paramChip[1].getRight() == pairLayout.modeCombo.getX() - 4);
+        CHECK (pairLayout.paramChip[0].getRight() == pairLayout.paramChip[1].getX() - 2);
+        CHECK (autolane::headerPartAt (pairLayout,
+                                       { pairLayout.paramChip[1].getX() - 1,
+                                         pairLayout.header.getCentreY() })
+               == autolane::HeaderPart::none);
+    }
 }
 
 TEST_CASE ("automation lane: time/value mapping round-trip and zoom-independent hit zones (FR-AUT-6)")
@@ -14773,6 +14834,381 @@ TEST_CASE ("automation lane model: point edits clamp, keep order and respect min
     CHECK_FALSE (autolane::laneSnapEnabled (state));
 }
 
+// P2-2d: plugin-parameter lane model — persist codec, normalized axis, lane target
+// converter, fallback and master-plugin mode rules (all pure).
+TEST_CASE ("automation lane model: plugin target clamp 0..1, persist round-trip, converter to AutomationCurveTarget")
+{
+    using namespace rrs;
+    using namespace rrs::autolane;
+
+    // --- persisted target strings (§2.6) --------------------------------------------
+    {
+        pluginparam::PersistedTarget builtin;
+        builtin.builtin = true;
+        builtin.typeId = "reverb";
+        builtin.occurrence = 0;
+        builtin.paramId = "wet level";
+
+        const auto builtinStr = pluginparam::formatPersistedPluginTarget (builtin);
+        CHECK (builtinStr == "builtin:reverb:0:wet%20level");
+
+        const auto parsedBuiltin = pluginparam::parsePersistedPluginTarget (builtinStr);
+        REQUIRE (parsedBuiltin.has_value());
+        CHECK (parsedBuiltin->builtin);
+        CHECK (parsedBuiltin->typeId == "reverb");
+        CHECK (parsedBuiltin->occurrence == 0);
+        CHECK (parsedBuiltin->paramId == "wet level");
+
+        pluginparam::PersistedTarget external;
+        external.builtin = false;
+        external.vendor = "RAW Radio";
+        external.name = "RRS Test Auto Gain";
+        external.occurrence = 1;
+        external.paramId = "gain";
+
+        const auto externalStr = pluginparam::formatPersistedPluginTarget (external);
+        CHECK (externalStr == "external:RAW%20Radio:RRS%20Test%20Auto%20Gain:1:gain");
+
+        const auto parsedExternal = pluginparam::parsePersistedPluginTarget (externalStr);
+        REQUIRE (parsedExternal.has_value());
+        CHECK_FALSE (parsedExternal->builtin);
+        CHECK (parsedExternal->vendor == "RAW Radio");
+        CHECK (parsedExternal->name == "RRS Test Auto Gain");
+        CHECK (parsedExternal->occurrence == 1);
+        CHECK (parsedExternal->paramId == "gain");
+
+        // Empty vendor/name components are allowed; `%` itself is encoded.
+        const auto emptyVendor = pluginparam::parsePersistedPluginTarget (
+            "external::Name%25:0:gain");
+        REQUIRE (emptyVendor.has_value());
+        CHECK (emptyVendor->vendor.isEmpty());
+        CHECK (emptyVendor->name == "Name%");
+        CHECK (emptyVendor->occurrence == 0);
+        CHECK (emptyVendor->paramId == "gain");
+
+        CHECK (pluginparam::percentEncodeComponent ("a-b_c.d 1%")
+               == "a-b_c.d%201%25");
+        const auto decoded = pluginparam::percentDecodeComponent ("a-b_c.d%201%25");
+        REQUIRE (decoded.has_value());
+        CHECK (*decoded == "a-b_c.d 1%");
+
+        // Strict percent decoder: invalid UTF-8 (%FF) and NUL (%00) -> nullopt.
+        CHECK_FALSE (pluginparam::percentDecodeComponent ("%FF").has_value());
+        CHECK_FALSE (pluginparam::percentDecodeComponent ("a%00b").has_value());
+        CHECK_FALSE (pluginparam::percentDecodeComponent ("%E0%A4").has_value());
+        CHECK_FALSE (pluginparam::parsePersistedPluginTarget ("builtin:%FF:0:wet").has_value());
+        CHECK_FALSE (pluginparam::parsePersistedPluginTarget ("external:a:b:0:g%00").has_value());
+
+        // Strict parser: garbage / wrong shape -> nullopt (target absent).
+        for (const char* bad : { "", "builtin", "builtin:reverb:0", "builtin::0:wet",
+                                 "builtin:reverb:-1:wet", "builtin:reverb:x:wet",
+                                 "builtin:reverb:0:", "external:V:N:0",
+                                 "external:V:N:x:gain", "weird:a:0:b",
+                                 "builtin:reverb%ZZ:0:wet", "builtin:reverb:0:wet:x" })
+        {
+            INFO (bad);
+            CHECK_FALSE (pluginparam::parsePersistedPluginTarget (bad).has_value());
+        }
+
+        // Target <-> persisted helpers.
+        pluginparam::Target target;
+        target.builtin = false;
+        target.vendor = "RAW Radio";
+        target.name = "RRS Test Auto Gain";
+        target.pluginIndex = 2;
+        target.paramID = "gain";
+
+        const auto persisted = pluginparam::persistedTargetFor (target, 0);
+        CHECK (persisted.occurrence == 2);   // external ordinal == pluginIndex
+        CHECK (pluginparam::formatPersistedPluginTarget (persisted)
+               == "external:RAW%20Radio:RRS%20Test%20Auto%20Gain:2:gain");
+
+        // P2-2d m4: `fillTargetFromPersisted` copies only the identity — the
+        // persisted occurrence is NOT a chain index (pluginIndex stays -1).
+        pluginparam::Target roundTrip;
+        pluginparam::fillTargetFromPersisted (*parsedBuiltin, roundTrip);
+        CHECK (roundTrip.builtin);
+        CHECK (roundTrip.typeId == "reverb");
+        CHECK (roundTrip.pluginIndex == -1);
+        CHECK (roundTrip.paramID == "wet level");
+        CHECK (roundTrip.clipIndex == -1);
+
+        pluginparam::PersistedTarget occurrenceTwo;
+        occurrenceTwo.builtin = true;
+        occurrenceTwo.typeId = "reverb";
+        occurrenceTwo.occurrence = 2;
+        occurrenceTwo.paramId = "wet level";
+        const auto parsedOccurrenceTwo = pluginparam::parsePersistedPluginTarget (
+            pluginparam::formatPersistedPluginTarget (occurrenceTwo));
+        REQUIRE (parsedOccurrenceTwo.has_value());
+        CHECK (parsedOccurrenceTwo->occurrence == 2);
+
+        pluginparam::Target occurrenceTarget;
+        occurrenceTarget.pluginIndex = 7;
+        pluginparam::fillTargetFromPersisted (*parsedOccurrenceTwo, occurrenceTarget);
+        CHECK (occurrenceTarget.pluginIndex == -1);
+        CHECK (occurrenceTarget.builtin);
+        CHECK (occurrenceTarget.typeId == "reverb");
+        CHECK (occurrenceTarget.paramID == "wet level");
+    }
+
+    // --- epsilon + fallback readout ---------------------------------------------------
+    CHECK (pluginparam::valuesClose (0.5f, 0.5f));
+    CHECK (pluginparam::valuesClose (0.5f, 0.5f + 1.0e-8f));
+    CHECK_FALSE (pluginparam::valuesClose (0.5f, 0.5001f));
+    CHECK_FALSE (pluginparam::valuesClose (std::numeric_limits<float>::quiet_NaN(), 0.0f));
+    // m6: infinities are never close — even to themselves / a finite value.
+    CHECK_FALSE (pluginparam::valuesClose (std::numeric_limits<float>::infinity(), 1.0f));
+    CHECK_FALSE (pluginparam::valuesClose (std::numeric_limits<float>::infinity(),
+                                           std::numeric_limits<float>::infinity()));
+    CHECK_FALSE (pluginparam::valuesClose (-std::numeric_limits<float>::infinity(),
+                                           -std::numeric_limits<float>::infinity()));
+    CHECK (pluginparam::formatNormalizedFallback (0.37f) == "0.37");
+    CHECK (pluginparam::formatNormalizedFallback (-1.0f) == "0.00");
+    CHECK (pluginparam::formatNormalizedFallback (5.0f) == "1.00");
+    CHECK (pluginparam::formatNormalizedFallback (0.0f) == "0.00");
+    CHECK (pluginparam::formatNormalizedFallback (1.0f) == "1.00");
+
+    // --- normalized axis 0..1 (linear, no fader law / pan labels) --------------------
+    CHECK (isNormalisedAxis (ValueAxis::normalized));
+    CHECK_FALSE (isNormalisedAxis (ValueAxis::volume));
+
+    CHECK (valueToAxisPosition (ValueAxis::normalized, 0.0f) == doctest::Approx (0.0f));
+    CHECK (valueToAxisPosition (ValueAxis::normalized, 0.25f) == doctest::Approx (0.25f));
+    CHECK (valueToAxisPosition (ValueAxis::normalized, 1.0f) == doctest::Approx (1.0f));
+    CHECK (valueToAxisPosition (ValueAxis::normalized, -3.0f) == doctest::Approx (0.0f));
+    CHECK (valueToAxisPosition (ValueAxis::normalized, 3.0f) == doctest::Approx (1.0f));
+
+    const juce::Rectangle<int> band { 112, 0, 400, 38 };
+
+    for (const float v : { 0.0f, 0.1f, 0.25f, 0.5f, 0.73f, 1.0f })
+    {
+        const auto y = yForValue (ValueAxis::normalized, v, band);
+        CHECK (y == doctest::Approx ((float) band.getBottom() - v * (float) band.getHeight()));
+        CHECK (valueForY (ValueAxis::normalized, y, band) == doctest::Approx (v).epsilon (0.001));
+    }
+
+    CHECK (valueForY (ValueAxis::normalized, (float) band.getY(), band)
+           == doctest::Approx (1.0f));
+    CHECK (valueForY (ValueAxis::normalized, (float) band.getBottom(), band)
+           == doctest::Approx (0.0f));
+    CHECK (valueForY (ValueAxis::normalized, (float) band.getY() - 100.0f, band)
+           == doctest::Approx (1.0f));
+    CHECK (valueForY (ValueAxis::normalized, (float) band.getBottom() + 100.0f, band)
+           == doctest::Approx (0.0f));
+
+    // Edit clamp: normalized 0..1 (NaN -> 0).
+    CHECK (clampEditValue (ValueAxis::normalized, -0.5f) == doctest::Approx (0.0f));
+    CHECK (clampEditValue (ValueAxis::normalized, 1.5f) == doctest::Approx (1.0f));
+    CHECK (clampEditValue (ValueAxis::normalized,
+                           std::numeric_limits<float>::quiet_NaN ())
+           == doctest::Approx (0.0f));
+    CHECK (clampEditValue (ValueAxis::normalized, 0.42f) == doctest::Approx (0.42f));
+
+    // Add / move / curve shape on the normalized axis.
+    std::vector<automation::Point> points;
+    auto added = addPoint (ValueAxis::normalized, points, 1.0, 1.7f, 10.0, 0.001);
+    REQUIRE (added.added);
+    CHECK (points[0].value == doctest::Approx (1.0f));
+
+    added = addPoint (ValueAxis::normalized, points, 3.0, -0.8f, 10.0, 0.001);
+    REQUIRE (added.added);
+    CHECK (points[1].value == doctest::Approx (0.0f));
+
+    REQUIRE (movePoint (ValueAxis::normalized, points, 0, 2.0, 0.25f, 10.0, 0.001));
+    CHECK (points[0].timeSeconds == doctest::Approx (2.0));
+    CHECK (points[0].value == doctest::Approx (0.25f));
+
+    // Moving past the neighbour clamps to neighbour.time - minGap.
+    REQUIRE (movePoint (ValueAxis::normalized, points, 0, 9.0, 5.0f, 10.0, 0.001));
+    CHECK (points[0].timeSeconds == doctest::Approx (3.0 - 0.001));
+    CHECK (points[0].value == doctest::Approx (1.0f));
+
+    // Shape handle + curve evaluation in the normalized domain (linear midpoint).
+    const auto handle = shapeHandleForAxis (ValueAxis::normalized, 0.0, 0.2f, 2.0, 0.8f, 0.0f);
+    REQUIRE (handle.valid);
+    CHECK (handle.timeSeconds == doctest::Approx (1.0));
+    CHECK (handle.value == doctest::Approx (0.5f).epsilon (0.0001));
+
+    const std::vector<automation::Point> linear { { 0.0, 0.2f, 0.0f },
+                                                  { 2.0, 0.8f, 0.0f } };
+    CHECK (valueAtAxis (linear, ValueAxis::normalized, 0.0, 0.0f)
+           == doctest::Approx (0.2f).epsilon (0.001));
+    CHECK (valueAtAxis (linear, ValueAxis::normalized, 1.0, 0.0f)
+           == doctest::Approx (0.5f).epsilon (0.001));
+    CHECK (valueAtAxis (linear, ValueAxis::normalized, 2.0, 0.0f)
+           == doctest::Approx (0.8f).epsilon (0.001));
+    CHECK (valueAtAxis (linear, ValueAxis::normalized, 5.0, 0.0f)
+           == doctest::Approx (0.8f).epsilon (0.001));
+    CHECK (valueAtAxis ({}, ValueAxis::normalized, 1.0, 0.37f)
+           == doctest::Approx (0.37f));
+
+    // --- settings, fallback, lane state -> CurveTarget --------------------------------
+    CHECK (juce::String (laneOpenSettingKey) == "ui.automationLaneOpen");
+    CHECK (juce::String (fxTargetSettingKey) == "ui.automationFxTarget");
+    CHECK (juce::String (masterFxTargetSettingKey) == "ui.automationMasterFxTarget");
+
+    CHECK (juce::String (paramSettingValue (LaneParam::volume)) == "vol");
+    CHECK (juce::String (paramSettingValue (LaneParam::pan)) == "pan");
+    CHECK (juce::String (paramSettingValue (LaneParam::fx)) == "fx");
+    CHECK (laneParamFromSetting ("vol") == LaneParam::volume);
+    CHECK (laneParamFromSetting ("pan") == LaneParam::pan);
+    CHECK (laneParamFromSetting ("fx") == LaneParam::fx);
+    CHECK (laneParamFromSetting ("bogus") == LaneParam::volume);
+    CHECK (laneParamFromSetting ("") == LaneParam::volume);
+
+    // Fallback: fx without a resolved target is effectively Vol (raw keys untouched).
+    CHECK (effectiveLaneParam (LaneParam::fx, true) == LaneParam::fx);
+    CHECK (effectiveLaneParam (LaneParam::fx, false) == LaneParam::volume);
+    CHECK (effectiveLaneParam (LaneParam::pan, false) == LaneParam::pan);
+    CHECK (effectiveLaneParam (LaneParam::volume, true) == LaneParam::volume);
+
+    CHECK (laneSupportsPluginParameter (false, false));
+    CHECK (laneSupportsPluginParameter (true, false));
+    CHECK_FALSE (laneSupportsPluginParameter (false, true));
+
+    pluginparam::Target pluginTarget;
+    pluginTarget.master = false;
+    pluginTarget.trackIndex = 2;
+    pluginTarget.builtin = true;
+    pluginTarget.typeId = "reverb";
+    pluginTarget.pluginIndex = 0;
+    pluginTarget.paramID = "wet level";
+
+    LaneState trackFx;
+    trackFx.trackIndex = 2;
+    trackFx.fxActive = true;
+    trackFx.pluginTarget = pluginTarget;
+    const auto target = curveTargetForLane (trackFx);
+    CHECK (target.kind == automation::CurveTargetKind::plugin);
+    CHECK (target.plugin.builtin);
+    CHECK (target.plugin.typeId == "reverb");
+    CHECK (target.plugin.paramID == "wet level");
+    CHECK (target.index == -1);
+    CHECK (laneValueAxis (trackFx) == ValueAxis::normalized);
+    CHECK (laneModeEnabled (trackFx));
+
+    LaneState trackVol;
+    trackVol.trackIndex = 1;
+    trackVol.parameter = automation::Parameter::Pan;
+    const auto volTarget = curveTargetForLane (trackVol);
+    CHECK (volTarget.kind == automation::CurveTargetKind::track);
+    CHECK (volTarget.index == 1);
+    CHECK (volTarget.parameter == automation::Parameter::Pan);
+    CHECK (laneValueAxis (trackVol) == ValueAxis::pan);
+
+    LaneState masterFx;
+    masterFx.isMaster = true;
+    masterFx.fxActive = true;
+    masterFx.modeEditable = true;
+    masterFx.pluginTarget = pluginTarget;
+    masterFx.pluginTarget.master = true;
+    const auto masterTarget = curveTargetForLane (masterFx);
+    CHECK (masterTarget.kind == automation::CurveTargetKind::plugin);
+    CHECK (masterTarget.plugin.master);
+    CHECK (isMasterPluginLane (masterFx));
+    CHECK_FALSE (laneModeEnabled (masterFx));          // master-plugin: always disabled
+    CHECK (laneModeTipKey (masterFx) == TextKey::Auto_MasterPluginNoWrite);
+    CHECK (laneModeTipKey (trackFx) == TextKey::Auto_ModeTip);
+    CHECK (laneCurveEditable (masterFx));              // points are still editable
+
+    LaneState pairLane;
+    pairLane.isPair = true;
+    pairLane.groupIndex = 3;
+    const auto pairTarget = curveTargetForLane (pairLane);
+    CHECK (pairTarget.kind == automation::CurveTargetKind::pair);
+    CHECK (pairTarget.index == 3);
+    CHECK_FALSE (laneSupportsPluginParameter (pairLane.isMaster, pairLane.isPair));
+
+    // Picker labels: duplicate display names get ` (k)` (1-based, ASCII).
+    const auto labels = disambiguatePluginLabels ({ "Reverb", "Vendor / Comp", "Reverb",
+                                                    "Other" });
+    REQUIRE (labels.size() == 4);
+    CHECK (labels[0] == "Reverb (1)");
+    CHECK (labels[1] == "Vendor / Comp");
+    CHECK (labels[2] == "Reverb (2)");
+    CHECK (labels[3] == "Other");
+
+    // P2-2d m2: FX label two-pass resolution — both plugin orders (target plugin
+    // before and after the duplicate-name plugin), and same-plugin params never
+    // count as a duplicate across plugins.
+    {
+        autolane::FxLabelPlugin targetPlugin;
+        targetPlugin.pluginLabel = "Reverb";
+        targetPlugin.isTarget = true;
+        targetPlugin.parameters = { { "mix", "Mix" }, { "decay", "Decay" } };
+
+        autolane::FxLabelPlugin otherPlugin;
+        otherPlugin.pluginLabel = "Vendor / Comp";
+        otherPlugin.parameters = { { "threshold", "Decay" }, { "ratio", "Ratio" } };
+
+        // Target BEFORE the duplicate plugin.
+        {
+            juce::String name;
+            bool dup = false;
+            const auto label = fxPluginParamLabel ({ targetPlugin, otherPlugin }, "decay", &name,
+                                                   &dup);
+            CHECK (name == "Decay");
+            CHECK (dup);
+            CHECK (label == "Reverb - Decay");
+        }
+
+        // Target AFTER the duplicate plugin.
+        {
+            auto afterOther = otherPlugin;
+            afterOther.isTarget = true;
+            auto beforeTarget = targetPlugin;
+            beforeTarget.isTarget = false;
+
+            juce::String name;
+            bool dup = false;
+            const auto label = fxPluginParamLabel ({ beforeTarget, afterOther }, "threshold",
+                                                   &name, &dup);
+            CHECK (name == "Decay");
+            CHECK (dup);
+            CHECK (label == "Vendor / Comp - Decay");
+        }
+
+        // Same plugin exposing two params with the same display name is NOT a
+        // cross-plugin duplicate.
+        {
+            autolane::FxLabelPlugin selfDup;
+            selfDup.pluginLabel = "Reverb";
+            selfDup.isTarget = true;
+            selfDup.parameters = { { "decay", "Decay" }, { "decay2", "Decay" } };
+
+            juce::String name;
+            bool dup = false;
+            const auto label = fxPluginParamLabel ({ selfDup }, "decay", &name, &dup);
+            CHECK (name == "Decay");
+            CHECK_FALSE (dup);
+            CHECK (label == "Decay");
+        }
+
+        // Unique name -> plain parameter name; empty display name falls back to paramID.
+        {
+            juce::String name;
+            bool dup = true;
+            const auto label = fxPluginParamLabel ({ targetPlugin, otherPlugin }, "mix", &name,
+                                                   &dup);
+            CHECK (name == "Mix");
+            CHECK_FALSE (dup);
+            CHECK (label == "Mix");
+        }
+
+        autolane::FxLabelPlugin emptyName;
+        emptyName.pluginLabel = "Reverb";
+        emptyName.isTarget = true;
+        emptyName.parameters = { { "wet", "" } };
+        CHECK (fxPluginParamLabel ({ emptyName }, "wet") == "wet");
+    }
+
+    // Scene/region change invalidates the lane cache (P2-2d follow-up).
+    CHECK_FALSE (sceneChangeInvalidatesLaneCache (2, 2));
+    CHECK (sceneChangeInvalidatesLaneCache (2, 3));
+    CHECK (sceneChangeInvalidatesLaneCache (0, 3));
+}
+
 // P2-1d: all `Auto_*` keys of UX_AUTOMATION §5.1 are in the catalog; RU fits the
 // lane slots (chips, combos, badges, tooltips).
 TEST_CASE ("ui text: automation lane strings fit their slots (P2-1d)")
@@ -14792,8 +15228,30 @@ TEST_CASE ("ui text: automation lane strings fit their slots (P2-1d)")
         TextKey::Auto_PointAdded, TextKey::Auto_PointDeleted, TextKey::Auto_CurveCleared,
         TextKey::Auto_ModeStatus, TextKey::Auto_PointReadout, TextKey::Auto_OrphanIgnored,
         TextKey::Auto_OrphanLane, TextKey::Auto_EmptyLane, TextKey::Auto_RecordingLock,
-        TextKey::Auto_NotPlayingHint, TextKey::Auto_WriteFailed, TextKey::Auto_PassRecorded
+        TextKey::Auto_NotPlayingHint, TextKey::Auto_WriteFailed, TextKey::Auto_PassRecorded,
+        // P2-2d (#40-#49)
+        TextKey::Auto_ParamFx, TextKey::Auto_FxChipTip, TextKey::Auto_FxPickerTitle,
+        TextKey::Auto_FxPickerEmpty, TextKey::Auto_FxRowAutoTip, TextKey::Auto_FxRowWriteTip,
+        TextKey::Auto_MasterPluginNoWrite, TextKey::Auto_FxViewEditor,
+        TextKey::Auto_FxViewAutomation, TextKey::Auto_FxParamsEmpty
     };
+
+    CHECK (uiText (TextKey::Auto_ParamFx, UiLanguage::En) == "FX");
+    CHECK (uiText (TextKey::Auto_ParamFx, UiLanguage::Ru) == "FX");
+    CHECK (uiText (TextKey::Auto_FxChipTip, UiLanguage::En)
+           == "Choose a plugin parameter to automate");
+    CHECK (uiText (TextKey::Auto_FxPickerTitle, UiLanguage::En) == "Automation parameter");
+    CHECK (uiText (TextKey::Auto_FxPickerEmpty, UiLanguage::En)
+           == "No automatable plugin parameters.");
+    CHECK (uiText (TextKey::Auto_FxRowAutoTip, UiLanguage::En)
+           == "Show the automation lane for this parameter");
+    CHECK (uiText (TextKey::Auto_FxRowWriteTip, UiLanguage::En)
+           == "Recording automation for this parameter");
+    CHECK (uiText (TextKey::Auto_MasterPluginNoWrite, UiLanguage::En)
+           == "Master plugin: no write-on-move");
+    CHECK (uiText (TextKey::Auto_FxViewEditor, UiLanguage::En) == "Editor");
+    CHECK (uiText (TextKey::Auto_FxViewAutomation, UiLanguage::En) == "Automation");
+    CHECK (uiText (TextKey::Auto_FxParamsEmpty, UiLanguage::En) == "No automatable parameters.");
 
     for (const auto key : keys)
     {
@@ -14897,15 +15355,46 @@ TEST_CASE ("ui text: automation lane strings fit their slots (P2-1d)")
     CHECK (textWidth (tipFont, tr (TextKey::Auto_LaneHint)) <= 720);
     CHECK (textWidth (tipFont, tr (TextKey::Auto_LaneCloseTip)) <= 360);
     CHECK (textWidth (tipFont, tr (TextKey::Auto_ShapeHandleTip)) <= 360);
+
+    // P2-2d budgets (§5.3): FX chip <= 48 px; view chips <= 84 / <= 100 px at
+    // uiMedium(11); picker/empty texts <= 264 px; new tooltips <= 360 px.
+    const auto fxMedium = brand::uiMedium (11.0f);
+    CHECK (textWidth (fxMedium, tr (TextKey::Auto_ParamFx)) + 16 + 10 <= 48);
+    CHECK (textWidth (fxMedium, tr (TextKey::Auto_FxViewEditor)) + 16 <= 84);
+    CHECK (textWidth (fxMedium, tr (TextKey::Auto_FxViewAutomation)) + 16 <= 100);
+
+    CHECK (textWidth (brand::uiSemiBold (10.0f), tr (TextKey::Auto_FxPickerTitle)) <= 264);
+    CHECK (textWidth (brand::uiRegular (11.0f), tr (TextKey::Auto_FxPickerEmpty)) <= 264);
+    CHECK (textWidth (brand::uiRegular (11.0f), tr (TextKey::Auto_FxParamsEmpty)) <= 264);
+
+    for (const auto key : { TextKey::Auto_FxChipTip, TextKey::Auto_FxRowAutoTip,
+                            TextKey::Auto_FxRowWriteTip, TextKey::Auto_MasterPluginNoWrite })
+    {
+        INFO ("fx tip " << tr (key).toStdString());
+        CHECK (textWidth (tipFont, tr (key)) <= 360);
+        CHECK (containsCyrillic (tr (key)));
+    }
 }
 
 
-// P2-1d (M2): the AUTO badge respects the P3-2 B/FX minimum widths on narrow strips.
+// P2-1d (M2) / P2-2d: the AUTO badge respects the B/FX minimum widths on narrow
+// strips; P2-2d raises the usable badge minimum to 24 px and hides it only on
+// strips narrower than 54 px (24 + 2 + 12 + 2 + 14 = 54).
 TEST_CASE ("mixer layout: AUTO badge keeps B and FX minimums on narrow strips (P2-1d)")
 {
     using namespace rrs::mixer_layout;
 
-    for (const int width : { 38, 46, 50, 60, 70 })
+    CHECK (autoBadgeMinWidth == 24);
+    CHECK (autoBadgeMinStripWidth == 54);
+
+    // P2-2d: one pass end never double-toasts `Auto_PassRecorded` within 300 ms.
+    CHECK (shouldReportPassRecorded (0, 1000));
+    CHECK_FALSE (shouldReportPassRecorded (1000, 1000));
+    CHECK_FALSE (shouldReportPassRecorded (1000, 1100));
+    CHECK_FALSE (shouldReportPassRecorded (1000, 1299));
+    CHECK (shouldReportPassRecorded (1000, 1300));
+
+    for (const int width : { 38, 46, 50 })
     {
         const juce::Rectangle<int> row { 0, 0, width, fxRowHeight };
         const auto layout = layoutTrackFxRow (row);
@@ -14918,40 +15407,45 @@ TEST_CASE ("mixer layout: AUTO badge keeps B and FX minimums on narrow strips (P
         CHECK (layout.bypass.getWidth() == layout.bypassWidth - 2);
         CHECK (layout.fx.getWidth() == layout.fxWidth - 2);
 
-        // The badge is omitted when < 16 px would fit (compact strip), otherwise
-        // 16..34 px allocated.
-        if (width == 38)
-            CHECK (layout.autoBadge.isEmpty());
-        else
-            CHECK_FALSE (layout.autoBadge.isEmpty());
-
-        if (layout.autoWidth > 0)
-        {
-            CHECK (layout.autoWidth >= autoBadgeMinWidth);
-            CHECK (layout.autoWidth <= autoBadgeMaxWidth);
-            CHECK (layout.autoBadge.getWidth() == layout.autoWidth - 2);
-            CHECK (layout.autoBadge.getRight() <= layout.fx.getX());
-        }
-        else
-        {
-            CHECK (layout.autoBadge.isEmpty());
-        }
+        // Strips narrower than 54 px never show the badge (no 16-23 px half-badges).
+        CHECK (layout.autoWidth == 0);
+        CHECK (layout.autoBadge.isEmpty());
 
         // Click zones = drawn rects: inside the row and never overlapping.
         CHECK (layout.fx.getX() >= row.getX());
         CHECK (layout.bypass.getRight() <= row.getRight());
         CHECK (layout.fx.getRight() <= layout.bypass.getX());
-        CHECK ((layout.autoWidth > 0 ? layout.autoWidth + fxRowGap : 0)
-                   + layout.bypassWidth + fxRowGap + layout.fxWidth
-               == width);
+        CHECK (layout.bypassWidth + fxRowGap + layout.fxWidth == width);
     }
 
-    // A wide strip keeps the full 24..34 px badge and the 12..18 px B chip.
-    const auto wide = layoutTrackFxRow ({ 0, 0, 100, fxRowHeight });
-    CHECK (wide.autoWidth == 33);
-    CHECK (wide.bypassWidth == 18);
-    CHECK (wide.fxWidth == 45);
-    CHECK (wide.autoBadge.getWidth() == 31);
-    CHECK (wide.bypass.getWidth() == 16);
-    CHECK (wide.fx.getWidth() == 43);
+    // 54 px (24 + 2 + 12 + 2 + 14): badge visible with B/FX minimums intact.
+    struct Expectation { int width; int autoWidth; int bypassWidth; int fxWidth; };
+    for (const auto& expected : { Expectation { 54, 24, 12, 14 },
+                                  Expectation { 60, 24, 12, 20 },
+                                  Expectation { 61, 24, 12, 21 },
+                                  Expectation { 70, 24, 14, 28 },
+                                  Expectation { 100, 33, 18, 45 } })
+    {
+        const int width = expected.width;
+        const juce::Rectangle<int> row { 0, 0, width, fxRowHeight };
+        const auto layout = layoutTrackFxRow (row);
+        INFO ("fxRow width " << width << " auto " << layout.autoWidth << " bypass "
+                             << layout.bypassWidth << " fx " << layout.fxWidth);
+
+        CHECK (layout.autoWidth == expected.autoWidth);
+        CHECK (layout.bypassWidth == expected.bypassWidth);
+        CHECK (layout.fxWidth == expected.fxWidth);
+        CHECK (layout.autoWidth >= autoBadgeMinWidth);
+        CHECK (layout.bypassWidth >= bypassMinWidth);
+        CHECK (layout.fxWidth >= fxMinWidth);
+        CHECK (layout.autoBadge.getWidth() == layout.autoWidth - 2);
+        CHECK (layout.bypass.getWidth() == layout.bypassWidth - 2);
+        CHECK (layout.fx.getWidth() == layout.fxWidth - 2);
+        CHECK (layout.autoBadge.getRight() <= layout.fx.getX());
+        CHECK (layout.fx.getRight() <= layout.bypass.getX());
+        CHECK (layout.bypass.getRight() <= row.getRight());
+        CHECK (layout.autoWidth + fxRowGap + layout.bypassWidth + fxRowGap
+                   + layout.fxWidth
+               == width);
+    }
 }

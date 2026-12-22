@@ -23,6 +23,7 @@
 #include "AutomationMap.h"
 #include "AutomationModes.h"
 #include "PluginParameterMap.h"
+#include "PluginAutomationTarget.h"
 #include "ConcertRecording.h"
 #include "InputLevels.h"
 #include "InputTrackModel.h"
@@ -1528,18 +1529,12 @@ namespace rrs
         //
         // Limits: at most `pluginparam::maxPoints` (10 000) points per curve. An
         // empty list in `setPluginParameterAutomation` clears the curve.
-        struct PluginParameterTarget
-        {
-            bool master = false;      ///< true = master chain (`trackIndex` ignored)
-            int trackIndex = -1;      ///< 0-based engine track (incl. return/bus tracks)
-            bool builtin = true;      ///< true = BuiltinEffects catalogue; false = hosted external
-            juce::String typeId;      ///< builtin: optional identity check (catalogue id)
-            juce::String vendor;      ///< external: optional identity check (vendor)
-            juce::String name;        ///< external: optional identity check (plugin name)
-            int pluginIndex = 0;      ///< builtin index among builtins OR external ordinal
-            juce::String paramID;     ///< `AutomatableParameter::paramID`
-            int clipIndex = -1;       ///< v1: clip plugins are out of scope; >= 0 is refused
-        };
+        // P2-2d: the target/kind structs live in the pure header
+        // `studio/PluginAutomationTarget.h` (unit-testable codec); the nested
+        // names stay as aliases so existing call sites keep working.
+        using PluginParameterTarget = pluginparam::Target;
+        using AutomationTargetKind = automation::CurveTargetKind;
+        using AutomationCurveTarget = automation::CurveTarget;
 
         /** One automatable parameter of a track/master plugin (native values plus
             the normalised live value). */
@@ -1566,22 +1561,8 @@ namespace rrs
         // belongs to a linked pair is refused (use `pair`, FR-AUT-1); the canonical
         // pair curve is read/written through the pair target. Every point edit is
         // refused while an automation write pass is open.
-        enum class AutomationTargetKind
-        {
-            track,
-            master,
-            pair,
-            plugin   ///< P2-2a: `AutomationCurveTarget::plugin` (points NORMALISED 0..1)
-        };
-
-        struct AutomationCurveTarget
-        {
-            AutomationTargetKind kind = AutomationTargetKind::track;
-            int index = -1;   ///< track index for `track`, link-group index for `pair`; ignored for `master`/`plugin`
-            AutomationParameter parameter = AutomationParameter::Volume;
-            /** Used when `kind == plugin`; `value` in the points is NORMALISED 0..1. */
-            PluginParameterTarget plugin;
-        };
+        // (The kind enum and target struct are aliases of the pure header types —
+        // see the P2-2d note above.)
 
         /** True when the target's parameter exists (false = the lane orphan state:
             the curve is ignored and the lane controls are disabled). */
@@ -1667,6 +1648,46 @@ namespace rrs
         bool setPluginParameterValue (const PluginParameterTarget& target,
                                       float normalisedValue, juce::String& error,
                                       bool persist = true);
+
+        // --- P2-2d: UI readout / persist helpers / mixer badges -------------------
+        //
+        // `formatPluginParameterValue`: the plugin's own `valueToString(native)`
+        // text (native via the parameter's NormalisableRange); empty text, a
+        // non-resolving target or a non-finite value falls back to the normalised
+        // 0..1 with 2 decimals (`0.37`, clamp). Never throws.
+        juce::String formatPluginParameterValue (const PluginParameterTarget& target,
+                                                 float normalisedValue) const;
+
+        /** Native <-> normalised through the parameter's real NormalisableRange
+            (skew/custom lambdas included). Returns false when the target does not
+            resolve. */
+        bool nativeToNormalisedPluginParameter (const PluginParameterTarget& target,
+                                                float nativeValue, float& normalisedOut) const;
+        bool normalisedToNativePluginParameter (const PluginParameterTarget& target,
+                                                float normalisedValue, float& nativeOut) const;
+
+        /** Serializes a resolved target to the stable persisting string
+            (UX_AUTOMATION §2.6): builtin uses the 0-based occurrence among plugins
+            of the same `typeId`, external uses the external ordinal. Empty when the
+            target does not resolve or lacks its paramID. */
+        juce::String serializePluginParameterTarget (const PluginParameterTarget& target) const;
+
+        /** Parses + resolves the persisted target string on the given track/master
+            against the CURRENT chain (builtin: typeId + occurrence among same
+            typeId; external: trimmed case-insensitive vendor + name + ordinal; then
+            the parameter must exist in the automatable catalogue). Returns false on
+            any garbage/unresolved target (no exception, no errors thrown). */
+        bool resolvePersistedPluginParameterTarget (bool master, int trackIndex,
+                                                    const juce::String& persisted,
+                                                    PluginParameterTarget& out) const;
+
+        /** P2-2d mixer badges: true when ANY automatable plugin parameter of the
+            track/master has automation points (curve). */
+        bool hasTrackPluginAutomationCurve (int trackIndex) const;
+        bool hasMasterPluginAutomationCurve() const;
+        /** True while ANY automatable plugin parameter of the track is recording
+            automation (open write pass on a plugin parameter). */
+        bool isAnyTrackPluginParameterRecording (int trackIndex) const;
 
         // --- Automation modes + write-on-move (P2-1b; FR-AUT-3/4/5) ----------------
         //

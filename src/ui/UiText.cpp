@@ -891,6 +891,16 @@ namespace rrs::detail
             case TextKey::Auto_OrphanLane: return "Curve ignored: parameter is missing.";
             case TextKey::Auto_EmptyLane: return "No points. Double-click to add one.";
             case TextKey::Auto_RecordingLock: return "Recording automation - wait for punch-out.";
+            case TextKey::Auto_ParamFx: return "FX";
+            case TextKey::Auto_FxChipTip: return "Choose a plugin parameter to automate";
+            case TextKey::Auto_FxPickerTitle: return "Automation parameter";
+            case TextKey::Auto_FxPickerEmpty: return "No automatable plugin parameters.";
+            case TextKey::Auto_FxRowAutoTip: return "Show the automation lane for this parameter";
+            case TextKey::Auto_FxRowWriteTip: return "Recording automation for this parameter";
+            case TextKey::Auto_MasterPluginNoWrite: return "Master plugin: no write-on-move";
+            case TextKey::Auto_FxViewEditor: return "Editor";
+            case TextKey::Auto_FxViewAutomation: return "Automation";
+            case TextKey::Auto_FxParamsEmpty: return "No automatable parameters.";
         }
 
         return "";
