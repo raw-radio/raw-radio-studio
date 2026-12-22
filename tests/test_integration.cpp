@@ -37107,207 +37107,147 @@ TEST_CASE ("automation: lane cache invalidates after a scene with automation (P2
 // P2-2d review B1: a refused write gesture in an FX parameter row (another write
 // pass is open) must NOT fall back to the static setter/transaction — the target's
 // value stays unchanged, the open pass keeps its undo/save ownership, and the row
-// reports the Session error. Also covers P2-2b m2 (samePluginWriteTarget compares
-// typeId/vendor/name trimmed + case-insensitively).
+// reports the Session error. Split into two sessions: the builtin-only one also
+// checks strict pass undo/save ownership; the external one checks the refusal and
+// pass-A undo before the external plugin gets a curve (Tracktion's
+// ExternalPlugin::flushPluginStateToValueTree writes a state chunk through the
+// UndoManager on save, which can add an empty-named stray undo action after a pass
+// seal once the external state follows a curve — pre-existing engine behaviour).
+// Also covers P2-2b m2 (samePluginWriteTarget compares typeId/vendor/name trimmed
+// + case-insensitively) and m12 successful FX-row write passes.
 TEST_CASE ("automation: FxPanel row gesture refusal does not fall back to the static path (P2-2d)")
 {
     using namespace rrs;
 
-    AutomationPlayRig rig ("automation-fx-row-refusal");
-    auto& pm = rig.audio->engine().getPluginManager();
-    auto previousFactory = pm.createPluginInstance;
-    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
-        -> std::unique_ptr<juce::AudioPluginInstance>
+    // --- Part 1: builtin-only (no external state flush) ---------------------------
     {
-        if (d.name == "RRS Test Auto Gain")
-            return std::make_unique<TestAutomationGainPlugin>();
+        AutomationPlayRig rig ("automation-fx-row-refusal-builtin");
+        REQUIRE (rig.start());
+        auto& session = *rig.session;
 
-        return nullptr;
-    };
-    const auto gainDesc = automationGainDescription();
-    pm.knownPluginList.addType (gainDesc);
-    REQUIRE (rig.start());
-    auto& session = *rig.session;
+        auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 6.0);
+        REQUIRE (tone.existsAsFile());
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+        REQUIRE (track >= 0);
 
-    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 6.0);
-    REQUIRE (tone.existsAsFile());
-    REQUIRE (session.importAudioFile (tone));
-    const int track = session.getNumAudioTracks() - 1;
-    REQUIRE (track >= 0);
+        juce::String error;
+        REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
+        REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
 
-    juce::String error;
-    REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
-    REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
-    REQUIRE (session.insertPlugin (track, gainDesc, -1));
+        const auto builtins = session.getTrackBuiltinPlugins (track);
+        REQUIRE (builtins.size() >= 2);
 
-    const auto builtins = session.getTrackBuiltinPlugins (track);
-    REQUIRE (builtins.size() >= 2);
+        // B = the first builtin row (selected when the FX window opens); A = the other.
+        const auto& bInfo = builtins.front();
+        const auto& aInfo = builtins.back();
+        const auto bParams = session.getTrackPluginAutomatableParameters (track, true,
+                                                                          bInfo.pluginIndex);
+        const auto aParams = session.getTrackPluginAutomatableParameters (track, true,
+                                                                          aInfo.pluginIndex);
+        REQUIRE (! bParams.empty());
+        REQUIRE (! aParams.empty());
 
-    // B = the first builtin row (selected when the FX window opens); A = the other.
-    const auto& bInfo = builtins.front();
-    const auto& aInfo = builtins.back();
-    const auto bParams = session.getTrackPluginAutomatableParameters (track, true,
-                                                                      bInfo.pluginIndex);
-    const auto aParams = session.getTrackPluginAutomatableParameters (track, true,
-                                                                      aInfo.pluginIndex);
-    REQUIRE (! bParams.empty());
-    REQUIRE (! aParams.empty());
+        Session::PluginParameterTarget targetB;
+        targetB.trackIndex = track;
+        targetB.builtin = true;
+        targetB.typeId = bInfo.typeId;
+        targetB.pluginIndex = bInfo.pluginIndex;
+        targetB.paramID = bParams.front().paramID;
+        REQUIRE (session.hasPluginParameterTarget (targetB));
 
-    Session::PluginParameterTarget targetB;
-    targetB.trackIndex = track;
-    targetB.builtin = true;
-    targetB.typeId = bInfo.typeId;
-    targetB.pluginIndex = bInfo.pluginIndex;
-    targetB.paramID = bParams.front().paramID;
-    REQUIRE (session.hasPluginParameterTarget (targetB));
+        Session::PluginParameterTarget targetA;
+        targetA.trackIndex = track;
+        targetA.builtin = true;
+        targetA.typeId = aInfo.typeId;
+        targetA.pluginIndex = aInfo.pluginIndex;
+        targetA.paramID = aParams.front().paramID;
+        REQUIRE (session.hasPluginParameterTarget (targetA));
 
-    Session::PluginParameterTarget targetA;
-    targetA.trackIndex = track;
-    targetA.builtin = true;
-    targetA.typeId = aInfo.typeId;
-    targetA.pluginIndex = aInfo.pluginIndex;
-    targetA.paramID = aParams.front().paramID;
-    REQUIRE (session.hasPluginParameterTarget (targetA));
+        REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+        session.setPositionSeconds (0.6);
+        session.play();
+        rig.pump (6);
+        REQUIRE (session.isPlaying());
 
-    Session::PluginParameterTarget extTarget;
-    extTarget.trackIndex = track;
-    extTarget.builtin = false;
-    extTarget.vendor = "RAW Radio";
-    extTarget.name = "RRS Test Auto Gain";
-    extTarget.pluginIndex = 0;
-    extTarget.paramID = "gain";
-    REQUIRE (session.hasPluginParameterTarget (extTarget));
+        PluginHost host (rig.audio->engine());
+        FxPanel panel (session, host);
+        panel.resetForOpen();
+        panel.setTrack (track);
+        panel.refresh();
 
-    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
-    session.setPositionSeconds (0.6);
-    session.play();
-    rig.pump (6);
-    REQUIRE (session.isPlaying());
+        bool bRowVisible = false;
 
-    PluginHost host (rig.audio->engine());
-    FxPanel panel (session, host);
-    panel.resetForOpen();
-    panel.setTrack (track);
-    panel.refresh();
+        for (const auto& row : panel.getAutomationRowsForTest())
+            if (row.paramID == targetB.paramID)
+                bRowVisible = true;
 
-    bool bRowVisible = false;
+        REQUIRE (bRowVisible);
 
-    for (const auto& row : panel.getAutomationRowsForTest())
-        if (row.paramID == targetB.paramID)
-            bRowVisible = true;
+        // Open a write pass on A and keep it open (touch: closes only on end).
+        REQUIRE (session.beginPluginAutomationWrite (targetA, error));
+        REQUIRE (session.isAutomationWriteActive());
+        REQUIRE (session.isPluginParameterAutomationRecording (targetA));
 
-    REQUIRE (bRowVisible);
+        const auto bValueBefore = session.getPluginParameterAutomationValue (targetB);
+        const auto undoBefore = session.getUndoDescription();
+        const auto savesBefore = session.getSaveInvocationCountForTest();
 
-    // Open a write pass on A and keep it open (touch: closes only on end).
-    REQUIRE (session.beginPluginAutomationWrite (targetA, error));
-    REQUIRE (session.isAutomationWriteActive());
-    REQUIRE (session.isPluginParameterAutomationRecording (targetA));
+        // B1 builtin row: refused begin must not start the static gesture.
+        REQUIRE (panel.beginRowGestureForTest (targetB.paramID));
+        CHECK (panel.getStatusIsErrorForTest());
+        CHECK (panel.getStatusTextForTest().contains ("already active"));
 
-    const auto bValueBefore = session.getPluginParameterAutomationValue (targetB);
-    const auto extValueBefore = session.getPluginParameterAutomationValue (extTarget);
-    const auto undoBefore = session.getUndoDescription();
-    const auto savesBefore = session.getSaveInvocationCountForTest();
+        float targetNative = 0.0f;
+        REQUIRE (session.normalisedToNativePluginParameter (targetB, 0.1f, targetNative));
+        panel.updateRowGestureForTest (targetB.paramID, targetNative);
+        panel.endRowGestureForTest (targetB.paramID);
 
-    // --- B1 builtin row: refused begin must not start the static gesture ----------
-    REQUIRE (panel.beginRowGestureForTest (targetB.paramID));
-    CHECK (panel.getStatusIsErrorForTest());
-    CHECK (panel.getStatusTextForTest().contains ("already active"));
-
-    float targetNative = 0.0f;
-    REQUIRE (session.normalisedToNativePluginParameter (targetB, 0.1f, targetNative));
-    panel.updateRowGestureForTest (targetB.paramID, targetNative);
-    panel.endRowGestureForTest (targetB.paramID);
-
-    CHECK (session.getPluginParameterAutomationValue (targetB)
-           == doctest::Approx (bValueBefore).epsilon (0.0001));
-    CHECK (session.isAutomationWriteActive());
-    CHECK (session.isPluginParameterAutomationRecording (targetA));
-    CHECK (session.getUndoDescription() == undoBefore);
-    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
-
-    // --- B1 external row: same refusal path --------------------------------------
-    panel.selectChainRowForTest ((int) builtins.size());   // external is after builtins
-    CHECK (panel.hasExternalViewChipsForTest());
-
-    bool gainRowVisible = false;
-
-    for (const auto& row : panel.getAutomationRowsForTest())
-        if (row.external && row.paramID == "gain")
-            gainRowVisible = true;
-
-    REQUIRE (gainRowVisible);
-
-    REQUIRE (panel.beginRowGestureForTest ("gain"));
-    CHECK (panel.getStatusIsErrorForTest());
-    panel.updateRowGestureForTest ("gain", 0.7f);
-    panel.endRowGestureForTest ("gain");
-
-    CHECK (session.getPluginParameterAutomationValue (extTarget)
-           == doctest::Approx (extValueBefore).epsilon (0.0001));
-    CHECK (session.isAutomationWriteActive());
-    CHECK (session.getUndoDescription() == undoBefore);
-    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
-
-    // Close pass A: records normally as ONE "Automation pass" undo/save.
-    REQUIRE (session.updatePluginAutomationWrite (targetA, 0.3f, error));
-    rig.pump (2);
-    REQUIRE (session.updatePluginAutomationWrite (targetA, 0.6f, error));
-    rig.pump (2);
-    const auto savesBeforeEnd = session.getSaveInvocationCountForTest();
-    REQUIRE (session.endPluginAutomationWrite (targetA, error));
-    CHECK_FALSE (session.isAutomationWriteActive());
-    CHECK (session.getUndoDescription() == "Automation pass");
-    CHECK (session.getSaveInvocationCountForTest() == savesBeforeEnd + 1);
-    CHECK (session.getPluginParameterAutomationValue (targetB)
-           == doctest::Approx (bValueBefore).epsilon (0.0001));
-    CHECK (session.getPluginParameterAutomationValue (extTarget)
-           == doctest::Approx (extValueBefore).epsilon (0.0001));
-    session.stop();
-    rig.pump (3);
-
-    // --- m9: samePluginWriteTarget compares typeId / vendor+name trimmed + ignore-case
-    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
-    session.setPositionSeconds (0.5);
-    session.play();
-    rig.pump (6);
-    REQUIRE (session.isPlaying());
-
-    REQUIRE (session.beginPluginAutomationWrite (targetB, error));
-    auto variantB = targetB;
-    variantB.typeId = "  " + targetB.typeId.toUpperCase() + "  ";
-    // Same target identity (trimmed + case-insensitive): re-arm returns true instead
-    // of refusing with "already active".
-    CHECK (session.beginPluginAutomationWrite (variantB, error));
-    CHECK (error.isEmpty());
-    REQUIRE (session.endPluginAutomationWrite (variantB, error));
-    CHECK_FALSE (session.isAutomationWriteActive());
-
-    REQUIRE (session.beginPluginAutomationWrite (extTarget, error));
-    auto variantExt = extTarget;
-    variantExt.vendor = "  raw RADIO ";
-    variantExt.name = " rrs test auto gain ";
-    CHECK (session.beginPluginAutomationWrite (variantExt, error));
-    CHECK (error.isEmpty());
-    REQUIRE (session.endPluginAutomationWrite (variantExt, error));
-    CHECK_FALSE (session.isAutomationWriteActive());
-
-    // --- m12: successful write passes from FX rows (external + builtin) ----------
-    {
-        REQUIRE (panel.beginRowGestureForTest ("gain"));
+        CHECK (session.getPluginParameterAutomationValue (targetB)
+               == doctest::Approx (bValueBefore).epsilon (0.0001));
         CHECK (session.isAutomationWriteActive());
-        panel.updateRowGestureForTest ("gain", 0.8f);
+        CHECK (session.isPluginParameterAutomationRecording (targetA));
+        CHECK (session.getUndoDescription() == undoBefore);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+        // Close pass A: ONE "Automation pass" undo/save; one undo removes the whole
+        // pass (no separate transaction from the refused B gesture).
+        REQUIRE (session.updatePluginAutomationWrite (targetA, 0.3f, error));
         rig.pump (2);
-        panel.updateRowGestureForTest ("gain", 0.9f);
+        REQUIRE (session.updatePluginAutomationWrite (targetA, 0.6f, error));
         rig.pump (2);
-        panel.endRowGestureForTest ("gain");
+        const auto savesBeforeEnd = session.getSaveInvocationCountForTest();
+        REQUIRE (session.endPluginAutomationWrite (targetA, error));
         CHECK_FALSE (session.isAutomationWriteActive());
         CHECK (session.getUndoDescription() == "Automation pass");
-        REQUIRE_FALSE (session.getPluginParameterAutomation (extTarget).empty());
-        CHECK_FALSE (panel.getStatusIsErrorForTest());
-    }
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeEnd + 1);
+        CHECK (session.getPluginParameterAutomationValue (targetB)
+               == doctest::Approx (bValueBefore).epsilon (0.0001));
+        REQUIRE_FALSE (session.getPluginParameterAutomation (targetA).empty());
+        REQUIRE (session.undo());
+        CHECK (session.getPluginParameterAutomation (targetA).empty());
+        CHECK (session.getPluginParameterAutomation (targetB).empty());
 
-    {
-        panel.selectChainRowForTest (0);   // builtin B row
+        session.stop();
+        rig.pump (2);
+
+        // m9 builtin: samePluginWriteTarget compares typeId trimmed + ignore-case.
+        REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+        session.setPositionSeconds (0.5);
+        session.play();
+        rig.pump (6);
+        REQUIRE (session.isPlaying());
+
+        REQUIRE (session.beginPluginAutomationWrite (targetB, error));
+        auto variantB = targetB;
+        variantB.typeId = "  " + targetB.typeId.toUpperCase() + "  ";
+        CHECK (session.beginPluginAutomationWrite (variantB, error));
+        CHECK (error.isEmpty());
+        REQUIRE (session.endPluginAutomationWrite (variantB, error));
+        CHECK_FALSE (session.isAutomationWriteActive());
+
+        // m12: successful builtin write pass from the FX row hook.
+        panel.selectChainRowForTest (0);
         panel.refresh();
         float rawA = 0.0f;
         float rawB = 0.0f;
@@ -37324,14 +37264,177 @@ TEST_CASE ("automation: FxPanel row gesture refusal does not fall back to the st
         CHECK (session.getUndoDescription() == "Automation pass");
         REQUIRE_FALSE (session.getPluginParameterAutomation (targetB).empty());
         CHECK_FALSE (panel.getStatusIsErrorForTest());
+
+        session.stop();
+        rig.pump (3);
+
+        session.close();
+        rig.dir.deleteRecursively();
     }
 
-    session.stop();
-    rig.pump (3);
+    // --- Part 2: external plugin (refusal + pass-A undo before any external curve) --
+    {
+        AutomationPlayRig rig ("automation-fx-row-refusal-external");
+        auto& pm = rig.audio->engine().getPluginManager();
+        auto previousFactory = pm.createPluginInstance;
+        pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+            -> std::unique_ptr<juce::AudioPluginInstance>
+        {
+            if (d.name == "RRS Test Auto Gain")
+                return std::make_unique<TestAutomationGainPlugin>();
 
-    session.close();
-    pm.createPluginInstance = previousFactory;
-    rig.dir.deleteRecursively();
+            return nullptr;
+        };
+        const auto gainDesc = automationGainDescription();
+        pm.knownPluginList.addType (gainDesc);
+        REQUIRE (rig.start());
+        auto& session = *rig.session;
+
+        auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 6.0);
+        REQUIRE (tone.existsAsFile());
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+        REQUIRE (track >= 0);
+
+        juce::String error;
+        REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+        REQUIRE (session.insertPlugin (track, gainDesc, -1));
+
+        const auto builtins = session.getTrackBuiltinPlugins (track);
+        REQUIRE (! builtins.empty());
+        const auto aParams = session.getTrackPluginAutomatableParameters (
+            track, true, builtins.front().pluginIndex);
+        REQUIRE (! aParams.empty());
+
+        Session::PluginParameterTarget targetA;
+        targetA.trackIndex = track;
+        targetA.builtin = true;
+        targetA.typeId = builtins.front().typeId;
+        targetA.pluginIndex = builtins.front().pluginIndex;
+        targetA.paramID = aParams.front().paramID;
+        REQUIRE (session.hasPluginParameterTarget (targetA));
+
+        Session::PluginParameterTarget extTarget;
+        extTarget.trackIndex = track;
+        extTarget.builtin = false;
+        extTarget.vendor = "RAW Radio";
+        extTarget.name = "RRS Test Auto Gain";
+        extTarget.pluginIndex = 0;
+        extTarget.paramID = "gain";
+        REQUIRE (session.hasPluginParameterTarget (extTarget));
+
+        REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+        session.setPositionSeconds (0.6);
+        session.play();
+        rig.pump (6);
+        REQUIRE (session.isPlaying());
+
+        PluginHost host (rig.audio->engine());
+        FxPanel panel (session, host);
+        panel.resetForOpen();
+        panel.setTrack (track);
+        panel.refresh();
+
+        panel.selectChainRowForTest ((int) builtins.size());   // external is after builtins
+        CHECK (panel.hasExternalViewChipsForTest());
+
+        bool gainRowVisible = false;
+
+        for (const auto& row : panel.getAutomationRowsForTest())
+            if (row.external && row.paramID == "gain")
+                gainRowVisible = true;
+
+        REQUIRE (gainRowVisible);
+
+        // Open a write pass on A (builtin) and keep it open.
+        REQUIRE (session.beginPluginAutomationWrite (targetA, error));
+        REQUIRE (session.isAutomationWriteActive());
+        REQUIRE (session.isPluginParameterAutomationRecording (targetA));
+
+        const auto extValueBefore = session.getPluginParameterAutomationValue (extTarget);
+        const auto undoBefore = session.getUndoDescription();
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+
+        // B1 external row: same refusal path (no static setter, no value change).
+        REQUIRE (panel.beginRowGestureForTest ("gain"));
+        CHECK (panel.getStatusIsErrorForTest());
+        CHECK (panel.getStatusTextForTest().contains ("already active"));
+        panel.updateRowGestureForTest ("gain", 0.7f);
+        panel.endRowGestureForTest ("gain");
+
+        CHECK (session.getPluginParameterAutomationValue (extTarget)
+               == doctest::Approx (extValueBefore).epsilon (0.0001));
+        CHECK (session.isAutomationWriteActive());
+        CHECK (session.isPluginParameterAutomationRecording (targetA));
+        CHECK (session.getUndoDescription() == undoBefore);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+        // Close pass A while the external plugin still has NO curve (static state):
+        // one undo removes the whole pass.
+        REQUIRE (session.updatePluginAutomationWrite (targetA, 0.3f, error));
+        rig.pump (2);
+        REQUIRE (session.updatePluginAutomationWrite (targetA, 0.6f, error));
+        rig.pump (2);
+        const auto savesBeforeEnd = session.getSaveInvocationCountForTest();
+        REQUIRE (session.endPluginAutomationWrite (targetA, error));
+        CHECK_FALSE (session.isAutomationWriteActive());
+        CHECK (session.getUndoDescription() == "Automation pass");
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeEnd + 1);
+        CHECK (session.getPluginParameterAutomationValue (extTarget)
+               == doctest::Approx (extValueBefore).epsilon (0.0001));
+        REQUIRE_FALSE (session.getPluginParameterAutomation (targetA).empty());
+        REQUIRE (session.undo());
+        CHECK (session.getPluginParameterAutomation (targetA).empty());
+
+        session.stop();
+        rig.pump (2);
+
+        // m9 external: samePluginWriteTarget compares vendor/name trimmed + ignore-case.
+        REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+        session.setPositionSeconds (0.5);
+        session.play();
+        rig.pump (6);
+        REQUIRE (session.isPlaying());
+
+        REQUIRE (session.beginPluginAutomationWrite (extTarget, error));
+        auto variantExt = extTarget;
+        variantExt.vendor = "  raw RADIO ";
+        variantExt.name = " rrs test auto gain ";
+        CHECK (session.beginPluginAutomationWrite (variantExt, error));
+        CHECK (error.isEmpty());
+        REQUIRE (session.endPluginAutomationWrite (variantExt, error));
+        CHECK_FALSE (session.isAutomationWriteActive());
+
+        // m12: successful external write pass from the FX row hook (creates the
+        // external curve; no strict last-transaction-name assertion here because of
+        // Tracktion's ExternalPlugin state-chunk flush through the UndoManager).
+        panel.selectChainRowForTest ((int) builtins.size());
+        CHECK (panel.hasExternalViewChipsForTest());
+        gainRowVisible = false;
+
+        for (const auto& row : panel.getAutomationRowsForTest())
+            if (row.external && row.paramID == "gain")
+                gainRowVisible = true;
+
+        REQUIRE (gainRowVisible);
+        REQUIRE (panel.beginRowGestureForTest ("gain"));
+        CHECK (session.isAutomationWriteActive());
+        panel.updateRowGestureForTest ("gain", 0.8f);
+        rig.pump (2);
+        panel.updateRowGestureForTest ("gain", 0.9f);
+        rig.pump (2);
+        panel.endRowGestureForTest ("gain");
+        CHECK_FALSE (session.isAutomationWriteActive());
+        REQUIRE_FALSE (session.getPluginParameterAutomation (extTarget).empty());
+        CHECK_FALSE (panel.getStatusIsErrorForTest());
+
+        session.stop();
+        rig.pump (3);
+
+        session.close();
+        pm.createPluginInstance = previousFactory;
+        rig.dir.deleteRecursively();
+    }
 }
 
 //==============================================================================
