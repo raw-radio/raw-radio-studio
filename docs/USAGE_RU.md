@@ -1186,11 +1186,13 @@ external: вставка/удаление, перемещение **Up**/**Down*
 мастер-плагинов — 16** (`AudioEngine::getEditLimits` → `maxNumMasterPlugins = 16`); системные
 вставки (монитор-лимитер, level meter, live loudness meter) защищены от удаления и bypass.
 
-- **Live LUFS-метры:** на мастер-стрипе — **LUFS-I**, **LUFS-S**, **TP**, **LRA** (движковый
-  EBU R128 `te::LoudnessMeter` в pass-through плагине `LoudnessMeterPlugin`) и **GR** лимитера;
-  кнопка **Reset meter** сбрасывает integrated. Метр вставляется при открытии сессии **без
-  undo**, не пишется в рецепты/сцены/отчёт и **bypass в офлайн-рендере** (уровень доставки
-  задаёт mastering-нормализация). Нет доступных чтений — `--.-`/`-inf`.
+- **Live LUFS-метры:** на мастер-стрипе — **LUFS-I**, **LUFS-S**, **LUFS-M**, **TP**, **LRA**
+  (движковый EBU R128 `te::LoudnessMeter` в pass-through плагине `LoudnessMeterPlugin`) и **GR**
+  лимитера; кнопка **Reset meter** сбрасывает integrated. Строка **LUFS-M** (моментальный замер,
+  ключ `Master_MeterMomentary`, блок 45 px = 5×9) добавлена в P4-1 (merge `efd5a36`; в
+  установленную сборку `f52f156` не входит); невалидное значение — `--.-`. Метр вставляется при
+  открытии сессии **без undo**, не пишется в рецепты/сцены/отчёт и **bypass в офлайн-рендере**
+  (уровень доставки задаёт mastering-нормализация). Нет доступных чтений — `--.-`/`-inf`.
 - **Bypass:** per-plugin `enabled` в данных микса (кнопка `Bypass`/`Enable`, бейдж `BYP`),
   временный monitoring bypass — чипы `B`/`FX BYP` и баннер `MONITOR BYPASS - not in render`
   (см. §13/§15).
@@ -1240,6 +1242,19 @@ external: вставка/удаление, перемещение **Up**/**Down*
   external хранятся в двух списках (Up/Down не смешивает их — статус `Fx_MoveBlocked`:
   `Built-in and external plugins keep separate chains in the master list.`).
 - **Чек-лист приёмки P3:** [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md).
+
+**Отчёт рендера и фоновый замер (P4-1, доставлено merge `efd5a36`; в установленную сборку
+`f52f156` не входит):** после экспорта рядом с WAV лежит `<name>.report.json` — `ok`,
+`measured`, `targets`, `masterChain` (теперь с полем **`version`** у каждого плагина: версия
+внешнего плагина или версия студии для built-in; `"unknown"`, если плагин версию не отдаёт;
+системные плагины в цепь не входят), `studioVersion`, `utcDate`, `scope`/`region`/`scene`.
+Замер и запись отчёта идут **в фоне** (окно не блокируется; стадии `rendering` → `measuring` →
+`done`), а пара WAV+отчёт устанавливается в `studio/Renders/` атомарно — конечные файлы
+появляются только после готовности отчёта. **Если замер не удался:** WAV всё равно валиден,
+отчёт содержит `"ok": false`, `"measured": null` и `measureError` с текстом ошибки (молчаливого
+пропуска больше нет); завершение сообщает неуспех. Отмена во время рендера/замера удаляет
+временные файлы, оставляет прежний файл нетронутым и возвращает метроном. A/B против эталона —
+следующий пакет (P4-3); dither по умолчанию выключен (`targets.dither`).
 
 ---
 

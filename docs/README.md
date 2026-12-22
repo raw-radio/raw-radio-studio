@@ -135,6 +135,9 @@ licensing/corresponding-source section).
   2a plugin-parameter core — delivered merge `a666dee`; 1e/2b/2c/2d pending; dmg/install DONE
   (devops, 2026-12-21): build `f52f156` (P2 1a–1d installed) — dmg `3335bcd6…` 15 024 934 B,
   binary `51fd6e04…` 32 420 704 B — installed — awaiting owner acceptance).
+- [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) — manual acceptance checklist for P4 (P4-1 master
+  meter LUFS-M and background render report — delivered merge `efd5a36`; P4-2/P4-3/P4-4 pending;
+  not in the installed build `f52f156`).
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).

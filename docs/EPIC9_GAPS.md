@@ -3109,6 +3109,40 @@ duplicated logic in `planPlugin`; all documented here.
   §8 row, §8.1), [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) §4e `[2-2d]`; [`STUDIO_SPEC.md`](STUDIO_SPEC.md)
   §3.12/§3.9 (1.28.0); [`USAGE.md`](USAGE.md) / [`USAGE_RU.md`](USAGE_RU.md); [`MIXING_GUIDE.md`](MIXING_GUIDE.md) §7.
 
+### 5.4z9 P2-2 review dedup — **delivered (refactor, no behaviour change; merge `0c91e0c`, 2026-12-23)**
+
+> **Status (2026-12-23): delivered in `main`.** Branch `refactor/p2-2-dedup` from `main` `584ca0c`:
+> `26c772c` (`refactor(studio): P2-2 review dedup — curve/identity helpers, plugin curve IO,
+> lane UI helpers, dead code and test fixtures`) + fix `330ea2e` → **merged `0c91e0c`**
+> (`merge: P2-2 dedup — shared curve match/identity/readout helpers, dead code and test fixtures`;
+> `--no-ff --signoff`; **14 files**, new `src/studio/AutomationCurveMatch.h`). Review
+> `code-reviewer`: **`approve with comments`** (no blockers/majors); minors m1–m5 closed by
+> `330ea2e` (pointwise `removeType` in the test fixture, two `addType` restored, negative persist
+> checks, removal of the P2-1b stub test, `INFO` before `REQUIRE`). **ASan gate on `330ea2e`:**
+> **12/12**, `449.78 s` (105); unit **244 / 183 172**; targeted: `automation:*` 37/2 012,
+> `fx panel*` 2/174, `automation fx picker:*` 1/39, `mix recipe v5:*` 5/368,
+> `plugin transfer*` 13/462; Mac fast-set 3/3; `--i18n` OK; `add_test=12`. **Behaviour unchanged.**
+
+- **What went in:** **D1** `AutomationCurveMatch.h` — `curvesMatch` + policies
+  `CurveTolerance::apiNoOp {1e-9, 1e-6, 1e-6}` and `recipeNoOp {1e-9, 1e-4, 1e-4}`, 5 call sites
+  replaced, comment in `Session.cpp` fixed; **D2** `readPluginCurve`/`writePluginCurve`
+  (4 reads + 2 writes); **D3** `pluginparam::sameIdentity`/`sameBuiltinIdentity`/
+  `sameExternalIdentity`, caseSensitive for recipes, master/track branches of
+  `resolvePluginForAutomation` unified; **D5** `pluginHasActiveAutomationCurve`/
+  `listHasActiveAutomationCurve`, `getPluginAutomatableParameters` (semantics of
+  `isAnyTrackPluginParameterRecording` kept + comment); **D7** `MainComponent::showAutomationLane`/
+  `laneRecordingNow`; **D8** `pluginRefName` → `fxwin::externalLabel`; **D9**
+  `readoutQuantum=1e-4`/`quantiseNormalised`; dead code removed (`paramSettingName`/
+  `paramFromSetting`, `selectedParamIsMasterPlugin`, `endRowGestureFor`, `rowGestureStart`,
+  `hasRows`; `persistedTargetFor`/`fillTargetFromPersisted` wired into the Session
+  serialize/resolve); test fixtures T1–T5 (`ScopedTestAutomationGainPlugin`,
+  `instrumentDescription`/`installTestGainInstrument`, `parseRecipeOrFail`, dedup of `ui text`/
+  lane-edits).
+- **Open follow-ups:** D4 (single v5 validation), D6 (`collectAutomatablePluginTargets`), D10/D11,
+  T7 (target builders), T8 (rig), m10/paint cache, UI tests from 2d (§5.4z8).
+- **Docs/checklist:** [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) unchanged (no behaviour change);
+  [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.24/§1.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -3191,18 +3225,53 @@ duplicated logic in `planPlugin`; all documented here.
 > **Status (2026-12-15): render + report delivered, A/B open.** What landed (mastering render, report,
 > `--measure`, master built-ins, range/stems/multitrack export) is §5.4k; the review verdict and gate 2
 > for those packages are not recorded yet.
+>
+> **Status update (2026-12-23) — P4-1 delivered (merge `efd5a36`, FR-MST-1/6/7).** Branch
+> `feat/p4-1-meter-report` from `main` `0c91e0c`: `db548c0` (`feat(studio): P4-1 master LUFS-M
+> meter, report plugin versions and background render measurement`) + `c6f3813` (review fixes) +
+> `bd0a231` (test minors) → **merged `efd5a36`** (`merge: P4-1 master meter LUFS-M and background
+> render report`; 13 files; new `src/studio/RenderReport.{h,cpp}`). Review: round 1 `approve with
+> comments` on `db548c0` → fix `c6f3813` → delta review `approve with comments` → test minors
+> `bd0a231`. Gate: ASan on `c6f3813` **12/12 `454.67 s`**; on the final `bd0a231` **12/12
+> `457.68 s`** (105; incremental build). Numbers: unit **246 / 183 268**; Release targeted
+> **103/103 (5 043)**, incl. `mastering render*` **7/7 (168)**; Mac fast-set 3/3; `--i18n` OK;
+> `add_test=12`. **Delivered:** **LUFS-M** — 5th row of the master meter (I/S/M/TP/LRA), a 45 px
+> block (5×9) in `MixerLayout`, `formatMomentaryLufs` (`--.-` when invalid), key
+> `Master_MeterMomentary` (EN/RU `LUFS-M`); **`masterChain[].version`** — external
+> `te::ExternalPlugin::desc.version`, builtin `RAW_RADIO_STUDIO_VERSION` (studio version), fallback
+> `"unknown"`, system plugins (`rrsMonitorLimiter`/`rrsLoudnessMeter`/`level`) still excluded,
+> versions passed into CMake targets; **background measurement/report** — render to a temp WAV →
+> worker thread (not detached, joined in `~Handle`/`cancelAndWait`) reads the WAV through
+> `te::LoudnessMeter`, report to a temp JSON + atomic rename; the WAV replaces the destination
+> atomically only after the report is ready; `Handle::getStage()`
+> (`rendering/measuring/done/cancelled/failed`), `getReportProgress()`, `cancelAndWait()`; on a
+> **measurement error** the WAV is valid, the report has `ok:false`, `measured:null`,
+> `measureError:<text>`, callback `success=false`; on success `ok:true` (additive); test hooks only
+> under `RRS_STUDIO_TEST_HOOKS`. **Review fixes closed:** transactional pair install of WAV+report
+> (`render_report::installPairAtomically`: preflight, backup `*.bak-<uuid>`, rollback, backup
+> deletion on success), Windows fallback backup/move/restore, `WavExport.h` comments on
+> `cancel()`/`getReportProgress()`, liveness (`alive` only in `~Handle`, `cancel()` →
+> `cancelRequested`; a cancel while the Handle is alive delivers completion and restores the
+> metronome), `RenderTestHooksCleanup` (RAII), tests (cancel in engine-render, repeated
+> `cancelAndWait`, report-install rollback, raw `"measured": null`, preflight/rollback unit), UI
+> budget 220 px. **P4 status:** P4-1 delivered; next **P4-2** (render scope/CLI flags/progress+
+> Cancel/±1 ms/NFC), **P4-3** A/B, **P4-4** −13.5 LUFS/mastering UI/VST/docs. Installed build
+> `f52f156` unchanged; dmg — after P4 / owner decision. Follow-ups: m2 stale `WavExport.h` comment
+> (in P4-2), m4 error paths of `installAtomically` (P4-2/next package), m6 crash between the two
+> renames (`.bak-*` remains — known limitation); the Windows branch was not built/tested (POSIX
+> only).
 
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R6-1 — master LUFS/TP meter (EBU R128) | FR-MM-9, **FR-MST-1**, NFR-MST-1 | **partial** — the engine's `te::LoudnessMeter` measures a rendered file (`WavExport::measureFile`, `--measure <file.wav>`, `.report.json` `measured{integratedLufs,truePeakDb,samplePeakDb}`); **no live meter** on the master strip (§5.4k) |
-| R6-2 — render with LUFS normalisation / true-peak limit | FR-MM-10, **FR-MST-2** | **delivered** — `WavExport::Mastering` → `Renderer::Parameters` (`shouldNormaliseByLUFS`, `normaliseToLevelDb` −13.5, `limitTruePeak`, `truePeakCeilingDb` −1.0, `ditheringEnabled`); `limitTruePeak` = gain hold-back, not a limiter; CLI `--normalise-lufs` / `--true-peak` / `--plain-render`; GUI session/region export uses `defaultMastering()` (`adb74ea`) |
+| R6-1 — master LUFS/TP meter (EBU R128) | FR-MM-9, **FR-MST-1**, NFR-MST-1 | **delivered (live meter) — P3-2 + P4-1** — live master meter **LUFS-I / LUFS-S / LUFS-M / TP / LRA** + limiter GR (`LoudnessMeterPlugin`, `te::LoudnessMeter`; §5.4u) with the P4-1 **LUFS-M** 5th row (`Master_MeterMomentary`, `formatMomentaryLufs`, 45 px block in `MixerLayout`); rendered-file measurement (`WavExport::measureFile`, `--measure`, report `measured`) — §5.4k; accuracy acceptance (NFR-MST-1) not yet recorded |
+| R6-2 — render with LUFS normalisation / true-peak limit | FR-MM-10, **FR-MST-2** | **delivered** — `WavExport::Mastering` → `Renderer::Parameters` (`shouldNormaliseByLUFS`, `normaliseToLevelDb` −13.5, `limitTruePeak`, `truePeakCeilingDb` −1.0, `ditheringEnabled`); `limitTruePeak` = gain hold-back, not a limiter; CLI `--normalise-lufs` / `--true-peak` / `--plain-render`; GUI session/region export uses `defaultMastering()` (`adb74ea`); measurement + report are now **off the message thread** and the WAV+report pair is installed atomically (P4-1, §5.6 note) |
 | R6-3 — export selected tracks only | FR-MM-12, **FR-MST-3** | **partial** — `--export-stems --tracks 1,2,7` + GUI `TrackSelectDialog`; `--export-multitrack` raw slices; no track selection for a single session mix |
-| R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | **partial** — `RegionExport` (+ range/stems/multitrack, `b06c660`) and `RegionExportNaming`; a region's mix scene is applied and reported; the ±1 ms acceptance test is not recorded |
-| R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | **partial** — export locks/serialisation, a timed-out region render fails alone, the stems batch has progress; no progress bar / Cancel for a single session export |
-| R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | open — no reference track / switching yet |
-| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **partial** — report `<name>.report.json` next to every successful render (`measured`, `targets`, `masterChain`, `studioVersion`, `utcDate`, `scene`); dither off by default and recorded; `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app) |
-| R6-8 — R6 tests + review | —, NFR-MST-2 | open — tests exist (listed in §5.4k); review verdict and gate 2 are not recorded |
-| **R6-9 — dither policy decision** | **FR-MST-5** | open — the spec default is **off at 24-bit** (`ditheringEnabled = false`), reported as `targets.dither`; the owner's confirmation is still open |
+| R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | **partial** — `RegionExport` (+ range/stems/multitrack, `b06c660`) and `RegionExportNaming`; a region's mix scene is applied and reported; the ±1 ms acceptance test is not recorded (**P4-2**) |
+| R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | **partial** — export locks/serialisation, a timed-out region render fails alone, the stems batch has progress; **P4-1** adds background measurement: `Handle::getStage()` (`rendering/measuring/done/cancelled/failed`), `getReportProgress()`, `cancelAndWait()` (cancel during measuring/rendering removes the temp and leaves the previous destination/report untouched; metronome restored); no progress bar / Cancel for a single session export (**P4-2**) |
+| R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | **open** — no reference track / switching yet (**P4-3**) |
+| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **partial (P4-1 extended)** — report `<name>.report.json` next to every successful render (`ok`, `measured`, `targets`, `masterChain` **with `version`** — external `desc.version`, builtin studio version, fallback `"unknown"`, `studioVersion`, `utcDate`, `scene`); **measurement error → WAV valid, `ok:false`, `measured:null`, `measureError`** (never silently skipped); WAV+report pair installed transactionally (`installPairAtomically`, rollback, `*.bak-<uuid>`; crash between renames leaves `.bak-*` — known limitation); dither off by default and recorded (**R6-9** still owner-open); `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app) |
+| R6-8 — R6 tests + review | —, NFR-MST-2 | open — tests exist (listed in §5.4k; P4-1 adds `mastering render*` 7/7 (168) and unit coverage); review verdict and gate 2 for the original R6 packages are not recorded |
+| **R6-9 — dither policy decision** | **FR-MST-5** | **open** — the spec default is **off at 24-bit** (`ditheringEnabled = false`), reported as `targets.dither`; the owner's confirmation is still open (owner decision, not a code package) |
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)
 

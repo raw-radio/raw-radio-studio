@@ -1192,11 +1192,13 @@ window (`FX - Master`, `Master FX` button on the mixer). **Master plugin budget 
 (`AudioEngine::getEditLimits` → `maxNumMasterPlugins = 16`); system inserts (monitor limiter,
 level meter, live loudness meter) are protected from removal/bypass.
 
-- **Live LUFS meters:** on the master strip — **LUFS-I**, **LUFS-S**, **TP**, **LRA** (engine EBU
-  R128 `te::LoudnessMeter` in the `LoudnessMeterPlugin` pass-through) and the limiter's **GR**;
-  **Reset meter** resets integrated. The meter is inserted at session open **without undo**, is
-  never written into recipes/scenes/report and is **bypassed in offline renders** (delivery level
-  comes from mastering normalisation). No readings — `--.-`/`-inf`.
+- **Live LUFS meters:** on the master strip — **LUFS-I**, **LUFS-S**, **LUFS-M**, **TP**,
+  **LRA** (engine EBU R128 `te::LoudnessMeter` in the `LoudnessMeterPlugin` pass-through) and the
+  limiter's **GR**; **Reset meter** resets integrated. The **LUFS-M** row (momentary, key
+  `Master_MeterMomentary`, 45 px = 5×9 block) was added in P4-1 (merge `efd5a36`; not in the
+  installed build `f52f156`); invalid readings — `--.-`. The meter is inserted at session open
+  **without undo**, is never written into recipes/scenes/report and is **bypassed in offline
+  renders** (delivery level comes from mastering normalisation). No readings — `--.-`/`-inf`.
 - **Bypass:** per-plugin `enabled` in mix data (`Bypass`/`Enable` button, `BYP` badge); transient
   monitoring bypass — `B`/`FX BYP` chips and `MONITOR BYPASS - not in render` banner (see §13/§15).
 - **Master mute and master automation (P2-1a delivered in `main`, merge `f95bbd2`; not in the
@@ -1247,6 +1249,20 @@ and `Load mix.json...` (FileChooser, `.json` extension, last folder remembered).
   external master plugins live in two separate lists (Up/Down never mixes them — status
   `Fx_MoveBlocked`: `Built-in and external plugins keep separate chains in the master list.`).
 - **P3 acceptance checklist:** [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md).
+
+**Render report and background measurement (P4-1, delivered merge `efd5a36`; not in the installed
+build `f52f156`):** after an export, `<name>.report.json` sits next to the WAV — `ok`, `measured`,
+`targets`, `masterChain` (now with **`version`** per plugin: the external plugin's version or the
+studio version for built-ins; `"unknown"` when the plugin reports none; system plugins are not in
+the chain), `studioVersion`, `utcDate`, `scope`/`region`/`scene`. The measurement and the report
+are produced **in the background** (the window stays responsive; stages `rendering` → `measuring`
+→ `done`), and the WAV+report pair is installed into `studio/Renders/` atomically — the final files
+appear only after the report is ready. **If the measurement failed:** the WAV is still valid, the
+report carries `"ok": false`, `"measured": null` and `measureError` with the error text (a failed
+measurement is never silently skipped), and completion reports failure. Cancel during a render or
+measurement removes the temporary files, leaves the previous file untouched and restores the
+metronome. A/B against a reference is the next package (P4-3); dither is off by default
+(`targets.dither`).
 
 ---
 

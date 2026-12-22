@@ -5,8 +5,28 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.28.0
-> **Last updated:** 2026-12-22 (Epic 9 — **delivery note: P2-2d plugin parameter UI is delivered**
+> **Document version:** 1.29.0
+> **Last updated:** 2026-12-23 (Epic 9 — **delivery note: P4-1 master meter LUFS-M and background
+> render report is delivered** in `main` — merge `efd5a36` (`merge: P4-1 master meter LUFS-M and
+> background render report`; branch `feat/p4-1-meter-report` from `main` `0c91e0c`: `db548c0` +
+> `c6f3813` + `bd0a231`; 13 files, new `src/studio/RenderReport.{h,cpp}`). Review: round 1
+> `approve with comments` on `db548c0` → fix `c6f3813` → delta review `approve with comments` →
+> test minors `bd0a231`. Gate: ASan on `c6f3813` 12/12 `454.67 s`; on the final `bd0a231` **12/12
+> `457.68 s`** (105; incremental build). Numbers: unit **246 / 183 268**; Release targeted
+> **103/103 (5 043)**, incl. `mastering render*` **7/7 (168)**; Mac fast-set 3/3, `--i18n` OK,
+> `add_test=12`. **Delivered (FR-MST-1/6/7):** master meter **LUFS-M** (5th row, block 45 px, key
+> `Master_MeterMomentary`); `masterChain[].version` (external `desc.version`, builtin studio
+> version, fallback `"unknown"`); background measurement/report (temp WAV → worker thread
+> `te::LoudnessMeter` → temp JSON + atomic rename; `Handle::getStage()/getReportProgress()/
+> cancelAndWait()`; `ok`; on measurement failure WAV valid, `ok:false`, `measured:null`,
+> `measureError`); WAV+report installed transactionally (`installPairAtomically`). **P4-1
+> delivered; next P4-2 → P4-3 → P4-4; R6-6 A/B open (P4-3), R6-9 dither — owner decision.**
+> Installed build `f52f156` unchanged. Also delivered (refactor, no behaviour change): **P2-2
+> review dedup** — merge `0c91e0c` (branch `refactor/p2-2-dedup` from `main` `584ca0c`: `26c772c`
+> + fix `330ea2e`; 14 files, new `src/studio/AutomationCurveMatch.h`; review `approve with
+> comments`, minors m1–m5 closed by `330ea2e`; ASan on `330ea2e` 12/12 `449.78 s`; unit 244 /
+> 183 172); no requirement change. Previously — **delivery note: P2-2d plugin parameter UI is
+> delivered**
 > in `main` — merge `4735bd4` (`merge: P2-2d plugin parameter UI — lane FX picker, FX ParamRow,
 > AUTO/WR badges (FR-AUT-6/8)`; `--no-ff --signoff`; UX spec `e5ec6f4`; branch
 > `feat/p2-2d-plugin-ui` from `main` `e5ec6f4`: `added2b` + `a727faf` + `e9cd17a` + `e9184eb`).
@@ -1596,13 +1616,13 @@ curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and th
 
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
-| FR-MST-1 | **EBU R128 meter on the master.** Integrated (gated) loudness, short-term and momentary loudness and **true peak**, measured with the engine's `te::LoudnessMeter` (EBU R128 / ITU-R BS.1770-4: 400 ms momentary, 3 s short-term, gated integrated, 4× oversampled TP) — no analyser of our own (FR-MM-2). Readings are pulled on the message thread from `getReadings()` (a lock-free, internally consistent seqlock snapshot), and the reset is the meter's own `requestReset()` — applied at the start of the next block, so a reset never blocks or clicks, and the meter never mixes two passes. The read-out is shown on the master strip next to the limiter GR (FR-LIM-3). Accuracy is bounded by NFR-MST-1. | [target] | **partial (2026-12-15)** — the engine's `te::LoudnessMeter` measures **rendered files** (`WavExport::measureFile`, `--measure`, report `measured`); the live meter on the master strip is not wired (EPIC9_GAPS §5.4k) |
+| FR-MST-1 | **EBU R128 meter on the master.** Integrated (gated) loudness, short-term and momentary loudness and **true peak**, measured with the engine's `te::LoudnessMeter` (EBU R128 / ITU-R BS.1770-4: 400 ms momentary, 3 s short-term, gated integrated, 4× oversampled TP) — no analyser of our own (FR-MM-2). Readings are pulled on the message thread from `getReadings()` (a lock-free, internally consistent seqlock snapshot), and the reset is the meter's own `requestReset()` — applied at the start of the next block, so a reset never blocks or clicks, and the meter never mixes two passes. The read-out is shown on the master strip next to the limiter GR (FR-LIM-3). Accuracy is bounded by NFR-MST-1. | [target] | **delivered — live meter P3-2 + P4-1** — the live `LoudnessMeterPlugin` on the master strip reads I/S/**M**/TP/LRA from the engine's `te::LoudnessMeter` (EPIC9_GAPS §5.4u); **P4-1** adds the momentary **LUFS-M** 5th row (`Master_MeterMomentary`, `formatMomentaryLufs`, 45 px block in `MixerLayout`); rendered-file measurement (`WavExport::measureFile`, `--measure`, report `measured`) — §5.4k; accuracy acceptance (NFR-MST-1) not yet recorded |
 | FR-MST-2 | **Mastering render settings** (contract for FR-MM-10). The mastering render is the engine's `Renderer::Parameters` with **`shouldNormaliseByLUFS = true`**, **`normaliseToLevelDb = −13.5`** (LUFS), **`limitTruePeak = true`**, **`truePeakCeilingDb = −1.0`** (dBTP), and `usePlugins` / `useMasterPlugins = true`. All three targets are overridable **per session and per render**, and the values actually used are what the report states (FR-MST-6) — a default that silently differs from the report is a bug. | [hard] | **delivered (2026-12-15)** — `WavExport::Mastering` maps 1:1 onto `Renderer::Parameters`; defaults −13.5 LUFS / −1.0 dBTP, no dither; overridable per render via CLI; `limitTruePeak` is the engine's gain hold-back (EPIC9_GAPS §5.4k) |
 | FR-MST-3 | **Render scope.** The same render path serves: **full session**, **the active named region**, **selected tracks only** (`tracksToDo` / `allowedClips`), and **stems** (existing `StemsExport`, pre-master). A region render's duration matches the region to **±1 ms** against `record.json` frames; file names come from the region `label` in **NFC** and survive Cyrillic on both macOS and Linux. | [hard] | **partial (2026-12-15)** — full session (`--export-session`), region (`RegionExport`), range/stems/multitrack (`--export-stems --tracks`, `--export-multitrack`); the ±1 ms / NFC acceptance tests are not recorded (EPIC9_GAPS §5.4k) |
-| FR-MST-4 | **Progress and cancel.** The render surfaces `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`, FR-MX-8); cancel takes effect in ≤ 1 s, removes the temporary output and leaves `studio/Renders/` without partial files. The metronome is suppressed for the duration of the render and restored on every exit path (already the delivered `WavExport` behaviour). | [hard] | **partial (2026-12-15)** — one render owns the Edit (locks, serialisation), a timed-out region render fails alone, the stems batch reports progress; no progress bar / Cancel for a single session render (EPIC9_GAPS §5.4k) |
+| FR-MST-4 | **Progress and cancel.** The render surfaces `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`, FR-MX-8); cancel takes effect in ≤ 1 s, removes the temporary output and leaves `studio/Renders/` without partial files. The metronome is suppressed for the duration of the render and restored on every exit path (already the delivered `WavExport` behaviour). | [hard] | **partial (2026-12-15), extended by P4-1 (2026-12-23)** — one render owns the Edit (locks, serialisation), a timed-out region render fails alone, the stems batch reports progress; **P4-1:** measurement + report run on a worker thread (`Handle::getStage()` — `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`); cancel during measuring/rendering removes the temp and leaves the previous destination/report untouched; the metronome is restored on every exit path; no progress bar / Cancel for a single session render (**P4-2**) (EPIC9_GAPS §5.4k, §5.6) |
 | FR-MST-5 | **Dither — engine only, explicit, recorded.** The delivery target is **24-bit** (`WavExport::bitDepth`), where the quantisation floor is far below the analogue floor, so dithering is **off by default** (`Renderer::Parameters::ditheringEnabled = false`). If it is exposed as an option it is the **engine's** dither (no own noise-shaping code, FR-MM-2), it is **recorded in the report** (the `dither` flag, `on` / `off`) and it never changes silently between two renders of the same settings. *(Owner confirmation of the 24-bit default is an open item — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6.)* | [hard] | **partial (2026-12-15)** — `ditheringEnabled` is wired to `Renderer::Parameters` (off by default at 24-bit) and recorded as `targets.dither` in the report; owner confirmation of the default still open (EPIC9_GAPS §5.6 R6-9) |
-| FR-MST-6 | **Render report.** Every mastering render writes a sidecar JSON next to the WAV: measured **integrated LUFS and true peak**, sample peak, duration, the render scope and targets (`shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `ditheringEnabled`), the master chain (plugin names + versions), the studio version and the UTC date, plus — when an A/B was made — the reference's measured values and the deltas (FR-AB-3). The numbers are measured by the same meter the UI shows (FR-MST-1), and must agree with an independent measurement within NFR-MST-1. | [hard] | **partial (2026-12-15)** — `<name>.report.json` next to every successful render: `scope`, `region`, `scene`, `measured`, `targets`, `masterChain` (without the monitor-only plugins), `studioVersion`, `utcDate`; no A/B reference fields yet; review follow-ups (background measurement, silent skip on a failed measure, `version` in the chain) open (EPIC9_GAPS §5.4k) |
-| FR-MST-7 | **Delivery is WAV only** (contract for FR-MM-13 / NG11). The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/` and nothing else. **MP3 320 + ID3, checksums and any packaging stay outside** the application, in the existing `cm`/ffmpeg CLI; no encoder, no ID3 writer, no upload path ships here. | [hard] | **delivered (2026-12-15)** — 24-bit WAV at the session rate into `studio/Renders/`, nothing else; the exporter creates the folder; MP3/ID3 stay outside |
+| FR-MST-6 | **Render report.** Every mastering render writes a sidecar JSON next to the WAV: measured **integrated LUFS and true peak**, sample peak, duration, the render scope and targets (`shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `ditheringEnabled`), the master chain (plugin names + versions), the studio version and the UTC date, plus — when an A/B was made — the reference's measured values and the deltas (FR-AB-3). The numbers are measured by the same meter the UI shows (FR-MST-1), and must agree with an independent measurement within NFR-MST-1. | [hard] | **partial (2026-12-15), extended by P4-1 (2026-12-23)** — `<name>.report.json` next to every successful render: `scope`, `region`, `scene`, `measured`, `targets`, `masterChain` (without the monitor-only plugins; **`version`** per entry — external `desc.version`, builtin studio version, fallback `"unknown"`), `studioVersion`, `utcDate`, **`ok`** (additive; `true` on a good measurement); **measurement failure is explicit** — the WAV is valid and the report carries `ok:false`, `measured:null`, `measureError:<text>` (never silently skipped); measurement/report run off the message thread and the WAV+report pair is installed transactionally (`installPairAtomically`: preflight, `*.bak-<uuid>` backup, rollback; a crash between the two renames leaves `.bak-*` — known limitation); no A/B reference fields yet (**P4-3**); review follow-ups in `EPIC9_GAPS` §5.6 (m2 stale comment, m4 error paths of `installAtomically`, m6 crash window) |
+| FR-MST-7 | **Delivery is WAV only** (contract for FR-MM-13 / NG11). The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/` and nothing else. **MP3 320 + ID3, checksums and any packaging stay outside** the application, in the existing `cm`/ffmpeg CLI; no encoder, no ID3 writer, no upload path ships here. | [hard] | **delivered (2026-12-15), extended by P4-1 (2026-12-23)** — 24-bit WAV at the session rate into `studio/Renders/`, nothing else; the exporter creates the folder; MP3/ID3 stay outside; the WAV replaces the destination atomically only after the report is ready, and a measurement error still delivers the valid WAV with an `ok:false` report |
 
 #### 3.13.2 Reference A/B against the `cm` master (FR-AB-1…5)
 
@@ -3110,6 +3130,60 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.29.0] — 2026-12-23 — Epic 9: P4-1 master meter LUFS-M and background render report
+
+- **Delivered (no requirement text amended; FR-MST-1/6/7 statuses extended).** Branch
+  `feat/p4-1-meter-report` from `main` `0c91e0c`: `db548c0` (`feat(studio): P4-1 master LUFS-M
+  meter, report plugin versions and background render measurement`) + `c6f3813` (review fixes) +
+  `bd0a231` (test minors) → **merged `efd5a36`** (`merge: P4-1 master meter LUFS-M and background
+  render report`; 13 files; new `src/studio/RenderReport.{h,cpp}`). Review: round 1 `approve with
+  comments` on `db548c0` → fix `c6f3813` → delta review `approve with comments` → test minors
+  `bd0a231` (no blockers/majors). Gate: ASan on `c6f3813` **12/12 `454.67 s`**; on the final
+  `bd0a231` **12/12 `457.68 s`** (105; incremental build). Numbers: unit **246 / 183 268**;
+  Release targeted **103/103 (5 043)**, incl. `mastering render*` **7/7 (168)**; Mac fast-set 3/3,
+  `--i18n` OK, `add_test=12`.
+  - **LUFS-M (FR-MST-1):** 5th row of the master meter (I/S/**M**/TP/LRA), a **45 px** block (5×9)
+    in `MixerLayout`, `formatMomentaryLufs` (`--.-` when invalid), new key `Master_MeterMomentary`
+    (EN/RU `LUFS-M`).
+  - **`masterChain[].version` (FR-MST-6):** external — `te::ExternalPlugin::desc.version`, builtin
+    — `RAW_RADIO_STUDIO_VERSION` (studio version), fallback `"unknown"`; system plugins
+    (`rrsMonitorLimiter`/`rrsLoudnessMeter`/`level`) stay excluded; versions passed into CMake
+    targets.
+  - **Background measurement/report (FR-MST-4/6/7):** render to a temp WAV → worker thread (not
+    detached; joined in `~Handle`/`cancelAndWait`) reads the WAV through `te::LoudnessMeter`,
+    report to a temp JSON + atomic rename; the WAV replaces the destination atomically only after
+    the report is ready; `Handle::getStage()` (`rendering/measuring/done/cancelled/failed`),
+    `getReportProgress()`, `cancelAndWait()`; **measurement error** — WAV valid, report `ok:false`,
+    `measured:null`, `measureError:<text>`, callback `success=false`; success — `ok:true`
+    (additive). WAV+report installed transactionally (`render_report::installPairAtomically`:
+    preflight, `*.bak-<uuid>` backup, rollback, backups removed on success; Windows fallback
+    backup/move/restore); test hooks only under `RRS_STUDIO_TEST_HOOKS`.
+  - **Review fixes / tests:** liveness (`alive` only in `~Handle`, `cancel()` → `cancelRequested`;
+    cancel while the Handle is alive delivers completion and restores the metronome),
+    `RenderTestHooksCleanup` (RAII), cancel in engine-render, repeated `cancelAndWait`, report
+    install rollback, raw `"measured": null`, preflight/rollback unit tests, UI budget 220 px;
+    `WavExport.h` comments on `cancel()`/`getReportProgress()`.
+  - **Follow-ups (not blockers):** m2 stale `WavExport.h` comment (P4-2), m4 error paths of
+    `installAtomically` (P4-2/next package), m6 crash between the two renames (`.bak-*` remains —
+    known limitation); Windows branch not built/tested (POSIX only).
+- **Statuses:** **FR-MST-1 — delivered (live meter P3-2 + P4-1 LUFS-M)**; **FR-MST-6 — extended**
+  (`version`, `ok`, explicit `measureError`, background measurement, transactional install); no
+  A/B reference fields yet (FR-AB-1…5 open, P4-3); **FR-MST-7 — extended** (atomic WAV+report
+  delivery, measurement error still delivers the valid WAV). **FR-MST-5 / R6-9 dither** — unchanged
+  (off by default at 24-bit, recorded as `targets.dither`; owner confirmation still open).
+  **P4 status:** P4-1 delivered; next **P4-2** (render scope/CLI flags/progress+Cancel/±1 ms/NFC),
+  **P4-3** A/B, **P4-4** −13.5 LUFS/mastering UI/VST/docs. Installed build `f52f156` unchanged; a
+  new dmg is built after P4 / by owner decision. Details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6,
+  [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.25, [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md)
+  §`[4-1]`.
+- **Also in `main` (refactor, no requirement change): P2-2 review dedup** — merge `0c91e0c`
+  (branch `refactor/p2-2-dedup` from `main` `584ca0c`: `26c772c` + fix `330ea2e`; 14 files, new
+  `src/studio/AutomationCurveMatch.h`; review `approve with comments`, minors m1–m5 closed by
+  `330ea2e`; ASan on `330ea2e` 12/12 `449.78 s`; unit 244 / 183 172; `automation:*` 37/2 012, `fx
+  panel*` 2/174, `automation fx picker:*` 1/39, `mix recipe v5:*` 5/368, `plugin transfer*`
+  13/462). **Behaviour unchanged** (shared `curvesMatch`/identity/readout helpers, dead code and
+  test fixtures). Details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4z9.
 
 ### [1.28.0] — 2026-12-22 — Epic 9: P2-2d plugin parameter UI delivered (FR-AUT-6/8 phase 2)
 
