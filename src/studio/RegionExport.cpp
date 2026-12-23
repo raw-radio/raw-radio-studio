@@ -5,6 +5,7 @@
 #include <atomic>
 
 #include "studio/Session.h"
+#include "studio/UnicodeNfc.h"
 #include "studio/WavExport.h"
 
 namespace rrs::regionexport
@@ -82,12 +83,27 @@ namespace rrs::regionexport
                     return;
 
                 const auto stage = handle->getStage();
-                const float value = stage == WavRenderStage::measuring
-                                        ? 0.9f + 0.1f * juce::jlimit (0.0f, 1.0f,
-                                                                      handle->getReportProgress())
-                                        : 0.9f * juce::jlimit (0.0f, 1.0f,
-                                                               handle->getProgress());
-                control.onProgress (value);
+
+                // Stage mapping: rendering 0..0.9, measurement 0.9..1.0 and a
+                // completed render reaches exactly 1.0 (never rolls back from
+                // `done` to the rendering formula).
+                if (stage == WavRenderStage::done)
+                {
+                    control.onProgress (1.0f);
+                    return;
+                }
+
+                if (stage == WavRenderStage::measuring)
+                {
+                    control.onProgress (0.9f + 0.1f * juce::jlimit (0.0f, 1.0f,
+                                                                    handle->getReportProgress()));
+                    return;
+                }
+
+                if (stage == WavRenderStage::rendering)
+                    control.onProgress (0.9f * juce::jlimit (0.0f, 1.0f,
+                                                             handle->getProgress()));
+                // failed/cancelled: no progress is emitted after the terminal state.
             };
 
             const auto duration = juce::jmax (0.0, planned.region.endSeconds
@@ -131,7 +147,11 @@ namespace rrs::regionexport
                 }
             }
 
-            pushProgress();
+            // Only a completed render pushes the final 1.0; a timeout / quit /
+            // cancel leaves the last observed value as-is.
+            if (state->finished.load() && state->succeeded)
+                pushProgress();
+
             handle.reset();
 
             if (! state->finished.load() || ! state->succeeded)
@@ -377,7 +397,7 @@ namespace rrs::regionexport
                 outcome.warnings.add (planned.destination.getFileName() + ": " + warning);
 
             const bool hasScene = sceneGuard.hasScene();
-            const auto sceneLabel = planned.region.label;
+            const auto sceneLabel = nfc::normalize (planned.region.label);
 
             if (! renderOne (*session.getEdit(), planned, completed, error, timeoutMs, mastering,
                              hasScene, hasScene ? planned.region.markerId : 0,

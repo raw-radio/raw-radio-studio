@@ -38165,6 +38165,134 @@ TEST_CASE ("WavExport: selected tracks only render in a single session mix")
     session.close();
 }
 
+// P4-2 (review): a region export with selected tracks records `selection` in its
+// report (region path), and a stale/out-of-range selection fails explicitly
+// instead of silently rendering the full mix.
+TEST_CASE ("region export: selected tracks carry selection in the report and a stale selection fails (P4-2)")
+{
+    auto dir = scratchDirectory ("region-selected-stale");
+
+    auto toneA = writeSineWav (dir.getChildFile ("A.wav"), 48000.0, 0.6, 0.5f, 440.0);
+    auto toneB = writeSineWav (dir.getChildFile ("B.wav"), 48000.0, 0.6, 0.25f, 440.0);
+    REQUIRE (toneA.existsAsFile());
+    REQUIRE (toneB.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("RegionSelected.tracktionedit")));
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+    const int trackA = session.getNumAudioTracks() - 2;
+    const int trackB = session.getNumAudioTracks() - 1;
+    juce::ignoreUnused (trackA);
+
+    REQUIRE (session.addRegion (0.0, 0.5));
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    auto peakOf = [] (const juce::File& file)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+
+        if (reader == nullptr || reader->lengthInSamples <= 0)
+            return 0.0f;
+
+        const auto start = reader->lengthInSamples / 3;
+        const auto num = (int) juce::jmin ((juce::int64) 4096, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> buffer ((int) reader->numChannels, num);
+
+        if (! reader->read (&buffer, 0, num, start, true, true))
+            return 0.0f;
+
+        return buffer.getMagnitude (0, num);
+    };
+
+    // --- region export with only track B selected (plain render) ---------------
+    const auto outDir = dir.getChildFile ("Renders");
+    const auto outcome = rrs::regionexport::exportMarkedRegions (
+        session, outDir, {}, -1, rrs::WavExportMastering {}, true, {}, { trackB },
+        { trackB + 1 });
+
+    for (auto& error : outcome.errors)
+        INFO (error.toStdString());
+
+    REQUIRE (outcome.errors.isEmpty());
+    REQUIRE (outcome.written.size() == 1);
+
+    const auto file = outcome.written[0].plan.destination;
+    const auto peak = peakOf (file);
+    INFO ("region selected B peak " << peak);
+    CHECK (peak == doctest::Approx (0.25).epsilon (0.1));
+
+    const auto report = juce::JSON::parse (
+        rrs::WavExport::reportFileFor (file).loadFileAsString());
+    REQUIRE (report.getDynamicObject() != nullptr);
+    CHECK (prop (report, "scope").toString() == "region");
+
+    const auto selection = prop (report, "selection");
+    REQUIRE (selection.getDynamicObject() != nullptr);
+    CHECK (prop (selection, "kind").toString() == "tracks");
+    const auto numbers = prop (selection, "trackNumbers");
+    REQUIRE (numbers.isArray());
+    REQUIRE (numbers.size() == 1);
+    CHECK ((int) numbers[0] == trackB + 1);
+
+    // --- stale selection: explicit error, previous destination untouched -------
+    const auto staleDest = dir.getChildFile ("stale.wav");
+    const auto staleReport = rrs::WavExport::reportFileFor (staleDest);
+    REQUIRE (staleDest.replaceWithText ("PREVIOUS STALE - KEEP"));
+    REQUIRE (staleReport.replaceWithText ("PREVIOUS STALE REPORT"));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String message;
+    };
+    const auto state = std::make_shared<State>();
+
+    rrs::WavExportRange staleRange;
+    staleRange.trackIndices = { 9999 };
+    staleRange.selectionTrackNumbers = { 1 };
+
+    auto handle = rrs::WavExport::start (
+        *session.getEdit(), staleDest,
+        [state] (bool ok, juce::File, juce::String text)
+        {
+            state->ok = ok;
+            state->message = text;
+            state->finished.store (true);
+        },
+        true, staleRange, rrs::WavExportMastering {});
+    REQUIRE (handle != nullptr);
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 10000.0;
+
+    while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+    REQUIRE (state->finished.load());
+    INFO (state->message.toStdString());
+    CHECK_FALSE (state->ok);
+    CHECK (state->message.contains ("selected tracks"));
+    CHECK (handle->getStage() == rrs::WavRenderStage::failed);
+    handle.reset();
+
+    CHECK (staleDest.loadFileAsString() == "PREVIOUS STALE - KEEP");
+    CHECK (staleReport.loadFileAsString() == "PREVIOUS STALE REPORT");
+
+    juce::Array<juce::File> leftovers;
+    dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+    CHECK (leftovers.isEmpty());
+
+    session.close();
+}
+
 // P4-2 (FR-MST-3): a selected-track render still includes the cue-return tracks,
 // so a send from a selected track reaches its return; an UNSELECTED track's send
 // never leaks through that return.
@@ -38406,6 +38534,13 @@ TEST_CASE ("region export: duration matches region within 1 ms and NFC Cyrillic 
     REQUIRE (regionId != 0);
     REQUIRE (session.setMarkerName (regionId, nfdLabel));
 
+    // A region mix scene: the applied scene's reported label must be NFC too.
+    juce::String sceneError;
+    REQUIRE (session.setMixScene (regionId,
+                                  R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": 0.0 } ] })",
+                                  sceneError));
+    INFO (sceneError.toStdString());
+
     const auto regions = rrs::regionexport::regionsFromSession (session);
     REQUIRE (regions.size() == 1);
     CHECK (regions[0].label == nfdLabel);   // stored as authored
@@ -38413,13 +38548,35 @@ TEST_CASE ("region export: duration matches region within 1 ms and NFC Cyrillic 
     CHECK (regions[0].endSeconds == doctest::Approx (1.234).epsilon (1e-6));
 
     const auto outDir = dir.getChildFile ("Renders");
-    const auto outcome = rrs::regionexport::exportMarkedRegions (session, outDir);
+
+    // Progress must be monotonic and end at exactly 1.0 (never roll back from
+    // `done` to the rendering formula).
+    std::vector<float> progressValues;
+    rrs::regionexport::ExportControl progressControl;
+    progressControl.onProgress = [&progressValues] (float value)
+    {
+        progressValues.push_back (value);
+    };
+
+    const auto outcome = rrs::regionexport::exportMarkedRegions (
+        session, outDir, {}, -1, rrs::WavExportMastering {}, true, progressControl);
 
     for (auto& error : outcome.errors)
         INFO (error.toStdString());
 
     REQUIRE (outcome.errors.isEmpty());
     REQUIRE (outcome.written.size() == 1);
+    REQUIRE (progressValues.size() >= 1);
+
+    for (size_t i = 1; i < progressValues.size(); ++i)
+    {
+        INFO ("progress " << progressValues[i - 1] << " -> " << progressValues[i]);
+        CHECK (progressValues[i] >= progressValues[i - 1]);
+    }
+
+    CHECK (progressValues.back() == 1.0f);
+    CHECK (outcome.written[0].hasScene);
+    CHECK (outcome.written[0].sceneLabel == nfcLabel);
 
     const auto file = outcome.written[0].plan.destination;
     CHECK (file.getFileName().startsWith ("01_"));
@@ -38458,6 +38615,11 @@ TEST_CASE ("region export: duration matches region within 1 ms and NFC Cyrillic 
     CHECK ((double) prop (report, "durationSeconds")
            == doctest::Approx (1.111).epsilon (0.001));
 
+    const auto scene = prop (report, "scene");
+    REQUIRE (scene.getDynamicObject() != nullptr);
+    CHECK (prop (scene, "id").toString().isNotEmpty());
+    CHECK (prop (scene, "label").toString() == nfcLabel);
+
     session.close();
 }
 
@@ -38476,45 +38638,71 @@ TEST_CASE ("region export: cancel during single region render leaves no partial 
     REQUIRE (session.importAudioFile (tone));
     REQUIRE (session.addRegion (0.0, 30.0));
 
-    const auto outDir = dir.getChildFile ("Renders");
-    const auto plans = rrs::regionexport::planAll (
-        rrs::regionexport::regionsFromSession (session), outDir);
-    REQUIRE (plans.size() == 1);
+    const auto regions = rrs::regionexport::regionsFromSession (session);
+    REQUIRE (regions.size() == 1);
 
-    const auto dest = plans[0].destination;
-    const auto reportFile = rrs::WavExport::reportFileFor (dest);
-    REQUIRE (dest.replaceWithText ("OLD REGION WAV"));
-    REQUIRE (reportFile.replaceWithText ("OLD REGION REPORT"));
+    RenderTestHooksCleanup hooks;
 
-    bool cancelRequested = false;
-    int progressCalls = 0;
-
-    rrs::regionexport::ExportControl control;
-    control.shouldCancel = [&cancelRequested] () { return cancelRequested; };
-    control.onProgress = [&progressCalls, &cancelRequested] (float value)
+    // `midRender`: cancel on the first observed rendering progress (0 < v < 0.9);
+    // `midMeasurement`: slow the engine measurement down and cancel while it runs.
+    auto runCase = [&] (const juce::String& name, bool midMeasurement)
     {
-        juce::ignoreUnused (value);
+        hooks.setMeasureDelayMs (midMeasurement ? 2500 : 0);
 
-        if (++progressCalls >= 1)
-            cancelRequested = true;
+        const auto outDir = dir.getChildFile (name);
+        const auto plans = rrs::regionexport::planAll (regions, outDir);
+        REQUIRE (plans.size() == 1);
+
+        const auto dest = plans[0].destination;
+        const auto reportFile = rrs::WavExport::reportFileFor (dest);
+        REQUIRE (dest.replaceWithText ("OLD REGION WAV"));
+        REQUIRE (reportFile.replaceWithText ("OLD REGION REPORT"));
+
+        bool cancelRequested = false;
+        int progressCalls = 0;
+        float lastProgress = 0.0f;
+
+        rrs::regionexport::ExportControl control;
+        control.shouldCancel = [&cancelRequested] () { return cancelRequested; };
+        control.onProgress = [&] (float value)
+        {
+            ++progressCalls;
+            lastProgress = value;
+
+            if (midMeasurement)
+            {
+                if (value > 0.9f && value < 1.0f)
+                    cancelRequested = true;
+            }
+            else if (value > 0.0f && value < 0.9f)
+            {
+                cancelRequested = true;
+            }
+        };
+
+        const auto outcome = rrs::regionexport::exportPlanned (
+            session, plans, {}, -1, rrs::WavExportMastering {}, true, control);
+
+        INFO ("case " << name << " progressCalls=" << progressCalls
+                      << " lastProgress=" << lastProgress);
+        REQUIRE (outcome.written.empty());
+        REQUIRE_FALSE (outcome.errors.isEmpty());
+        INFO (outcome.errors[0].toStdString());
+        CHECK (outcome.errors[0].contains ("Cancelled"));
+        CHECK (cancelRequested);
+        CHECK (progressCalls >= 1);
+
+        CHECK (dest.loadFileAsString() == "OLD REGION WAV");
+        CHECK (reportFile.loadFileAsString() == "OLD REGION REPORT");
+
+        juce::Array<juce::File> leftovers;
+        outDir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+        outDir.findChildFiles (leftovers, juce::File::findFiles, false, "*.bak-*");
+        CHECK (leftovers.isEmpty());
     };
 
-    const auto outcome = rrs::regionexport::exportPlanned (
-        session, plans, {}, -1, rrs::WavExportMastering {}, true, control);
-
-    REQUIRE (outcome.written.empty());
-    REQUIRE_FALSE (outcome.errors.isEmpty());
-    INFO (outcome.errors[0].toStdString());
-    CHECK (outcome.errors[0].contains ("Cancelled"));
-    CHECK (progressCalls >= 1);
-
-    CHECK (dest.loadFileAsString() == "OLD REGION WAV");
-    CHECK (reportFile.loadFileAsString() == "OLD REGION REPORT");
-
-    juce::Array<juce::File> leftovers;
-    outDir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
-    outDir.findChildFiles (leftovers, juce::File::findFiles, false, "*.bak-*");
-    CHECK (leftovers.isEmpty());
+    runCase ("render", /*midMeasurement*/ false);
+    runCase ("measure", /*midMeasurement*/ true);
 
     session.close();
 }

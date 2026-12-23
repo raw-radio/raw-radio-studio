@@ -3044,6 +3044,21 @@ int main (int argc, char* argv[])
         }
     }
 
+    // P4-2 (FR-MST-2/7): a mastering flag is only meaningful for a render. Without
+    // `--export-session` or `--export-regions` it is a usage error (exit 2) BEFORE
+    // `--version` and every early headless mode (`--measure`, `--list-plugins`,
+    // selftests) — never silently swallowed by one of them, and never a surprise
+    // GUI launch for `raw-radio-studio --normalise-lufs -14`.
+    {
+        const auto validation = rrs::exportcli::validateRenderFlagsFromArgs (args);
+
+        if (! validation.ok)
+        {
+            std::cerr << "error: " << validation.error << std::endl;
+            return 2;
+        }
+    }
+
     // `--version` is handled first and unconditionally (see note above).
     if (args.contains ("--version"))
     {
@@ -3193,27 +3208,6 @@ int main (int argc, char* argv[])
         root->setProperty ("durationSeconds", measured.durationSeconds);
         std::cout << juce::JSON::toString (juce::var (root.get()), true) << std::endl;
         return 0;
-    }
-
-    // P4-2 (FR-MST-2/7): a mastering flag is only meaningful for a render. Without
-    // `--export-session` or `--export-regions` it is a usage error (exit 2) BEFORE
-    // anything is opened or written — never a silently ignored flag (and never a
-    // surprise GUI launch for `raw-radio-studio --normalise-lufs -14`).
-    {
-        rrs::exportcli::RenderFlags renderFlags;
-        renderFlags.exportSession = args.contains ("--export-session");
-        renderFlags.exportRegions = args.contains ("--export-regions");
-        renderFlags.normaliseLufs = args.contains ("--normalise-lufs");
-        renderFlags.truePeak = args.contains ("--true-peak");
-        renderFlags.plainRender = args.contains ("--plain-render");
-
-        const auto validation = rrs::exportcli::validateRenderFlags (renderFlags);
-
-        if (! validation.ok)
-        {
-            std::cerr << "error: " << validation.error << std::endl;
-            return 2;
-        }
     }
 
     // `--export-session` renders the whole opened session: it is a session flag.

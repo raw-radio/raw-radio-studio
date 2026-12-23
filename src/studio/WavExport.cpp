@@ -442,8 +442,12 @@ namespace rrs
                 if (index >= 0 && index < audioTracks.size())
                     selectedTracks.addIfNotAlreadyThere (audioTracks[index]);
 
-            if (! selectedTracks.isEmpty())
-                params.tracksToDo = te::toBitSet (selectedTracks);
+            // A non-empty selection that resolves to NO track is a stale/invalid
+            // request: fail explicitly instead of silently rendering the full mix.
+            if (selectedTracks.isEmpty())
+                return fail ("The selected tracks do not exist in this session.");
+
+            params.tracksToDo = te::toBitSet (selectedTracks);
         }
 
         // FR-MST-1/2/4/5: the innovations engine's mastering pass, nothing of our own
@@ -690,7 +694,7 @@ namespace rrs
             if (range.hasScene)
             {
                 fields.sceneId = range.sceneMarkerId;
-                fields.sceneLabel = range.sceneLabel;
+                fields.sceneLabel = nfc::normalize (range.sceneLabel);
             }
 
             fields.selectionTrackNumbers = range.selectionTrackNumbers;

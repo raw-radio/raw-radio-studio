@@ -68,4 +68,19 @@ namespace rrs::exportcli
 
         return {};
     }
+
+    /** Same rule over the raw argument list (the form `main()` uses so the check
+        runs BEFORE `--version`, `--measure`, `--list-plugins` and every selftest
+        mode — a mastering flag can never be silently swallowed by an early
+        headless path). */
+    inline Validation validateRenderFlagsFromArgs (const juce::StringArray& args)
+    {
+        RenderFlags flags;
+        flags.exportSession = args.contains ("--export-session");
+        flags.exportRegions = args.contains ("--export-regions");
+        flags.normaliseLufs = args.contains ("--normalise-lufs");
+        flags.truePeak = args.contains ("--true-peak");
+        flags.plainRender = args.contains ("--plain-render");
+        return validateRenderFlags (flags);
+    }
 }

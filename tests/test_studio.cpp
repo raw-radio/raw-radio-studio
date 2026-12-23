@@ -2430,6 +2430,28 @@ TEST_CASE ("unicode NFC: Cyrillic, Latin, Hangul compose and unknown code points
     CHECK (normalize (fromPoints ({ 0x1112, 0x1161, 0x11AB })) == fromPoints ({ 0xD55C }));
     CHECK (normalize (fromPoints ({ 0x1100, 0x1161 })) == fromPoints ({ 0xAC00 }));
 
+    // Cyrillic Izhitsa with double grave (U+0476/0477 = 0474/0475 + U+030F).
+    CHECK (normalize (fromPoints ({ 0x0474, 0x030F })) == fromPoints ({ 0x0476 }));
+    CHECK (normalize (fromPoints ({ 0x0475, 0x030F })) == fromPoints ({ 0x0477 }));
+
+    // Canonical ordering: cedilla (ccc 202) sorts before acute (ccc 230).
+    CHECK (normalize (fromPoints ({ 0x0063, 0x0301, 0x0327 }))
+           == fromPoints ({ 0x00E7, 0x0301 }));
+
+    // Unknown combining mark (outside the known blocks) is preserved verbatim and
+    // does not stop a supported sequence from composing.
+    CHECK (normalize (fromPoints ({ 0x0418, 0x0306, 0x05B0 }))
+           == fromPoints ({ 0x0419, 0x05B0 }));
+
+    // Invalid UTF-8: the strict decoder rejects it and `normalize` returns the
+    // input string untouched (no lossy replacement).
+    const char invalidBytes[] = { '\xC3', '\x28', '\xFF', '\0' };
+    std::vector<std::uint32_t> decoded;
+    CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (invalidBytes, 3, decoded));
+    CHECK (rrs::nfc::detail::decodeUtf8 ("ok", 2, decoded));
+    const auto invalidString = juce::String::fromUTF8 (invalidBytes, 3);
+    CHECK (normalize (invalidString) == invalidString);
+
     // Mixed text: a decomposed Cyrillic word + a decomposed Latin letter.
     const auto mixed = fromPoints ({ 0x041F, 0x0435, 0x0441, 0x043D, 0x044F, 0x0020,
                                      0x0435, 0x0308, 0x0020, 0x0045, 0x0301 });
@@ -2553,6 +2575,28 @@ TEST_CASE ("export CLI: mastering flags require a render flag")
         CHECK_FALSE (result.ok);
         CHECK (result.error.contains ("cannot be combined"));
     }
+
+    // The raw argument-list helper (called by main() BEFORE --version and every
+    // early headless mode): a mastering flag next to --measure / --list-plugins /
+    // --version / a selftest is rejected by the same rule.
+    {
+        const auto result = validateRenderFlagsFromArgs (
+            juce::StringArray { "--measure", "x.wav", "--normalise-lufs", "-14" });
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--normalise-lufs"));
+        CHECK (result.error.contains ("need --export-session or --export-regions"));
+    }
+    CHECK_FALSE (validateRenderFlagsFromArgs (
+        juce::StringArray { "--list-plugins", "--plain-render" }).ok);
+    CHECK_FALSE (validateRenderFlagsFromArgs (
+        juce::StringArray { "--version", "--true-peak", "-1" }).ok);
+    CHECK (validateRenderFlagsFromArgs (juce::StringArray { "--version" }).ok);
+    CHECK (validateRenderFlagsFromArgs (
+        juce::StringArray { "--open-project", "x", "--export-session", "a.wav",
+                            "--normalise-lufs", "-14" }).ok);
+    CHECK_FALSE (validateRenderFlagsFromArgs (
+        juce::StringArray { "--export-session", "a.wav", "--plain-render",
+                            "--normalise-lufs", "-14" }).ok);
 }
 
 // P4-2 (FR-MST-3): 1-based `--tracks` numbers become 0-based engine indices for

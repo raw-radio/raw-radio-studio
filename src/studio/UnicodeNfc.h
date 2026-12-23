@@ -15,9 +15,10 @@
 //     round-trip).
 //
 // Header-only (no CMake target change) and uses only `juce_core` + the standard
-// library. Canonical COMBINING class values follow UnicodeData for the marks in
-// the supported set; unspecified combining marks get class 230 (above), which
-// keeps their order relative to each other stable.
+// library. Canonical COMBINING class values follow UnicodeData for the
+// Combining Diacritical Marks block (U+0300..U+036F) and the common combining
+// blocks; a combining mark outside those blocks is treated as class 0 (starter)
+// by the ordering pass and is never dropped or altered.
 
 #pragma once
 
@@ -144,6 +145,7 @@ namespace rrs::nfc
             { 0x0407, 0x0406, 0x0308 }, { 0x0457, 0x0456, 0x0308 },
             { 0x0419, 0x0418, 0x0306 }, { 0x0439, 0x0438, 0x0306 },
             { 0x040E, 0x0423, 0x0306 }, { 0x045E, 0x0443, 0x0306 },
+            { 0x0476, 0x0474, 0x030F }, { 0x0477, 0x0475, 0x030F },
             { 0x04C1, 0x0416, 0x0306 }, { 0x04C2, 0x0436, 0x0306 },
             { 0x04D0, 0x0410, 0x0306 }, { 0x04D1, 0x0430, 0x0306 },
             { 0x04D2, 0x0410, 0x0308 }, { 0x04D3, 0x0430, 0x0308 },
@@ -164,14 +166,17 @@ namespace rrs::nfc
         };
 
         /** Canonical combining class for the marks in the supported set (0 =
-            starter). */
+            starter). Covers the whole Combining Diacritical Marks block
+            (U+0300..U+036F) with the UnicodeData classes and the common
+            combining blocks below; a code point outside those blocks is
+            treated as a starter (ccc 0) and is still preserved verbatim. */
         inline int combiningClass (std::uint32_t cp) noexcept
         {
             if (cp >= 0x0300 && cp <= 0x0314) return 230;
             if (cp == 0x0315 || cp == 0x031A) return 232;
             if (cp == 0x031B) return 216;
-            if (cp >= 0x0316 && cp <= 0x0333) return 220;
             if (cp == 0x0321 || cp == 0x0322 || cp == 0x0327 || cp == 0x0328) return 202;
+            if (cp >= 0x0316 && cp <= 0x0333) return 220;
             if (cp >= 0x0334 && cp <= 0x0338) return 1;
             if (cp >= 0x0339 && cp <= 0x033C) return 220;
             if (cp >= 0x033D && cp <= 0x0344) return 230;
@@ -179,6 +184,7 @@ namespace rrs::nfc
             if (cp >= 0x0346 && cp <= 0x0349) return 220;
             if (cp >= 0x034A && cp <= 0x034C) return 230;
             if (cp >= 0x034D && cp <= 0x034E) return 220;
+            // U+034F (combining grapheme joiner) has ccc 0 -> starter, not in a range.
             if (cp >= 0x0350 && cp <= 0x0352) return 230;
             if (cp >= 0x0353 && cp <= 0x0356) return 220;
             if (cp == 0x0357) return 230;
@@ -188,9 +194,8 @@ namespace rrs::nfc
             if (cp >= 0x035C && cp <= 0x0362) return 233;
             if (cp >= 0x0363 && cp <= 0x036F) return 230;
 
-            // Outside the classic combining block (e.g. Cyrillic marks live
-            // inside U+0483..U+0489 / U+2DE0..): treat as "above" so they still
-            // stay ordered after their base.
+            // Other combining blocks (Cyrillic marks, Combining Diacritical Marks
+            // Extended / Supplement, Variation Selectors) sort as "above".
             if (cp >= 0x0483 && cp <= 0x0489) return 230;
             if (cp >= 0x1AB0 && cp <= 0x1AFF) return 230;
             if (cp >= 0x1DC0 && cp <= 0x1DFF) return 230;
