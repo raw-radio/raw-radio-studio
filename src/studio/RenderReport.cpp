@@ -103,6 +103,10 @@ namespace rrs::render_report
         }
 
         root->setProperty ("masterChain", chain);
+
+        if (! fields.abReport.isVoid())
+            root->setProperty ("ab", fields.abReport);
+
         root->setProperty ("studioVersion", fields.studioVersion);
         root->setProperty ("utcDate", fields.utcDate);
         return juce::var (root.get());

@@ -1,5 +1,6 @@
 // raw-radio-studio - session model (Epic 1 walking skeleton + Epic 2 multitrack).
 
+#include "AbReferencePlugin.h"
 #include "LoudnessMeterPlugin.h"
 #include "MonitorLimiterPlugin.h"
 #include "PluginSettingsTransfer.h"
@@ -22,14 +23,20 @@
 #include "InputRouting.h"
 #include "PluginSelection.h"
 #include "TimeStretch.h"
+#include "WavExport.h"
 #include "WavRepair.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <set>
+#include <thread>
 
 namespace rrs
 {
@@ -65,6 +72,272 @@ namespace rrs
 
 
     namespace te = tracktion;
+
+    /** Shared control block for the background A/B measurement (FR-AB-3): the
+        offline render of the mix runs via `WavExport` and its completion arrives
+        on the message thread; the worker thread streams/measures the reference
+        and then measures the rendered temp WAV. Owned by `Session::abMeasurement`
+        and by the worker; never dereferences a destroyed Session. */
+    struct AbMeasurementState
+    {
+        std::atomic<bool> cancel { false };
+        std::atomic<bool> shutdown { false };
+        std::atomic<bool> sessionAlive { true };
+        std::atomic<bool> finished { false };
+        std::atomic<float> progress { 0.0f };
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool renderFinished = false;
+        bool renderOk = false;
+        juce::String renderError;
+
+        juce::File tempWav;
+        juce::File tempReport;
+        std::shared_ptr<WavExport::Handle> exportHandle;
+
+        juce::File referenceFile;
+        double startSeconds = 0.0;
+        double endSeconds = 0.0;
+        double sessionRate = 48000.0;
+        std::uint64_t referenceSerial = 0;
+
+        ab_reference::AbMeasurements referenceMeasured;
+
+        std::thread worker;
+    };
+
+    namespace
+    {
+        /** Protected system master inserts that are never user plugins, never
+            mix data (recipes/scenes), never automatable and never removable:
+            the monitor limiter, the engine's level meter, the live loudness
+            meter and the reference A/B monitor. */
+        bool isSystemMasterPluginType (const juce::String& type)
+        {
+            return type == MonitorLimiterPlugin::xmlTypeName
+                   || type == te::LevelMeterPlugin::xmlTypeName
+                   || type == LoudnessMeterPlugin::xmlTypeName
+                   || type == AbReferencePlugin::xmlTypeName;
+        }
+
+       #if RRS_STUDIO_TEST_HOOKS
+        namespace ab_test_hooks
+        {
+            std::mutex& mutex()
+            {
+                static std::mutex m;
+                return m;
+            }
+
+            int& delayMs()
+            {
+                static int value = 0;
+                return value;
+            }
+
+            int getDelayMs()
+            {
+                const std::lock_guard<std::mutex> lock (mutex());
+                return delayMs();
+            }
+        }
+       #endif
+
+        struct AbSpanMeasureOutcome
+        {
+            ab_reference::AbMeasurements measurements;
+            bool cancelled = false;
+            juce::String error;
+        };
+
+        /** Streams the reference over [startSeconds, endSeconds] of the shared
+            timeline (reference t -> t; shorter file = silence tail) through the
+            engine's `te::LoudnessMeter`, read-only. Linear resampling to the
+            session rate happens here on the worker thread (never in the audio
+            callback). Cooperative cancel + test-hook delay. */
+        AbSpanMeasureOutcome measureReferenceSpan (
+            const juce::File& file, double startSeconds, double endSeconds,
+            double sessionRate, const std::function<void (float)>& onProgress,
+            const std::function<bool()>& shouldCancel)
+        {
+            AbSpanMeasureOutcome outcome;
+
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> reader (
+                wav.createReaderFor (new juce::FileInputStream (file), true));
+
+            if (reader == nullptr || reader->lengthInSamples <= 0
+                || reader->sampleRate <= 0.0 || sessionRate <= 0.0)
+            {
+                outcome.error = "Could not read the reference WAV: "
+                                + file.getFullPathName();
+                return outcome;
+            }
+
+            const auto totalOut = (juce::int64) std::llround (
+                (endSeconds - startSeconds) * sessionRate);
+
+            if (totalOut <= 0)
+            {
+                outcome.error = "The evaluation range is empty.";
+                return outcome;
+            }
+
+            constexpr int blockSize = 4096;
+            constexpr int cacheFrames = 4096;
+            const double srcRate = reader->sampleRate;
+            const juce::int64 srcLength = reader->lengthInSamples;
+            const double ratio = srcRate / sessionRate;
+            const double startSource = startSeconds * srcRate;
+
+            juce::AudioBuffer<float> cache (2, cacheFrames);
+            juce::int64 cacheStart = 0;
+            int cacheLen = 0;
+
+            const auto ensureCache = [&] (juce::int64 index) -> bool
+            {
+                if (index >= 0 && index >= cacheStart && index < cacheStart + cacheLen)
+                    return true;
+
+                cacheLen = 0;
+
+                if (index < 0 || index >= srcLength)
+                    return false;
+
+                const int n = (int) juce::jmin ((juce::int64) cacheFrames,
+                                                srcLength - index);
+
+                if (n <= 0)
+                    return false;
+
+                if (! reader->read (&cache, 0, n, index, true, true))
+                    return false;
+
+                cacheStart = index;
+                cacheLen = n;
+                return true;
+            };
+
+            const auto sampleAt = [&] (juce::int64 index, float& l, float& r)
+            {
+                l = 0.0f;
+                r = 0.0f;
+
+                if (index < 0 || index >= srcLength)
+                    return;
+
+                if (! ensureCache (index))
+                    return;
+
+                const auto offset = (int) (index - cacheStart);
+                l = cache.getSample (0, offset);
+                r = cache.getSample (1, offset);
+            };
+
+            te::LoudnessMeter meter;
+            meter.prepare (sessionRate, 2, blockSize);
+            juce::AudioBuffer<float> block (2, blockSize);
+
+            const auto numBlocks = (totalOut + blockSize - 1) / blockSize;
+            int perBlockDelayMs = 0;
+           #if RRS_STUDIO_TEST_HOOKS
+            {
+                const int totalDelayMs = ab_test_hooks::getDelayMs();
+
+                if (totalDelayMs > 0 && numBlocks > 0)
+                    perBlockDelayMs = juce::jmax (
+                        1, (int) (totalDelayMs / juce::jmax ((juce::int64) 1, numBlocks)));
+            }
+           #endif
+
+            juce::int64 done = 0;
+
+            while (done < totalOut)
+            {
+                if (shouldCancel && shouldCancel())
+                {
+                    outcome.cancelled = true;
+                    return outcome;
+                }
+
+                if (perBlockDelayMs > 0)
+                {
+                    int remaining = perBlockDelayMs;
+
+                    while (remaining > 0)
+                    {
+                        if (shouldCancel && shouldCancel())
+                        {
+                            outcome.cancelled = true;
+                            return outcome;
+                        }
+
+                        const int slice = juce::jmin (5, remaining);
+                        std::this_thread::sleep_for (std::chrono::milliseconds (slice));
+                        remaining -= slice;
+                    }
+                }
+
+                const int n = (int) juce::jmin ((juce::int64) blockSize, totalOut - done);
+
+                for (int i = 0; i < n; ++i)
+                {
+                    const double srcPos = startSource + (double) (done + i) * ratio;
+                    float l = 0.0f;
+                    float r = 0.0f;
+
+                    if (srcPos < (double) srcLength)
+                    {
+                        const auto index = (juce::int64) std::floor (srcPos);
+                        const auto frac = (float) (srcPos - (double) index);
+                        float l0 = 0.0f, r0 = 0.0f, l1 = 0.0f, r1 = 0.0f;
+                        sampleAt (index, l0, r0);
+
+                        if (frac > 1.0e-6f)
+                        {
+                            sampleAt (index + 1, l1, r1);
+                            l = l0 + (l1 - l0) * frac;
+                            r = r0 + (r1 - r0) * frac;
+                        }
+                        else
+                        {
+                            l = l0;
+                            r = r0;
+                        }
+                    }
+
+                    block.setSample (0, i, l);
+                    block.setSample (1, i, r);
+                }
+
+                meter.process (block.getArrayOfReadPointers(), 2, n);
+                done += n;
+
+                if (onProgress && totalOut > 0)
+                    onProgress ((float) ((double) done / (double) totalOut));
+            }
+
+            if (shouldCancel && shouldCancel())
+            {
+                outcome.cancelled = true;
+                return outcome;
+            }
+
+            meter.flush();
+            const auto readings = meter.getReadings();
+
+            outcome.measurements.integratedLufs = readings.integratedLufs;
+            outcome.measurements.truePeakDb = readings.truePeakDb;
+            outcome.measurements.valid = readings.integratedValid
+                                         && std::isfinite (readings.integratedLufs)
+                                         && std::isfinite (readings.truePeakDb);
+
+            if (! outcome.measurements.valid)
+                outcome.error = "Could not measure the reference over the evaluated span.";
+            return outcome;
+        }
+    }
 
     /** One built-in parameter change as an undo action. The engine's attached
         CachedValue records the state-property change in the same transaction (its
@@ -559,8 +832,10 @@ namespace rrs
                 te::EditFileOperations ops (*edit);
                 ops.deleteTempVersion();
             }
+            resetAbSessionStateForEditReplacement();
             masterLimiterPlugin = nullptr;
             masterLoudnessPlugin = nullptr;
+            masterAbPlugin = nullptr;
             edit.reset();
         }
 
@@ -733,8 +1008,10 @@ namespace rrs
         cueSendGestureActive = false;
         cueSendGestureDirty = false;
 
+        resetAbSessionStateForEditReplacement();
         masterLimiterPlugin = nullptr;
         masterLoudnessPlugin = nullptr;
+        masterAbPlugin = nullptr;
         edit.reset();
 
         // A concert import belongs to the Edit being replaced; `openConcertSession`
@@ -2378,8 +2655,10 @@ namespace rrs
 
                 if (! buildConcertEdit (project))
                 {
+                    resetAbSessionStateForEditReplacement();
                     masterLimiterPlugin = nullptr;
                     masterLoudnessPlugin = nullptr;
+                    masterAbPlugin = nullptr;
                     edit.reset();
                     editFile = juce::File();
                     return false;
@@ -8494,8 +8773,10 @@ namespace rrs
             if (track == nullptr)
             {
                 lastError = "Could not create the track for channel \"" + channel.role + "\".";
+                resetAbSessionStateForEditReplacement();
                 masterLimiterPlugin = nullptr;
                 masterLoudnessPlugin = nullptr;
+                masterAbPlugin = nullptr;
                 edit.reset();
                 return false;
             }
@@ -13913,20 +14194,18 @@ namespace rrs
         if (edit == nullptr)
             return;
 
-        if (auto* limiter = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
-        {
-            limiter->setMasterMuted (masterMuted);
-            return;
-        }
-
-        // applyMasterGain can run while opening, before ensureMasterLimiterPlugin has
-        // cached the plugin: find an already-loaded limiter in the master chain.
+        // Master mute silences BOTH the mix and the reference A/B source: the mute
+        // node (MonitorLimiterPlugin) zeroes the master buffer and the A/B plugin
+        // gets the same flag (the A/B insert sits AFTER the limiter, so without it
+        // the reference would bypass the mute). Scanning the live master list also
+        // covers a limiter that applyMasterGain meets before it is cached.
         for (auto* plugin : edit->getMasterPluginList())
+        {
             if (auto* limiter = dynamic_cast<MonitorLimiterPlugin*> (plugin))
-            {
                 limiter->setMasterMuted (masterMuted);
-                return;
-            }
+            else if (auto* ab = dynamic_cast<AbReferencePlugin*> (plugin))
+                ab->setMasterMuted (masterMuted);
+        }
     }
 
     // The master volume plugin gain alone is not the source of truth for mute
@@ -13979,9 +14258,7 @@ namespace rrs
 
                 const auto type = plugin->getPluginType();
 
-                if (type == MonitorLimiterPlugin::xmlTypeName
-                    || type == te::LevelMeterPlugin::xmlTypeName
-                    || type == LoudnessMeterPlugin::xmlTypeName)
+                if (isSystemMasterPluginType (type))
                     continue;
 
                 if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
@@ -14161,9 +14438,7 @@ namespace rrs
 
             const auto type = plugin->getPluginType();
 
-            if (type == MonitorLimiterPlugin::xmlTypeName
-                || type == te::LevelMeterPlugin::xmlTypeName
-                || type == LoudnessMeterPlugin::xmlTypeName)
+            if (isSystemMasterPluginType (type))
                 continue;
 
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
@@ -14584,9 +14859,7 @@ namespace rrs
             const auto type = plugin.getPluginType();
 
             return type == te::VolumeAndPanPlugin::xmlTypeName
-                   || type == te::LevelMeterPlugin::xmlTypeName
-                   || type == MonitorLimiterPlugin::xmlTypeName
-                   || type == LoudnessMeterPlugin::xmlTypeName;
+                   || isSystemMasterPluginType (type);
         }
 
         std::vector<Session::PluginParameterInfo> collectPluginParameterInfo (te::Plugin& plugin)
@@ -15742,9 +16015,7 @@ namespace rrs
         // guard in case that list ever changes.
         const auto type = external->getPluginType();
 
-        if (type == MonitorLimiterPlugin::xmlTypeName
-            || type == te::LevelMeterPlugin::xmlTypeName
-            || type == LoudnessMeterPlugin::xmlTypeName)
+        if (isSystemMasterPluginType (type))
         {
             error = "The monitor limiter and level meter cannot be removed.";
             lastError = error;
@@ -17028,8 +17299,7 @@ namespace rrs
 
             const auto type = plugin->getPluginType();
 
-            if (type == MonitorLimiterPlugin::xmlTypeName
-                || type == te::LevelMeterPlugin::xmlTypeName)
+            if (isSystemMasterPluginType (type))
                 return;
 
             if (! plugin->canBeDisabled() || ! plugin->isEnabled())
@@ -17092,9 +17362,7 @@ namespace rrs
 
                 const auto type = plugin->getPluginType();
 
-                if (type == MonitorLimiterPlugin::xmlTypeName
-                    || type == te::LevelMeterPlugin::xmlTypeName
-                    || type == LoudnessMeterPlugin::xmlTypeName)
+                if (isSystemMasterPluginType (type))
                     continue;
 
                 if (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr
@@ -19504,8 +19772,10 @@ namespace rrs
             ops.deleteTempVersion();
         }
 
+        resetAbSessionStateForEditReplacement();
         masterLimiterPlugin = nullptr;
         masterLoudnessPlugin = nullptr;
+        masterAbPlugin = nullptr;
         edit.reset();
         editFile = juce::File();
         inputsConfigured = false;
@@ -21283,6 +21553,7 @@ namespace rrs
     {
         ensureMasterLimiterPlugin();
         ensureMasterLoudnessPlugin();
+        ensureMasterAbPlugin();
 
         // Fail-closed reopen (P2-1a review follow-up): a persisted `idMasterMuted=true`
         // without the master-chain mute node would claim "muted" while the master audio
@@ -21407,6 +21678,83 @@ namespace rrs
         masterLoudnessPlugin = nullptr;
     }
 
+    //==============================================================================
+    // Reference A/B monitor plugin (FR-AB-1..5; P4-3). A protected system insert in
+    // the master chain AFTER the loudness meter and BEFORE the master volume node
+    // (never mix data, never automatable/removable, bypassed in offline renders).
+    // Fail-closed: a 16-plugin master chain opens without A/B (warning) and
+    // `loadAbReference` refuses cleanly instead of corrupting the chain.
+    void Session::ensureMasterAbPlugin()
+    {
+        if (edit == nullptr)
+        {
+            masterAbPlugin = nullptr;
+            return;
+        }
+
+        auto& list = edit->getMasterPluginList();
+
+        if (masterAbPlugin != nullptr)
+        {
+            bool present = false;
+
+            for (auto p : list.getPlugins())
+                if (p == masterAbPlugin.get())
+                {
+                    present = true;
+                    break;
+                }
+
+            if (! present)
+                masterAbPlugin = nullptr;
+        }
+
+        if (masterAbPlugin != nullptr)
+            return;
+
+        for (auto p : list.getPlugins())
+            if (p != nullptr && p->getPluginType() == AbReferencePlugin::xmlTypeName)
+            {
+                masterAbPlugin = p;
+                return;
+            }
+
+        // Fail-closed: never exceed the master-chain budget (an older project at 16
+        // plugins opens without A/B; the rest of the chain is untouched).
+        const int limit = edit->engine.getEngineBehaviour().getEditLimits().maxNumMasterPlugins;
+
+        if (list.size() >= limit)
+        {
+            masterAbPlugin = nullptr;
+
+            if (! abInstallWarningIssued)
+            {
+                abInstallWarningIssued = true;
+                addStudioWarning ("warning: the reference A/B monitor could not be installed "
+                                  "(the master chain is full); reference A/B is unavailable");
+            }
+
+            return;
+        }
+
+        // Same no-undo child add as the loudness meter: the system insert must not
+        // create an undo step (undo/redo would remove/duplicate it).
+        if (auto plugin = edit->getPluginCache().createNewPlugin (AbReferencePlugin::create()))
+        {
+            plugin->removeFromParent();
+            list.state.addChild (plugin->state, list.state.getNumChildren(), nullptr);
+
+            for (auto p : list.getPlugins())
+                if (p != nullptr && p->getPluginType() == AbReferencePlugin::xmlTypeName)
+                {
+                    masterAbPlugin = p;
+                    return;
+                }
+        }
+
+        masterAbPlugin = nullptr;
+    }
+
     Session::MasterLoudnessReading Session::getMasterLoudness()
     {
         MasterLoudnessReading reading;
@@ -21443,6 +21791,573 @@ namespace rrs
         if (auto* plugin = dynamic_cast<LoudnessMeterPlugin*> (masterLoudnessPlugin.get()))
             plugin->requestReset();
     }
+
+    //==============================================================================
+    // Reference A/B monitoring (FR-AB-1..5; P4-3). Transient monitoring state:
+    // never persisted in the Edit/notes/recipe; the reference is read-only, never
+    // copied and bypassed in every offline render.
+    bool Session::loadAbReference (const juce::File& file, juce::String& error,
+                                   ab_reference::AbSource source)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No session is open.";
+            return false;
+        }
+
+        ensureMasterAbPlugin();
+
+        auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get());
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "The master chain is full: the reference A/B monitor "
+                                "cannot be installed. Free a master plugin slot and try again.";
+            return false;
+        }
+
+        if (abMeasurement != nullptr)
+            cancelAbMeasurement();
+
+        juce::String infoError;
+        auto info = ab_reference::loadAbReference (file, source, &infoError);
+
+        if (! info.isValid())
+        {
+            error = lastError = infoError.isNotEmpty()
+                                    ? infoError
+                                    : juce::String ("Could not open the reference WAV.");
+            return false;
+        }
+
+        if (! plugin->loadReference (file, error))
+        {
+            lastError = error;
+            return false;
+        }
+
+        abReference = info;
+        abMonitorMode = ab_reference::AbMonitorMode::mix;
+        abLastComparison.reset();
+        ++abReferenceSerial;
+        plugin->setMonitorMode (ab_reference::AbMonitorMode::mix);
+        plugin->setSuspendedForRender (false);
+        plugin->setLoudnessMatchDb (0.0, 0.0);
+        clearLastError();
+        return true;
+    }
+
+    void Session::clearAbReference()
+    {
+        if (abMeasurement != nullptr)
+            cancelAbMeasurement();
+
+        if (auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get()))
+        {
+            plugin->clearReference();
+            plugin->setSuspendedForRender (false);
+        }
+
+        abReference.reset();
+        abMonitorMode = ab_reference::AbMonitorMode::mix;
+        abLastComparison.reset();
+        ++abReferenceSerial;
+    }
+
+    bool Session::hasAbReference() const noexcept
+    {
+        if (! abReference.has_value() || ! abReference->isValid())
+            return false;
+
+        auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get());
+        return plugin != nullptr && plugin->hasReference();
+    }
+
+    ab_reference::AbReferenceInfo Session::getAbReferenceInfo() const
+    {
+        return abReference.has_value() ? *abReference : ab_reference::AbReferenceInfo {};
+    }
+
+    bool Session::setAbMonitorMode (ab_reference::AbMonitorMode mode)
+    {
+        if (edit == nullptr)
+            return false;
+
+        auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get());
+
+        if (plugin == nullptr)
+            return false;
+
+        if (mode == ab_reference::AbMonitorMode::reference && ! hasAbReference())
+            return false;
+
+        abMonitorMode = mode;
+        plugin->setSuspendedForRender (false);
+        plugin->setMonitorMode (mode);
+        return true;
+    }
+
+    ab_reference::AbMonitorMode Session::getAbMonitorMode() const noexcept
+    {
+        if (! hasAbReference())
+            return ab_reference::AbMonitorMode::mix;
+
+        return abMonitorMode;
+    }
+
+    bool Session::toggleAbReference()
+    {
+        if (! hasAbReference())
+            return false;
+
+        return setAbMonitorMode (abMonitorMode == ab_reference::AbMonitorMode::mix
+                                     ? ab_reference::AbMonitorMode::reference
+                                     : ab_reference::AbMonitorMode::mix);
+    }
+
+    ab_reference::AbComparison Session::getAbComparison() const
+    {
+        return abLastComparison.has_value() ? *abLastComparison
+                                            : ab_reference::AbComparison {};
+    }
+
+    ab_reference::AbReportSnapshot Session::getAbReportSnapshot (
+        const ab_reference::AbEvaluationRange& range) const
+    {
+        if (! abReference.has_value() || ! abLastComparison.has_value())
+            return {};
+
+        const auto& comparison = *abLastComparison;
+
+        if (! comparison.valid)
+            return {};
+
+        auto snapshot = ab_reference::buildAbReportSnapshot (*abReference, comparison);
+
+        if (! snapshot.valid)
+            return {};
+
+        // Explicit scope/span: the comparison must have been made over the same
+        // span (within 1 ms) — otherwise there is no matching A/B for this export.
+        if (range.endSeconds > range.startSeconds)
+        {
+            if (std::abs (range.startSeconds - comparison.evaluated.startSeconds) > 1.0e-3
+                || std::abs (range.endSeconds - comparison.evaluated.endSeconds) > 1.0e-3)
+                return {};
+
+            if (! range.label.isEmpty())
+                snapshot.evaluated.label = range.label;
+        }
+
+        return snapshot;
+    }
+
+    void Session::stopAbForRender()
+    {
+        abMonitorMode = ab_reference::AbMonitorMode::mix;
+
+        if (auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get()))
+        {
+            plugin->setMonitorMode (ab_reference::AbMonitorMode::mix);
+            plugin->setSuspendedForRender (true);
+        }
+    }
+
+    void Session::clearAbForRender()
+    {
+        if (auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get()))
+            plugin->setSuspendedForRender (false);
+    }
+
+    bool Session::isAbMeasuring() const noexcept
+    {
+        return abMeasurement != nullptr
+               && ! abMeasurement->finished.load (std::memory_order_acquire)
+               && ! abMeasurement->cancel.load (std::memory_order_acquire);
+    }
+
+    float Session::getAbMeasurementProgress() const noexcept
+    {
+        if (abMeasurement == nullptr)
+            return 0.0f;
+
+        return abMeasurement->progress.load (std::memory_order_acquire);
+    }
+
+    void Session::cancelAbMeasurement()
+    {
+        if (abMeasurement == nullptr)
+            return;
+
+        abMeasurement->cancel.store (true, std::memory_order_release);
+        abMeasurement->cv.notify_all();
+
+        if (abMeasurement->exportHandle != nullptr)
+            abMeasurement->exportHandle->cancel();
+    }
+
+    void Session::shutdownAbMeasurement()
+    {
+        if (abMeasurement == nullptr)
+            return;
+
+        auto state = abMeasurement;
+        state->sessionAlive.store (false, std::memory_order_release);
+        state->shutdown.store (true, std::memory_order_release);
+        state->cancel.store (true, std::memory_order_release);
+        state->cv.notify_all();
+
+        if (state->exportHandle != nullptr)
+            state->exportHandle->cancel();
+
+        if (state->worker.joinable())
+            state->worker.join();
+
+        // Destroying the handle on the message thread cancels/joins the WavExport
+        // renderer and cleans its own `.part-*` temps.
+        state->exportHandle.reset();
+
+        if (state->tempWav.existsAsFile())
+            state->tempWav.deleteFile();
+
+        if (state->tempReport.existsAsFile())
+            state->tempReport.deleteFile();
+
+        abMeasurement.reset();
+    }
+
+    void Session::resetAbSessionStateForEditReplacement()
+    {
+        shutdownAbMeasurement();
+        masterAbPlugin = nullptr;
+        abInstallWarningIssued = false;
+        abReference.reset();
+        abMonitorMode = ab_reference::AbMonitorMode::mix;
+        abLastComparison.reset();
+        ++abReferenceSerial;
+    }
+
+    bool Session::startAbMeasurement (double startSeconds, double endSeconds,
+                                      juce::String& error,
+                                      std::function<void (bool ok, const juce::String& err)> done)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No session is open.";
+            return false;
+        }
+
+        if (! hasAbReference() || ! abReference.has_value())
+        {
+            error = lastError = "No reference is loaded.";
+            return false;
+        }
+
+        if (abMeasurement != nullptr)
+        {
+            error = lastError = "An A/B measurement is already running.";
+            return false;
+        }
+
+        if (! std::isfinite (startSeconds) || ! std::isfinite (endSeconds)
+            || startSeconds < 0.0 || endSeconds <= startSeconds)
+        {
+            error = lastError = "The evaluation range is invalid: end must be greater than start.";
+            return false;
+        }
+
+        const double sessionLength = edit->getLength().inSeconds();
+        const double effectiveEnd = sessionLength > 0.0 ? juce::jmin (endSeconds, sessionLength)
+                                                         : endSeconds;
+
+        if (effectiveEnd <= startSeconds)
+        {
+            error = lastError = "The evaluation range is outside the session.";
+            return false;
+        }
+
+        auto& deviceManager = edit->engine.getDeviceManager();
+        auto sampleRate = deviceManager.getSampleRate();
+
+        if (deviceManager.deviceManager.getCurrentAudioDevice() == nullptr
+            || sampleRate <= 0.0)
+            sampleRate = AudioEngine::defaultSampleRate;
+
+        const auto tempWav = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("raw-radio-studio-ab-" + juce::Uuid().toString()
+                                                + ".wav");
+
+        auto state = std::make_shared<AbMeasurementState>();
+        state->referenceFile = abReference->file;
+        state->startSeconds = startSeconds;
+        state->endSeconds = effectiveEnd;
+        state->sessionRate = sampleRate;
+        state->referenceSerial = abReferenceSerial;
+        state->tempWav = tempWav;
+        state->tempReport = WavExport::reportFileFor (tempWav);
+
+        WavExportRange range;
+        range.startSeconds = startSeconds;
+        range.endSeconds = effectiveEnd;
+
+        // Plain render (no LUFS normalisation) into the OS temp directory — never
+        // studio/Renders, never a deliverable. The monitor limiter/A/B bypass in
+        // offline render; master plugins stay on (deliverable path).
+        state->exportHandle = WavExport::start (
+            *edit, tempWav,
+            [state] (bool ok, juce::File, juce::String renderError)
+            {
+                {
+                    const std::lock_guard<std::mutex> lock (state->mutex);
+                    state->renderFinished = true;
+                    state->renderOk = ok;
+                    state->renderError = renderError;
+                }
+
+                state->cv.notify_all();
+            },
+            /*suppressMetronome*/ true, range, WavExportMastering {});
+
+        if (state->exportHandle == nullptr)
+        {
+            if (tempWav.existsAsFile())
+                tempWav.deleteFile();
+
+            if (state->tempReport.existsAsFile())
+                state->tempReport.deleteFile();
+
+            error = lastError = "Could not start the offline mix render.";
+            return false;
+        }
+
+        abMeasurement = state;
+        clearLastError();
+
+        const auto fileName = state->referenceFile;
+        const auto rate = sampleRate;
+        const auto effectiveStart = startSeconds;
+        const auto effectiveEndCopy = effectiveEnd;
+
+        state->worker = std::thread ([this, state, done, fileName, rate, effectiveStart,
+                                      effectiveEndCopy]()
+        {
+            const auto shouldCancel = [state]
+            {
+                return state->cancel.load (std::memory_order_acquire)
+                       || state->shutdown.load (std::memory_order_acquire);
+            };
+
+            const auto postFinish = [this, state, done] (bool ok, const juce::String& message,
+                                                         ab_reference::AbComparison comparison,
+                                                         bool hasComparison)
+            {
+                juce::MessageManager::callAsync (
+                    [this, state, done, ok, message, comparison, hasComparison]
+                    {
+                        if (! state->sessionAlive.load (std::memory_order_acquire))
+                            return;
+
+                        // Destroy the WavExport handle on the message thread (joins
+                        // the renderer and removes its own temp files).
+                        if (state->exportHandle != nullptr)
+                        {
+                            state->exportHandle->cancel();
+                            state->exportHandle.reset();
+                        }
+
+                        if (state->tempWav.existsAsFile())
+                            state->tempWav.deleteFile();
+
+                        if (state->tempReport.existsAsFile())
+                            state->tempReport.deleteFile();
+
+                        const bool sameReference = state->referenceSerial == abReferenceSerial;
+                        const bool isCurrent = abMeasurement == state;
+                        bool finalOk = ok;
+                        juce::String finalMessage = message;
+
+                        if (finalOk && ! sameReference)
+                        {
+                            finalOk = false;
+                            finalMessage = "The reference changed during the measurement.";
+                        }
+
+                        if (finalOk && hasComparison && isCurrent)
+                        {
+                            abLastComparison = comparison;
+
+                            if (auto* plugin = dynamic_cast<AbReferencePlugin*> (
+                                    masterAbPlugin.get()))
+                            {
+                                double mixGainDb = 0.0;
+                                double refGainDb = 0.0;
+
+                                if (comparison.valid)
+                                {
+                                    // Attenuation-only matching of the louder side.
+                                    if (comparison.deltaLufs > 0.0)
+                                        mixGainDb = comparison.matchedGainDb;
+                                    else if (comparison.deltaLufs < 0.0)
+                                        refGainDb = comparison.matchedGainDb;
+                                }
+
+                                plugin->setLoudnessMatchDb (mixGainDb, refGainDb);
+                            }
+                        }
+
+                        state->finished.store (true, std::memory_order_release);
+
+                        if (state->worker.joinable())
+                            state->worker.join();
+
+                        if (isCurrent)
+                            abMeasurement.reset();
+
+                        if (done)
+                            done (finalOk, finalMessage);
+                    });
+            };
+
+            state->progress.store (0.05f, std::memory_order_release);
+
+            const auto refOutcome = measureReferenceSpan (
+                fileName, effectiveStart, effectiveEndCopy, rate,
+                [state] (float progress)
+                {
+                    state->progress.store (0.05f + 0.45f * progress,
+                                           std::memory_order_release);
+                },
+                shouldCancel);
+
+            if (refOutcome.cancelled || shouldCancel())
+            {
+                postFinish (false, "Cancelled", {}, false);
+                return;
+            }
+
+            if (! refOutcome.measurements.valid)
+            {
+                postFinish (false,
+                            refOutcome.error.isNotEmpty()
+                                ? refOutcome.error
+                                : juce::String ("Could not measure the reference."),
+                            {}, false);
+                return;
+            }
+
+            state->referenceMeasured = refOutcome.measurements;
+
+            // Wait for the offline mix render (its completion arrives on the
+            // message thread and wakes us).
+            {
+                std::unique_lock<std::mutex> lock (state->mutex);
+                state->cv.wait (lock, [state]
+                {
+                    return state->renderFinished
+                           || state->cancel.load (std::memory_order_acquire)
+                           || state->shutdown.load (std::memory_order_acquire);
+                });
+
+                if (shouldCancel())
+                {
+                    lock.unlock();
+                    postFinish (false, "Cancelled", {}, false);
+                    return;
+                }
+
+                if (! state->renderOk)
+                {
+                    auto renderError = state->renderError;
+                    lock.unlock();
+                    postFinish (false,
+                                renderError.isNotEmpty()
+                                    ? renderError
+                                    : juce::String ("The offline mix render failed."),
+                                {}, false);
+                    return;
+                }
+            }
+
+            state->progress.store (0.75f, std::memory_order_release);
+
+            if (shouldCancel())
+            {
+                postFinish (false, "Cancelled", {}, false);
+                return;
+            }
+
+            if (! state->tempWav.existsAsFile())
+            {
+                postFinish (false, "The offline render produced no file.", {}, false);
+                return;
+            }
+
+            const auto measuredMix = WavExport::measureFile (state->tempWav);
+
+            if (shouldCancel())
+            {
+                postFinish (false, "Cancelled", {}, false);
+                return;
+            }
+
+            ab_reference::AbMeasurements mixMeasured;
+            mixMeasured.integratedLufs = measuredMix.integratedLufs;
+            mixMeasured.truePeakDb = measuredMix.truePeakDb;
+            mixMeasured.valid = measuredMix.valid
+                                && std::isfinite (measuredMix.integratedLufs)
+                                && std::isfinite (measuredMix.truePeakDb)
+                                && (measuredMix.integratedLufs > -99.0f
+                                    || measuredMix.truePeakDb > -99.0f);
+
+            if (! mixMeasured.valid)
+            {
+                postFinish (false,
+                            measuredMix.error.isNotEmpty()
+                                ? measuredMix.error
+                                : juce::String ("Could not measure the mix over the evaluated span."),
+                            {}, false);
+                return;
+            }
+
+            state->progress.store (0.95f, std::memory_order_release);
+
+            ab_reference::AbEvaluationRange evaluated;
+            evaluated.startSeconds = effectiveStart;
+            evaluated.endSeconds = effectiveEndCopy;
+
+            const auto comparison = ab_reference::computeAbComparison (
+                mixMeasured, state->referenceMeasured, evaluated);
+
+            if (! comparison.valid)
+            {
+                postFinish (false, "The A/B comparison could not be computed.", {}, false);
+                return;
+            }
+
+            state->progress.store (1.0f, std::memory_order_release);
+            postFinish (true, {}, comparison, true);
+        });
+
+        return true;
+    }
+
+   #if RRS_STUDIO_TEST_HOOKS
+    void Session::setAbMeasurementTestDelayMsForTests (int totalDelayMs)
+    {
+        const std::lock_guard<std::mutex> lock (ab_test_hooks::mutex());
+        ab_test_hooks::delayMs() = juce::jmax (0, totalDelayMs);
+    }
+
+    void Session::clearAbMeasurementTestHooksForTests()
+    {
+        const std::lock_guard<std::mutex> lock (ab_test_hooks::mutex());
+        ab_test_hooks::delayMs() = 0;
+    }
+   #endif
 
     //==============================================================================
     tracktion::Plugin* Session::findGainStagePlugin (int trackIndex, int stage) const
@@ -23814,7 +24729,11 @@ namespace rrs
                     // While a transient monitor state is active during playback we skip
                     // this autosave tick (the next tick after stop/clear writes the
                     // lifted real state).
-                    if (! ((monitoringBypassActive || listeningCueMixIndex >= 0) && isPlaying()))
+                    // An A/B measurement runs an offline render on the same Edit;
+                    // skip the autosave tick until it finishes (the render frees
+                    // the playback context and reads the Edit concurrently).
+                    if (! ((monitoringBypassActive || listeningCueMixIndex >= 0) && isPlaying())
+                        && ! isAbMeasuring())
                         writeAutosaveTempVersion();
                 }
             }

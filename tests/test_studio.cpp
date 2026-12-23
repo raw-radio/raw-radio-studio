@@ -60,6 +60,7 @@
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
 #include "studio/RenderReport.h"
+#include "studio/AbCrossfade.h"
 #include "studio/AbReference.h"
 #include "studio/TimeStretch.h"
 #include "studio/WavRepair.h"
@@ -16722,4 +16723,107 @@ TEST_CASE ("A/B report snapshot: pretty/compact JSON and escaping round-trip (FR
         CHECK ((double) prop (parsed, "deltaTruePeakDb") == doctest::Approx (0.7));
         CHECK ((double) prop (parsed, "matchedGainDb") == doctest::Approx (-0.4));
     }
+}
+
+TEST_CASE ("A/B crossfade math: equal-gain ramp is continuous and ends at exact target (FR-AB-2)")
+{
+    using namespace rrs::ab_crossfade;
+
+    // Fade length at 48 kHz is ~10 ms worth of samples.
+    CHECK (fadeSamplesFor (48000.0) == 480);
+    CHECK (fadeSamplesFor (0.0) == 0);
+    CHECK (fadeSamplesFor (48000.0, 0.0) == 0);
+    CHECK (fadeSamplesFor (-1.0) == 0);
+
+    // Ramp 0 -> 1 over N samples: strictly monotonic, bounded step, ends EXACTLY
+    // on 1.0; and the reverse ramp lands exactly on 0.0.
+    const int fade = 480;
+    const float stepSize = 1.0f / (float) fade;
+
+    float weight = 0.0f;
+    float previous = weight;
+    int steps = 0;
+
+    while (weight < 1.0f && steps < fade * 4)
+    {
+        const float next = rrs::ab_crossfade::step (weight, 1.0f, stepSize);
+        CHECK (next >= weight);
+        CHECK (next - weight <= stepSize + 1.0e-7f);
+        previous = weight;
+        weight = next;
+        ++steps;
+    }
+
+    CHECK (weight == 1.0f);
+    CHECK (steps == fade);
+    CHECK (previous < 1.0f);
+    CHECK (rrs::ab_crossfade::step (weight, 1.0f, stepSize) == 1.0f);
+
+    weight = 1.0f;
+    steps = 0;
+
+    while (weight > 0.0f && steps < fade * 4)
+    {
+        const float next = rrs::ab_crossfade::step (weight, 0.0f, stepSize);
+        CHECK (next <= weight);
+        CHECK (weight - next <= stepSize + 1.0e-7f);
+        weight = next;
+        ++steps;
+    }
+
+    CHECK (weight == 0.0f);
+    CHECK (steps == fade);
+
+    // A zero/negative step switches instantly to the target; targets are clamped.
+    CHECK (rrs::ab_crossfade::step (0.25f, 1.0f, 0.0f) == 1.0f);
+    CHECK (rrs::ab_crossfade::step (0.25f, 0.0f, -1.0f) == 0.0f);
+    CHECK (rrs::ab_crossfade::step (0.5f, 5.0f, stepSize) == 0.5f + stepSize);
+    CHECK (rrs::ab_crossfade::step (0.5f, -5.0f, stepSize) == 0.5f - stepSize);
+
+    // Equal-gain weights sum to 1 and blend matches the linear ramp. The output
+    // of a smooth source through the crossfade is continuous (no jump bigger
+    // than the sources' own per-sample slope plus the fade step).
+    for (const float w : { 0.0f, 0.001f, 0.25f, 0.5f, 0.75f, 0.999f, 1.0f })
+    {
+        CHECK (rrs::ab_crossfade::mixWeight (w) + rrs::ab_crossfade::referenceWeight (w)
+               == doctest::Approx (1.0f));
+        CHECK (rrs::ab_crossfade::blend (0.8f, -0.2f, w)
+               == doctest::Approx (0.8f * (1.0f - w) + (-0.2f) * w));
+    }
+
+    CHECK (rrs::ab_crossfade::blend (0.4f, 0.7f, 0.0f) == doctest::Approx (0.4f));
+    CHECK (rrs::ab_crossfade::blend (0.4f, 0.7f, 1.0f) == doctest::Approx (0.7f));
+
+    // Continuity through the switch between two smooth sines of different
+    // frequency/amplitude: the adjacent-sample jump stays bounded by the true
+    // signal slopes (a hard cut would jump by up to the full amplitude sum).
+    const double sr = 48000.0;
+    const float a1 = 0.4f, a2 = 0.3f;
+    const double f1 = 1000.0, f2 = 440.0;
+    float w = 0.0f;
+    float last = 0.0f;
+    float maxJump = 0.0f;
+
+    for (int i = 0; i < fade * 4; ++i)
+    {
+        w = rrs::ab_crossfade::step (w, i >= fade ? 1.0f : 0.0f, stepSize);
+
+        const auto mix = a1 * (float) std::sin (2.0 * juce::MathConstants<double>::pi * f1 * i / sr);
+        const auto ref = a2 * (float) std::sin (2.0 * juce::MathConstants<double>::pi * f2 * i / sr);
+        const auto out = rrs::ab_crossfade::blend (mix, ref, w);
+
+        if (i > 0)
+            maxJump = juce::jmax (maxJump, std::abs (out - last));
+
+        last = out;
+    }
+
+    INFO ("max adjacent jump " << maxJump);
+    CHECK (maxJump < 0.09f);
+    CHECK (maxJump > 0.01f);   // the signal really is audible, not silence
+
+    // Fade-in gain reaches exactly 1.0 on the last sample and is monotonic.
+    CHECK (rrs::ab_crossfade::fadeInGain (0, 0) == 1.0f);
+    CHECK (rrs::ab_crossfade::fadeInGain (fade - 1, fade) == 1.0f);
+    CHECK (rrs::ab_crossfade::fadeInGain (0, fade) == doctest::Approx (1.0f / (float) fade));
 }

@@ -13,6 +13,7 @@
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -28,6 +29,7 @@
 #include "InputLevels.h"
 #include "InputTrackModel.h"
 #include "RoutingModel.h"
+#include "AbReference.h"
 #include "MonitorLimiter.h"
 #include "InputGrouping.h"
 #include "InputMapping.h"
@@ -38,6 +40,7 @@
 namespace rrs
 {
     class CueSendLevelUndoAction;
+    struct AbMeasurementState;
 
     /** The per-channel input level accumulator lives in its own engine-free
         header (`InputLevels.h`) so the audio-thread maths can be unit-tested
@@ -1939,6 +1942,73 @@ namespace rrs
 
         MasterLoudnessReading getMasterLoudness();
         void resetMasterLoudness();
+
+        //==============================================================================
+        // Reference A/B monitoring (FR-AB-1..5, Epic 9 R6-6; P4-3).
+        //
+        // The reference is the frozen `cm` master (or a user-picked WAV), opened
+        // READ-ONLY (never copied into the session/cm project). Playback/switching
+        // runs in a protected master plugin (`AbReferencePlugin`) inserted after the
+        // loudness meter and before the master volume; the reference is never a
+        // track, never part of the mix data (recipes/scenes) and bypassed in every
+        // offline render. A/B state (reference path, monitor mode, measurements) is
+        // TRANSIENT monitoring state: never written to the Edit, notes or recipe, and
+        // a reopened session starts with A/B off. Matching is attenuation-only.
+        bool loadAbReference (const juce::File& file, juce::String& error,
+                              ab_reference::AbSource source
+                                  = ab_reference::AbSource::userFile);
+        void clearAbReference();
+        bool hasAbReference() const noexcept;
+        ab_reference::AbReferenceInfo getAbReferenceInfo() const;
+
+        /** Mix (false) / Reference (true) monitor side. Selecting the reference
+            without a loaded reference is refused (false, mode unchanged). */
+        bool setAbMonitorMode (ab_reference::AbMonitorMode mode);
+        ab_reference::AbMonitorMode getAbMonitorMode() const noexcept;
+        bool toggleAbReference();
+
+        /** Last completed comparison (invalid until a measurement succeeds). */
+        ab_reference::AbComparison getAbComparison() const;
+
+        /** Background A/B measurement over [startSeconds, endSeconds] (FR-AB-3).
+            The mix is rendered offline to an OS TEMP file (never `studio/Renders`,
+            never a deliverable; monitor limiter bypassed, plain render) and both
+            sides are measured with the engine's `te::LoudnessMeter`; the reference
+            is streamed read-only over the same span (t -> t, shorter = silence).
+            Returns false + `error` when it cannot start (no reference, no session,
+            empty/invalid range, already measuring). `done` runs on the message
+            thread (`MessageManager::callAsync`): `ok=false` with a reason on
+            failure/cancel; temporary files are removed. Cancel takes effect
+            promptly; `startAbMeasurement` may be followed by `cancelAbMeasurement`
+            at any time. The result is stored as the last comparison and applied as
+            attenuation-only loudness matching on the monitor plugin. */
+        bool startAbMeasurement (double startSeconds, double endSeconds, juce::String& error,
+                                 std::function<void (bool ok, const juce::String& err)> done);
+        void cancelAbMeasurement();
+        bool isAbMeasuring() const noexcept;
+        float getAbMeasurementProgress() const noexcept;
+
+        /** Report snapshot for `range` (FR-MST-6/FR-AB-3): valid only when a
+            reference is loaded and a valid comparison was made over the same span
+            (start/end match within 1 ms; a non-empty `range.label` is copied into
+            `evaluated.label`). An empty range (end <= start) accepts the last
+            comparison as-is. Otherwise returns an invalid snapshot. */
+        ab_reference::AbReportSnapshot getAbReportSnapshot (
+            const ab_reference::AbEvaluationRange& range) const;
+
+        /** Export/render safety (FR-AB-4; analogous to `clearMonitoringBypass`):
+            `stopAbForRender` switches the monitor to Mix and suspends reference
+            processing (the plugin also bypasses in any offline render);
+            `clearAbForRender` lifts the suspension so A/B can be used again. */
+        void stopAbForRender();
+        void clearAbForRender();
+
+       #if RRS_STUDIO_TEST_HOOKS
+        /** Test hook: slows the background reference measurement (cancel-aware). */
+        static void setAbMeasurementTestDelayMsForTests (int totalDelayMs);
+        static void clearAbMeasurementTestHooksForTests();
+       #endif
+
         bool setMasterPan (float pan);                     ///< -1 (L) .. 0 (centre) .. 1 (R)
         float getMasterPan() const;
         bool setMasterMute (bool shouldMute);
@@ -3668,6 +3738,18 @@ namespace rrs
             kept in the master chain; protected like the limiter/meter). */
         tracktion::Plugin::Ptr masterLoudnessPlugin;
         void ensureMasterLoudnessPlugin();
+        /** Reference A/B monitor plugin (protected system insert after the
+            loudness meter; never mix data, bypassed in renders). */
+        tracktion::Plugin::Ptr masterAbPlugin;
+        void ensureMasterAbPlugin();
+        bool abInstallWarningIssued = false;
+        std::optional<ab_reference::AbReferenceInfo> abReference;
+        ab_reference::AbMonitorMode abMonitorMode = ab_reference::AbMonitorMode::mix;
+        std::optional<ab_reference::AbComparison> abLastComparison;
+        std::uint64_t abReferenceSerial = 0;
+        std::shared_ptr<AbMeasurementState> abMeasurement;
+        void shutdownAbMeasurement();
+        void resetAbSessionStateForEditReplacement();
         /** Inserts the pre-FX tap, the post-FX makeup and the post-fader tap into
             every audio track (idempotent; keeps them at their stage positions). */
         void ensureTrackGainStagePlugins();

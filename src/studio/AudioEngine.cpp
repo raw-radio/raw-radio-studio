@@ -4,6 +4,7 @@
 
 #include "DeviceError.h"
 #include "DeviceSelection.h"
+#include "AbReferencePlugin.h"
 #include "InputChannelPlan.h"
 #include "LoudnessMeterPlugin.h"
 #include "MonitorLimiterPlugin.h"
@@ -281,6 +282,9 @@ namespace rrs
 
         if (type == LoudnessMeterPlugin::xmlTypeName)
             return new LoudnessMeterPlugin (info);
+
+        if (type == AbReferencePlugin::xmlTypeName)
+            return new AbReferencePlugin (info);
 
         return {};
     }
