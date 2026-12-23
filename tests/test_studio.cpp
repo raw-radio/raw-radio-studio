@@ -47,6 +47,7 @@
 #include "studio/ExportCli.h"
 #include "studio/UnicodeNfc.h"
 #include "studio/WavRenderStage.h"
+#include "ui/RegionExportOutcomeUi.h"
 #include "studio/MixRecipe.h"
 #include "studio/AutomationCurveMatch.h"
 #include "studio/AutomationMap.h"
@@ -2685,6 +2686,42 @@ TEST_CASE ("wav export cancel decision: done is success, failed waits, live rend
            == WavCancelDecision::cancelAndReportCancelled);
     CHECK (wavCancelDecisionAfterJoin (WavRenderStage::cancelled, WavRenderStage::cancelled)
            == WavCancelDecision::cancelAndReportCancelled);
+}
+
+TEST_CASE ("region export UI outcome: actual result beats the cancel flag (P4-2)")
+{
+    using namespace rrs::regionexportui;
+
+    CHECK (isRegionExportCancelledError ("Cancelled"));
+    CHECK (isRegionExportCancelledError ("error: 01_Song.wav: Cancelled"));
+    CHECK_FALSE (isRegionExportCancelledError ("Cancelled by device"));
+    CHECK_FALSE (isRegionExportCancelledError ("error: 01_Song.wav: disk full"));
+
+    // Written file and no errors -> Success (even when Cancel was clicked in UI:
+    // the panel no longer feeds its flag into this classification).
+    CHECK (classifyRegionExportOutcome (juce::StringArray {}, 1)
+           == RegionExportOutcomeKind::success);
+
+    // A user cancel (the exporter's Cancelled entry, nothing written) -> Cancelled.
+    CHECK (classifyRegionExportOutcome (juce::StringArray { "error: 01_Song.wav: Cancelled" }, 0)
+           == RegionExportOutcomeKind::cancelled);
+    CHECK (classifyRegionExportOutcome (juce::StringArray { "Cancelled" }, 0)
+           == RegionExportOutcomeKind::cancelled);
+
+    // A real failure while Cancel was clicked -> Error (never masked as cancelled).
+    CHECK (classifyRegionExportOutcome (juce::StringArray { "error: 01_Song.wav: disk full" }, 0)
+           == RegionExportOutcomeKind::error);
+    CHECK (classifyRegionExportOutcome (
+               juce::StringArray { "error: 01_Song.wav: disk full",
+                                   "error: 01_Song.wav: Cancelled" },
+               0)
+           == RegionExportOutcomeKind::error);
+    CHECK (classifyRegionExportOutcome (juce::StringArray { "error: 01_Song.wav: disk full" }, 1)
+           == RegionExportOutcomeKind::error);
+
+    // Nothing written and no error is not a success/cancel.
+    CHECK (classifyRegionExportOutcome (juce::StringArray {}, 0)
+           == RegionExportOutcomeKind::error);
 }
 
 // P4-2 (FR-MST-3): 1-based `--tracks` numbers become 0-based engine indices for

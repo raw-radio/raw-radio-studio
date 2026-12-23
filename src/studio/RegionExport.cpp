@@ -129,9 +129,12 @@ namespace rrs::regionexport
 
                     // Pump briefly so WavExport's queued completion runs its
                     // metronome restore while the Handle is still alive (the
-                    // liveness token is only cleared on destruction).
+                    // liveness token is only cleared on destruction). The
+                    // completion is posted via callAsync on this (message) thread,
+                    // so the first dispatch delivers it; 1 s is only a safety
+                    // margin and the fallback below never blocks longer.
                     const auto drainDeadline = juce::Time::getMillisecondCounterHiRes()
-                                               + 500.0;
+                                               + 1000.0;
 
                     while (! state->finished.load()
                            && juce::Time::getMillisecondCounterHiRes() < drainDeadline)
@@ -150,6 +153,9 @@ namespace rrs::regionexport
 
                     if (decision == rrs::WavCancelDecision::finishAsSuccess)
                     {
+                        // Same return shape as the normal success path below:
+                        // `exportPlanned` fills hasScene/sceneId/sceneLabel and
+                        // restores the scene snapshot after this returns.
                         completed.plan = planned;
                         completed.seconds = duration;
                         return true;

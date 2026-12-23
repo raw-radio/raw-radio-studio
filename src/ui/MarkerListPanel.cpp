@@ -15,6 +15,7 @@
 #include "ui/OverlayWindowGeometry.h"
 #include "ui/PluginTransferDialogs.h"
 #include "ui/PluginTransferUiModel.h"
+#include "ui/RegionExportOutcomeUi.h"
 #include "ui/SceneBadgeModel.h"
 #include "ui/UiText.h"
 
@@ -1066,22 +1067,29 @@ constexpr int sceneWidth = 46;
             regionExportProgressWindow.reset();
         }
 
-        const bool cancelled = regionExportCancelRequested
-                               || (! outcome.errors.isEmpty()
-                                   && outcome.errors[0].endsWith ("Cancelled"));
+        // Classify from the ACTUAL outcome, never from the cancel-click flag:
+        // `finishAsSuccess` returns a written file (success even if Cancel was
+        // clicked), `waitForCompletion` returns the real error (not "cancelled").
+        const auto kind = rrs::regionexportui::classifyRegionExportOutcome (
+            outcome.errors, (int) outcome.written.size());
         regionExportCancelRequested = false;
 
         setRenderBusy (false);
 
-        if (cancelled)
+        if (kind == rrs::regionexportui::RegionExportOutcomeKind::cancelled)
         {
             report (tr (TextKey::Main_ExportCancelled));
             return;
         }
 
-        if (! outcome.errors.isEmpty())
+        if (kind == rrs::regionexportui::RegionExportOutcomeKind::error)
         {
-            report (outcome.errors[0], true);
+            // A real failure (never masked as cancelled): report the exporter's
+            // own error line; the empty-errors case is a defensive fallback.
+            report (outcome.errors.isEmpty()
+                        ? tr (TextKey::Main_ExportFailed, { { "error", juce::String() } })
+                        : outcome.errors[0],
+                    true);
             return;
         }
 
