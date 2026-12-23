@@ -56,6 +56,9 @@ namespace rrs
         ~MarkerListPanel() override;
 
         std::function<void()> onClose;
+        /** P4-4: opens the session mastering settings dialog (owned by MainComponent).
+            The Markup region-export menu carries the `Mastering settings...` item. */
+        std::function<void()> onOpenMasteringSettings;
 
         /** Surfaces a refusal or an informational note (MainComponent -> status line).
             `isError` picks the colour. */

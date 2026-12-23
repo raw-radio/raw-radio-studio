@@ -150,6 +150,9 @@ namespace rrs
         void exportRegion();
         void exportStems();
         void exportStemsTo (const std::vector<int>& selectedTracks);
+        /** P4-4 (FR-MM-10 / FR-MST-2): opens the modal per-session mastering
+            settings dialog (disabled while an export/A-B measurement owns the Edit). */
+        void openMasteringSettings();
         /** R4-4: progress dialog for the running stems batch (Cancel -> handle). */
         std::unique_ptr<juce::AlertWindow> stemsProgressWindow;
         double stemsProgressValue = 0.0;
@@ -183,7 +186,7 @@ namespace rrs
 
         void beginWavExport (const juce::File& file, WavExport::RenderRange range,
                              const juce::String& statusText,
-                             WavExport::Mastering mastering = rrs::defaultMastering());
+                             WavExport::Mastering mastering);
 
         /** P4-2 (FR-MST-4): shared completion/cancel cleanup for one WAV export.
             `requestId` guards against a late queued completion after a cancel
@@ -559,6 +562,7 @@ namespace rrs
         BrandButton exportRegionButton { tr (TextKey::Main_BtnExportRegion) };
         BrandButton clearRegionButton { tr (TextKey::Main_BtnClearRegion) };
         BrandButton stemsButton { tr (TextKey::Main_BtnExportStems) };
+        BrandButton masteringButton { tr (TextKey::Main_BtnMastering), BrandButton::Style::Secondary };
         BrandButton pluginsButton { tr (TextKey::Main_BtnPlugins) };
         BrandButton mixFileButton { tr (TextKey::Main_BtnMixFile), BrandButton::Style::Secondary };
         BrandButton routingButton { tr (TextKey::Main_BtnRouting) };

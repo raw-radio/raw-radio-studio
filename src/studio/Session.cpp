@@ -602,6 +602,12 @@ namespace rrs
         // `<studio>/mix/regions/<markerId>.json` is only an audit copy.
         const juce::Identifier idMixScenes { "rrsMixScenes" };
 
+        // Per-session mastering targets (P4-4): one root state property holding a
+        // JSON object with five keys (normaliseByLUFS, normaliseToLevelDb,
+        // limitTruePeak, truePeakCeilingDb, dither=false). Not mix data: never in
+        // recipes/scenes/notes.json/app settings.
+        const juce::Identifier idMasteringTargets { "rrsMasteringTargets" };
+
         // When an input track is deliberately converted to a MIDI track (legacy
         // sessions, or the fallback path when a fresh MIDI track cannot be
         // created), the original input mapping is snapshotted here so removing
@@ -3821,6 +3827,82 @@ namespace rrs
         // session has no cm sidecar (its take-sidecar shape is another writer's) and
         // this call is a no-op there.
         writeConcertRecordingNotes();
+    }
+
+    //==============================================================================
+    // Per-session mastering targets (P4-4)
+    WavExportMastering Session::getMasteringSettings() const
+    {
+        if (edit == nullptr)
+            return defaultMastering();
+
+        const auto value = edit->state.getProperty (idMasteringTargets);
+        juce::String text;
+
+        if (value.isString())
+            text = value.toString();
+        else if (value.getDynamicObject() != nullptr)
+            text = juce::JSON::toString (value, false);
+
+        return masteringtargets::fromJson (text);
+    }
+
+    bool Session::setMasteringSettings (const WavExportMastering& settingsIn,
+                                        juce::String& error)
+    {
+        if (rejectAbMeasurementMutation ("change mastering targets", &error))
+            return false;
+
+        error.clear();
+
+        auto settings = masteringtargets::toWavExportMastering (settingsIn);
+
+        if (! masteringtargets::validate (settings, error))
+        {
+            lastError = error;
+            return false;
+        }
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (masteringtargets::sameSettings (getMasteringSettings(), settings))
+        {
+            clearLastError();
+            return true;   // no change: no transaction, no save
+        }
+
+        const auto previous = edit->state.getProperty (idMasteringTargets);
+
+        beginUndoTransaction ("Mastering settings");
+        edit->state.setProperty (idMasteringTargets,
+                                 masteringtargets::toJson (settings),
+                                 &edit->getUndoManager());
+
+        if (! save())
+        {
+            // Roll the property back and drop the failed step when possible.
+            if (edit->getUndoManager().canUndo()
+                && edit->getUndoManager().getUndoDescription() == "Mastering settings")
+            {
+                edit->getUndoManager().undo();
+            }
+            else
+            {
+                edit->state.setProperty (idMasteringTargets, previous, nullptr);
+            }
+
+            error = lastError.isNotEmpty() ? lastError
+                                           : juce::String ("Could not save the session.");
+            lastError = error;
+            return false;
+        }
+
+        notifyChanged();
+        return true;
     }
 
     //==============================================================================

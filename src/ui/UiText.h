@@ -939,7 +939,35 @@
     X(Ab_ClearedStatus) \
     X(Ab_MeasuredStatus) \
     X(Ab_CancelledStatus) \
-    X(Ab_ProvTip)
+    X(Ab_ProvTip) \
+    X(Main_BtnMastering) \
+    X(Main_MasteringTip) \
+    X(Marker_MenuMastering) \
+    X(Mst_DialogTitle) \
+    X(Mst_Intro) \
+    X(Mst_NormaliseLabel) \
+    X(Mst_NormaliseTip) \
+    X(Mst_TargetField) \
+    X(Mst_TargetTip) \
+    X(Mst_TargetRange) \
+    X(Mst_CeilingLabel) \
+    X(Mst_CeilingTip) \
+    X(Mst_CeilingField) \
+    X(Mst_CeilingFieldTip) \
+    X(Mst_CeilingRange) \
+    X(Mst_DitherFixed) \
+    X(Mst_DitherTip) \
+    X(Mst_HoldBackCaveat) \
+    X(Mst_CliScopeNote) \
+    X(Mst_PlainRenderHint) \
+    X(Mst_InvalidTarget) \
+    X(Mst_InvalidCeiling) \
+    X(Mst_ResetDefaults) \
+    X(Mst_ResetTip) \
+    X(Mst_SavedStatus) \
+    X(Mst_SavedNoCeilingStatus) \
+    X(Mst_SavedPlainStatus) \
+    X(Mst_SaveFailed)
 
 namespace rrs
 {

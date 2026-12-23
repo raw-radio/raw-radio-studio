@@ -1056,10 +1056,11 @@ constexpr int sceneWidth = 46;
             }
         };
 
-        // Same mastering defaults as the main Export buttons (FR-MST-2) and the CLI.
+        // Same mastering targets as the main Export buttons (FR-MST-2 / FR-MM-10):
+        // the session's stored values (P4-4) instead of a hard-coded default.
         const auto outcome = rrs::regionexport::exportPlanned (session, { plan }, {}, -1,
-                                                               rrs::defaultMastering(), true,
-                                                               control);
+                                                               masteringForSession (session),
+                                                               true, control);
 
         if (regionExportProgressWindow != nullptr)
         {
@@ -1109,6 +1110,9 @@ constexpr int sceneWidth = 46;
         menu.addItem (1, tr (TextKey::Marker_MenuExportMix));
         menu.addItem (2, tr (TextKey::Marker_MenuExportMultitrack));
         menu.addItem (3, tr (TextKey::Marker_MenuExportStems));
+        const bool masteringOk = session.getEdit() != nullptr && ! renderingRegion
+                                 && isEnabled() && onOpenMasteringSettings != nullptr;
+        menu.addItem (4, tr (TextKey::Marker_MenuMastering), masteringOk);
         menu.addSeparator();
         menu.addItem (10, tr (TextKey::Marker_MenuStoreScene));
         menu.addItem (11, tr (TextKey::Marker_MenuApplyScene), hasScene);
@@ -1143,6 +1147,11 @@ constexpr int sceneWidth = 46;
                                     safe->exportMultitrackRegion (markerId);
                                 else if (result == 3)
                                     safe->exportStemsRegion (markerId);
+                                else if (result == 4)
+                                {
+                                    if (safe->onOpenMasteringSettings != nullptr)
+                                        safe->onOpenMasteringSettings();
+                                }
                                 else if (result == 10)
                                     safe->storeCurrentMixAsScene (markerId);
                                 else if (result == 11)

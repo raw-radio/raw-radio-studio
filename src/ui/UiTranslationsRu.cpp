@@ -944,6 +944,34 @@ namespace rrs::detail
             case TextKey::Ab_MeasuredStatus: return "Замер A/B: {dLufs}, {dTp}, подстройка {gain}";
             case TextKey::Ab_CancelledStatus: return "Замер A/B отменён.";
             case TextKey::Ab_ProvTip: return "{path}\n{date} UTC - только чтение (не копируется)";
+            case TextKey::Main_BtnMastering: return "Мастеринг";
+            case TextKey::Main_MasteringTip: return "Настройки мастеринга: цель LUFS и потолок true-peak";
+            case TextKey::Marker_MenuMastering: return "Настройки мастеринга...";
+            case TextKey::Mst_DialogTitle: return "Настройки мастеринга";
+            case TextKey::Mst_Intro: return "Цели для WAV-микса этой сессии (24 бит).";
+            case TextKey::Mst_NormaliseLabel: return "Нормализация по LUFS";
+            case TextKey::Mst_NormaliseTip: return "Нормализация рендера к целевой интегральной громкости";
+            case TextKey::Mst_TargetField: return "Цель (LUFS)";
+            case TextKey::Mst_TargetTip: return "Цель громкости в LUFS, от -70.0 до 0.0 (по умолчанию -13.5)";
+            case TextKey::Mst_TargetRange: return "-70.0 .. 0.0";
+            case TextKey::Mst_CeilingLabel: return "Ограничить true-peak";
+            case TextKey::Mst_CeilingTip: return "Придерживает усиление, чтобы true-peak не превысил потолок";
+            case TextKey::Mst_CeilingField: return "Потолок (dBTP)";
+            case TextKey::Mst_CeilingFieldTip: return "Потолок в dBTP, от -30.0 до 0.0 (по умолчанию -1.0)";
+            case TextKey::Mst_CeilingRange: return "-30.0 .. 0.0";
+            case TextKey::Mst_DitherFixed: return "Дизеринг: выкл (24 бит)";
+            case TextKey::Mst_DitherTip: return "Дизеринг выключен на 24 бит; отчёт пишет dither: false";
+            case TextKey::Mst_HoldBackCaveat: return "Только придерживание усиления, не brickwall-лимитер: для -13.5 LUFS добавьте лимитер в мастер-цепь.";
+            case TextKey::Mst_CliScopeNote: return "Хранится в сессии; флаги CLI перекрывают при рендере из консоли.";
+            case TextKey::Mst_PlainRenderHint: return "Нормализация выкл: обычный рендер (без громкости и true-peak).";
+            case TextKey::Mst_InvalidTarget: return "Введите цель от -70.0 до 0.0 LUFS.";
+            case TextKey::Mst_InvalidCeiling: return "Введите потолок от -30.0 до 0.0 dBTP.";
+            case TextKey::Mst_ResetDefaults: return "Сбросить к умолчанию";
+            case TextKey::Mst_ResetTip: return "Сброс к умолчанию: -13.5 LUFS / -1.0 dBTP";
+            case TextKey::Mst_SavedStatus: return "Мастеринг: нормализация {target} LUFS, потолок {ceiling} dBTP";
+            case TextKey::Mst_SavedNoCeilingStatus: return "Мастеринг: нормализация {target} LUFS, без потолка true-peak";
+            case TextKey::Mst_SavedPlainStatus: return "Мастеринг: обычный рендер (нормализация выкл)";
+            case TextKey::Mst_SaveFailed: return "Не удалось сохранить настройки мастеринга: {error}";
         }
 
         return "";
