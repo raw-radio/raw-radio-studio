@@ -669,7 +669,8 @@ namespace rrs
         bool anyExportBusy() const noexcept
         {
             return editlock::editActionsLocked (exportInProgress, stemsInProgress,
-                                                regionExportInProgress);
+                                                regionExportInProgress,
+                                                session.isEditLockedByAbMeasurement());
         }
 
         /** True while the quit confirmation dialog is open, so a second Cmd+Q /

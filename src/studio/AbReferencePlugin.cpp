@@ -36,7 +36,12 @@ namespace rrs
 
         // --- stream setup (message/audio thread atomics) -----------------------
         std::atomic<double> sampleRate { defaultReferenceSampleRate };
+        /** Sample rate the currently published stream was generated for (0 =
+            none); the consumer only adopts a stream whose rate matches the
+            current session rate (M3). */
+        std::atomic<double> streamRate { 0.0 };
         std::atomic<bool> hasReference { false };
+        std::atomic<bool> loaderFailed { false };
         std::atomic<std::uint32_t> streamEpoch { 0 };
 
         // --- SPSC ring / producer-consumer handshake ---------------------------
@@ -153,6 +158,29 @@ namespace rrs
         }
     };
 
+   #if RRS_STUDIO_TEST_HOOKS
+    namespace loader_test_hooks
+    {
+        std::mutex& mutex()
+        {
+            static std::mutex m;
+            return m;
+        }
+
+        int& openDelayMs()
+        {
+            static int value = 0;
+            return value;
+        }
+
+        int getOpenDelayMs()
+        {
+            const std::lock_guard<std::mutex> lock (mutex());
+            return openDelayMs();
+        }
+    }
+   #endif
+
     namespace
     {
         /** Background stream loader: opens the reference read-only, resamples it
@@ -166,12 +194,38 @@ namespace rrs
             using Impl = AbReferencePlugin::Impl;
             constexpr int cacheFrames = 4096;
 
+           #if RRS_STUDIO_TEST_HOOKS
+            {
+                int delayMs = loader_test_hooks::getOpenDelayMs();
+
+                while (delayMs > 0 && ! impl.loaderStop.load (std::memory_order_acquire))
+                {
+                    const int slice = juce::jmin (10, delayMs);
+                    sleepMs (slice);
+                    delayMs -= slice;
+                }
+            }
+           #endif
+
+            if (impl.loaderStop.load (std::memory_order_acquire))
+                return;
+
             juce::WavAudioFormat wav;
             std::unique_ptr<juce::AudioFormatReader> reader (
                 wav.createReaderFor (new juce::FileInputStream (file), true));
 
             if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+            {
+                // The probe succeeded but the file is gone/unreadable now: report
+                // the failure instead of silently leaving a dead "loaded" reference.
+                impl.loaderFailed.store (true, std::memory_order_release);
+                impl.hasReference.store (false, std::memory_order_release);
+                impl.consumerStopped.store (true, std::memory_order_release);
+                impl.streamEpoch.fetch_add (1, std::memory_order_acq_rel);
                 return;
+            }
+
+            impl.loaderFailed.store (false, std::memory_order_release);
 
             const double srcRate = reader->sampleRate;
             const juce::int64 srcLength = reader->lengthInSamples;
@@ -254,6 +308,7 @@ namespace rrs
                                                            std::memory_order_relaxed));
 
                 impl.referenceTotalSamples.store (totalSession, std::memory_order_release);
+                impl.streamRate.store (dstRate, std::memory_order_release);
                 impl.writePos.store (0, std::memory_order_relaxed);
                 impl.readPos.store (0, std::memory_order_relaxed);
                 impl.resetInProgress.store (false, std::memory_order_seq_cst);
@@ -362,7 +417,24 @@ namespace rrs
     void AbReferencePlugin::initialise (const te::PluginInitialisationInfo& info)
     {
         const double rate = info.sampleRate > 0.0 ? info.sampleRate : defaultReferenceSampleRate;
+        const double previous = impl->sampleRate.load (std::memory_order_acquire);
         impl->sampleRate.store (rate, std::memory_order_release);
+
+        // M3: a rate change invalidates the stream generated for the old rate
+        // (the consumer also checks `streamRate` against the current rate).
+        // Re-initialising at the SAME rate must not reset playback sync.
+        if (std::abs (rate - previous) > 0.5
+            && impl->hasReference.load (std::memory_order_acquire))
+        {
+            impl->streamEpoch.fetch_add (1, std::memory_order_acq_rel);
+            impl->consumerStopped.store (true, std::memory_order_release);
+
+            // Ask the loader to regenerate the stream at the new rate (from the
+            // stream start; the audio thread re-syncs to the current playhead on
+            // the next block if it is elsewhere).
+            impl->requestPosition.store (0, std::memory_order_release);
+            impl->requestSerial.fetch_add (1, std::memory_order_acq_rel);
+        }
     }
 
     void AbReferencePlugin::deinitialise()
@@ -398,6 +470,8 @@ namespace rrs
         impl->stopLoader();
         impl->loaderStop.store (false, std::memory_order_release);
         impl->referenceFile = file;
+        impl->loaderFailed.store (false, std::memory_order_release);
+        impl->streamRate.store (0.0, std::memory_order_release);
         impl->hasReference.store (true, std::memory_order_release);
         impl->monitorMode.store ((int) ab_reference::AbMonitorMode::mix,
                                  std::memory_order_release);
@@ -428,6 +502,8 @@ namespace rrs
     {
         impl->stopLoader();
         impl->hasReference.store (false, std::memory_order_release);
+        impl->loaderFailed.store (false, std::memory_order_release);
+        impl->streamRate.store (0.0, std::memory_order_release);
         impl->monitorMode.store ((int) ab_reference::AbMonitorMode::mix,
                                  std::memory_order_release);
         impl->mixMatchGain.store (1.0f, std::memory_order_release);
@@ -441,6 +517,25 @@ namespace rrs
     {
         return impl->hasReference.load (std::memory_order_acquire);
     }
+
+    bool AbReferencePlugin::hasReferenceLoadError() const noexcept
+    {
+        return impl->loaderFailed.load (std::memory_order_acquire);
+    }
+
+   #if RRS_STUDIO_TEST_HOOKS
+    void AbReferencePlugin::setLoaderOpenDelayMsForTests (int delayMs)
+    {
+        const std::lock_guard<std::mutex> lock (loader_test_hooks::mutex());
+        loader_test_hooks::openDelayMs() = juce::jmax (0, delayMs);
+    }
+
+    void AbReferencePlugin::clearLoaderTestHooksForTests()
+    {
+        const std::lock_guard<std::mutex> lock (loader_test_hooks::mutex());
+        loader_test_hooks::openDelayMs() = 0;
+    }
+   #endif
 
     void AbReferencePlugin::setMonitorMode (ab_reference::AbMonitorMode mode) noexcept
     {
@@ -506,13 +601,21 @@ namespace rrs
 
         for (;;)
         {
-            if (! impl->hasReference.load (std::memory_order_acquire))
+            if (! impl->hasReference.load (std::memory_order_acquire)
+                || impl->loaderFailed.load (std::memory_order_acquire))
                 return false;
 
             const auto request = impl->requestSerial.load (std::memory_order_acquire);
+            const double rate = impl->sampleRate.load (std::memory_order_acquire);
+            const double streamRate = impl->streamRate.load (std::memory_order_acquire);
+            const bool rateOk = streamRate > 0.0 && std::abs (streamRate - rate) <= 0.5;
+            const auto published = impl->publishedSerial.load (std::memory_order_acquire);
 
-            if (impl->publishedSerial.load (std::memory_order_acquire) == request
-                && impl->referenceTotalSamples.load (std::memory_order_acquire) > 0)
+            if (published != request)
+            {
+                // waiting
+            }
+            else if (rateOk && impl->referenceTotalSamples.load (std::memory_order_acquire) > 0)
                 return true;
 
             if (std::chrono::steady_clock::now() >= deadline)
@@ -623,9 +726,13 @@ namespace rrs
         const auto blockStartSample = (juce::int64) std::llround (editStartSeconds * sr);
 
         const bool resetInProgress = state.resetInProgress.load (std::memory_order_seq_cst);
+        const double streamRate = state.streamRate.load (std::memory_order_acquire);
+        const bool streamRateMatches = streamRate > 0.0 && std::abs (streamRate - sr) <= 0.5;
 
         // --- transport jump / first block: fade the old reference out, resync ---
-        if (state.synced && (blockStartSample != state.nextExpectedSample || resetInProgress))
+        if (state.synced
+            && (blockStartSample != state.nextExpectedSample || resetInProgress
+                || ! streamRateMatches))
         {
             state.synced = false;
             state.consumerStopped.store (true, std::memory_order_release);
@@ -645,7 +752,14 @@ namespace rrs
             const auto request = state.requestSerial.load (std::memory_order_acquire);
             const auto published = state.publishedSerial.load (std::memory_order_acquire);
 
-            if (published == request && ! resetInProgress && total > 0)
+            if (published == request && ! streamRateMatches && ! resetInProgress)
+            {
+                // M3: the published stream was generated for another sample rate
+                // (loaded before the first initialise or after a rate change):
+                // ask the loader to regenerate it at the current rate.
+                state.requestResyncFromAudioThread (blockStartSample);
+            }
+            else if (published == request && ! resetInProgress && total > 0)
             {
                 const auto target = state.requestPosition.load (std::memory_order_relaxed);
 

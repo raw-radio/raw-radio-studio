@@ -23,6 +23,7 @@
 #include "InputRouting.h"
 #include "PluginSelection.h"
 #include "TimeStretch.h"
+#include "UnicodeNfc.h"
 #include "WavExport.h"
 #include "WavRepair.h"
 
@@ -103,6 +104,23 @@ namespace rrs
         std::uint64_t referenceSerial = 0;
 
         ab_reference::AbMeasurements referenceMeasured;
+
+        // M1: offline-render isolation snapshot (restored on completion/cancel/
+        // shutdown like MainComponent::beginWavExport / RegionExport).
+        bool renderIsolated = false;
+        const tracktion::Edit* transportEdit = nullptr;
+        bool transportContextWasAllocated = false;
+        bool transportWasPlaying = false;
+        bool transportWasRecording = false;
+        double transportPositionSeconds = 0.0;
+        bool soloBypassWasActive = false;
+        ab_reference::AbMonitorMode abMonitorModeBefore = ab_reference::AbMonitorMode::mix;
+        std::uint64_t abReferenceSerialBefore = 0;
+
+        // M2: master volume/pan neutralised for the pre-master mix measurement.
+        bool masterVolumeNeutralised = false;
+        float savedMasterSliderPos = 0.0f;
+        float savedMasterPan = 0.0f;
 
         std::thread worker;
     };
@@ -1198,6 +1216,9 @@ namespace rrs
 
     bool Session::setTrackName (int index, const juce::String& name)
     {
+        if (rejectAbMeasurementMutation ("rename a track"))
+            return false;
+
         auto* track = getTrack (index);
 
         if (track == nullptr)
@@ -1319,6 +1340,9 @@ namespace rrs
 
     int Session::addMidiTrack (const juce::String& name)
     {
+        if (rejectAbMeasurementMutation ("add a track"))
+            return -1;
+
         if (edit == nullptr)
         {
             lastError = "Open a session before adding tracks.";
@@ -2322,6 +2346,9 @@ namespace rrs
 
     int Session::addAudioTrack (const juce::String& name)
     {
+        if (rejectAbMeasurementMutation ("add a track"))
+            return -1;
+
         if (edit == nullptr)
         {
             lastError = "Open a session before adding tracks.";
@@ -2449,6 +2476,9 @@ namespace rrs
 
     bool Session::removeAudioTrack (int index)
     {
+        if (rejectAbMeasurementMutation ("remove a track"))
+            return false;
+
         if (edit == nullptr)
             return false;
 
@@ -2572,6 +2602,9 @@ namespace rrs
     //==============================================================================
     bool Session::importAudioFile (const juce::File& sourceFile)
     {
+        if (rejectAbMeasurementMutation ("import audio"))
+            return false;
+
         if (edit == nullptr)
         {
             lastError = "Open a session before importing.";
@@ -3208,6 +3241,9 @@ namespace rrs
 
     bool Session::addRegion (double startSeconds, double endSeconds)
     {
+        if (rejectAbMeasurementMutation ("add a region"))
+            return false;
+
         if (edit == nullptr)
         {
             lastError = "No open session.";
@@ -11280,6 +11316,9 @@ namespace rrs
     // Basic mixer (FR-MIX-1/3)
     bool Session::setTrackGainDb (int trackIndex, float db)
     {
+        if (rejectAbMeasurementMutation ("change a track gain"))
+            return false;
+
         auto* track = getTrack (trackIndex);
 
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
@@ -11315,6 +11354,9 @@ namespace rrs
 
     bool Session::setTrackPan (int trackIndex, float pan)
     {
+        if (rejectAbMeasurementMutation ("change a track pan"))
+            return false;
+
         auto* track = getTrack (trackIndex);
 
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
@@ -11349,6 +11391,9 @@ namespace rrs
 
     bool Session::setTrackMute (int trackIndex, bool shouldMute)
     {
+        if (rejectAbMeasurementMutation ("change a track mute"))
+            return false;
+
         auto* track = getTrack (trackIndex);
 
         if (track == nullptr)
@@ -11422,6 +11467,9 @@ namespace rrs
 
     bool Session::setTrackSolo (int trackIndex, bool shouldSolo)
     {
+        if (rejectAbMeasurementMutation ("change a track solo"))
+            return false;
+
         auto* track = getTrack (trackIndex);
 
         if (track == nullptr)
@@ -14078,6 +14126,9 @@ namespace rrs
 
     bool Session::setMasterGainDb (float db)
     {
+        if (rejectAbMeasurementMutation ("change the master gain"))
+            return false;
+
         if (edit == nullptr)
             return false;
 
@@ -14095,6 +14146,9 @@ namespace rrs
 
     bool Session::setMasterPan (float pan)
     {
+        if (rejectAbMeasurementMutation ("change the master pan"))
+            return false;
+
         if (edit == nullptr)
             return false;
 
@@ -14129,6 +14183,9 @@ namespace rrs
 
     bool Session::setMasterMute (bool shouldMute)
     {
+        if (rejectAbMeasurementMutation ("change the master mute"))
+            return false;
+
         if (edit == nullptr)
             return false;
 
@@ -14671,6 +14728,9 @@ namespace rrs
                                       juce::String& error, int externalOrdinal)
     {
         error.clear();
+        if (rejectAbMeasurementMutation ("insert a master plugin", &error))
+            return false;
+
 
         if (edit == nullptr)
         {
@@ -15605,6 +15665,9 @@ namespace rrs
                                        juce::String& error)
     {
         error.clear();
+        if (rejectAbMeasurementMutation ("insert a built-in effect", &error))
+            return false;
+
 
         if (edit == nullptr)
         {
@@ -15672,6 +15735,9 @@ namespace rrs
     bool Session::removeBuiltinPlugin (int trackIndex, int builtinIndex, juce::String& error)
     {
         error.clear();
+        if (rejectAbMeasurementMutation ("remove a built-in effect", &error))
+            return false;
+
 
         if (edit == nullptr)
         {
@@ -15931,6 +15997,9 @@ namespace rrs
     bool Session::insertMasterBuiltinPlugin (const juce::String& typeId, juce::String& error)
     {
         error.clear();
+        if (rejectAbMeasurementMutation ("insert a master built-in effect", &error))
+            return false;
+
 
         if (edit == nullptr)
         {
@@ -15993,6 +16062,9 @@ namespace rrs
     bool Session::removeMasterPlugin (int pluginIndex, juce::String& error)
     {
         error.clear();
+        if (rejectAbMeasurementMutation ("remove a master plugin", &error))
+            return false;
+
 
         if (edit == nullptr)
         {
@@ -16034,6 +16106,9 @@ namespace rrs
     bool Session::removeMasterBuiltinPlugin (int builtinIndex, juce::String& error)
     {
         error.clear();
+        if (rejectAbMeasurementMutation ("remove a master built-in effect", &error))
+            return false;
+
 
         if (edit == nullptr)
         {
@@ -17558,6 +17633,9 @@ namespace rrs
     bool Session::insertPluginInternal (int trackIndex, const juce::PluginDescription& description,
                                         int pluginIndex, int externalOrdinal)
     {
+        if (rejectAbMeasurementMutation ("insert a plugin"))
+            return false;
+
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -17699,6 +17777,9 @@ namespace rrs
 
     bool Session::removePlugin (int trackIndex, int pluginIndex)
     {
+        if (rejectAbMeasurementMutation ("remove a plugin"))
+            return false;
+
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -19566,6 +19647,9 @@ namespace rrs
 
     bool Session::save()
     {
+        if (rejectAbMeasurementMutation ("save the session"))
+            return false;
+
         // A transient monitoring bypass must never leak into the project: lift it
         // (restoring the real `enabled` values) before the Edit is serialised.
         if (monitoringBypassActive)
@@ -19581,6 +19665,12 @@ namespace rrs
 
     bool Session::saveInternal (bool warnOfFailure)
     {
+        if (abMeasurement != nullptr)
+        {
+            lastError = "Cannot save the session while an A/B measurement is running.";
+            return false;
+        }
+
         if (edit == nullptr || editFile == juce::File())
             return false;
 
@@ -19618,6 +19708,9 @@ namespace rrs
     {
         if (edit == nullptr)
             return false;
+        if (rejectAbMeasurementMutation ("save the session"))
+            return false;
+
 
         if (monitoringBypassActive)
             clearMonitoringBypass();
@@ -21716,6 +21809,10 @@ namespace rrs
             if (p != nullptr && p->getPluginType() == AbReferencePlugin::xmlTypeName)
             {
                 masterAbPlugin = p;
+
+                if (auto* ab = dynamic_cast<AbReferencePlugin*> (p))
+                    ab->setMasterMuted (masterMuted);
+
                 return;
             }
 
@@ -21748,6 +21845,10 @@ namespace rrs
                 if (p != nullptr && p->getPluginType() == AbReferencePlugin::xmlTypeName)
                 {
                     masterAbPlugin = p;
+
+                    if (auto* ab = dynamic_cast<AbReferencePlugin*> (p))
+                        ab->setMasterMuted (masterMuted);
+
                     return;
                 }
         }
@@ -21807,6 +21908,19 @@ namespace rrs
             return false;
         }
 
+        // Validate the new reference BEFORE touching any running measurement:
+        // a bad path/corrupt WAV must not cancel an in-flight A/B measurement.
+        juce::String infoError;
+        auto info = ab_reference::loadAbReference (file, source, &infoError);
+
+        if (! info.isValid())
+        {
+            error = lastError = infoError.isNotEmpty()
+                                    ? infoError
+                                    : juce::String ("Could not open the reference WAV.");
+            return false;
+        }
+
         ensureMasterAbPlugin();
 
         auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get());
@@ -21821,22 +21935,13 @@ namespace rrs
         if (abMeasurement != nullptr)
             cancelAbMeasurement();
 
-        juce::String infoError;
-        auto info = ab_reference::loadAbReference (file, source, &infoError);
-
-        if (! info.isValid())
-        {
-            error = lastError = infoError.isNotEmpty()
-                                    ? infoError
-                                    : juce::String ("Could not open the reference WAV.");
-            return false;
-        }
-
         if (! plugin->loadReference (file, error))
         {
             lastError = error;
             return false;
         }
+
+        plugin->setMasterMuted (masterMuted);
 
         abReference = info;
         abMonitorMode = ab_reference::AbMonitorMode::mix;
@@ -21877,7 +21982,18 @@ namespace rrs
 
     ab_reference::AbReferenceInfo Session::getAbReferenceInfo() const
     {
-        return abReference.has_value() ? *abReference : ab_reference::AbReferenceInfo {};
+        if (! abReference.has_value())
+            return ab_reference::AbReferenceInfo {};
+
+        auto info = *abReference;
+        auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get());
+
+        if (plugin != nullptr && plugin->hasReferenceLoadError())
+            info.error = "The reference WAV could not be opened by the loader "
+                         "(the file may have been removed or corrupted after it was selected): "
+                         + info.file.getFullPathName();
+
+        return info;
     }
 
     bool Session::setAbMonitorMode (ab_reference::AbMonitorMode mode)
@@ -21939,8 +22055,13 @@ namespace rrs
         if (! snapshot.valid)
             return {};
 
+        if (! std::isfinite (range.startSeconds) || ! std::isfinite (range.endSeconds))
+            return {};
+
         // Explicit scope/span: the comparison must have been made over the same
         // span (within 1 ms) — otherwise there is no matching A/B for this export.
+        // An explicitly finite empty range (end <= start) accepts the last
+        // comparison as-is.
         if (range.endSeconds > range.startSeconds)
         {
             if (std::abs (range.startSeconds - comparison.evaluated.startSeconds) > 1.0e-3
@@ -21948,7 +22069,11 @@ namespace rrs
                 return {};
 
             if (! range.label.isEmpty())
-                snapshot.evaluated.label = range.label;
+                snapshot.evaluated.label = nfc::normalize (range.label);
+        }
+        else if (! range.label.isEmpty())
+        {
+            snapshot.evaluated.label = nfc::normalize (range.label);
         }
 
         return snapshot;
@@ -22025,7 +22150,102 @@ namespace rrs
         if (state->tempReport.existsAsFile())
             state->tempReport.deleteFile();
 
+        // Note: shutdown runs on close/new/destructor replacement — the old Edit
+        // is about to be destroyed, so restoring its playback context/master
+        // volume would be wrong (the normal completion path restores state).
         abMeasurement.reset();
+    }
+
+    bool Session::rejectAbMeasurementMutation (const juce::String& action,
+                                               juce::String* errorOut)
+    {
+        if (abMeasurement == nullptr)
+            return false;
+
+        const auto message = "Cannot " + action + " while an A/B measurement is running.";
+        lastError = message;
+
+        if (errorOut != nullptr)
+            *errorOut = message;
+
+        return true;
+    }
+
+    bool Session::isEditLockedByAbMeasurement() const noexcept
+    {
+        return abMeasurement != nullptr;
+    }
+
+    void Session::restoreAbMeasurementMasterVolume (AbMeasurementState& state)
+    {
+        if (! state.masterVolumeNeutralised)
+            return;
+
+        state.masterVolumeNeutralised = false;
+
+        if (edit == nullptr)
+            return;
+
+        if (auto mv = edit->getMasterVolumePlugin())
+        {
+            if (mv->volParam != nullptr)
+                mv->volParam->setParameter (state.savedMasterSliderPos,
+                                            juce::dontSendNotification);
+
+            if (mv->panParam != nullptr)
+                mv->panParam->setParameter (state.savedMasterPan,
+                                            juce::dontSendNotification);
+        }
+    }
+
+    void Session::restoreAbMeasurementRenderState (AbMeasurementState& state)
+    {
+        if (! state.renderIsolated)
+            return;
+
+        state.renderIsolated = false;
+
+        if (edit == nullptr || state.transportEdit != edit.get())
+            return;
+
+        // Same restore order as beginWavExport/finishWavExport: solo listening
+        // aids back, A/B monitor restored, master volume/pan restored, then the
+        // live playback context and transport rebuilt.
+        setSoloBypassForRender (state.soloBypassWasActive);
+
+        if (auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get()))
+        {
+            plugin->setSuspendedForRender (false);
+
+            if (hasAbReference() && state.abReferenceSerialBefore == abReferenceSerial)
+            {
+                abMonitorMode = state.abMonitorModeBefore;
+                plugin->setMonitorMode (abMonitorMode);
+            }
+            else
+            {
+                abMonitorMode = ab_reference::AbMonitorMode::mix;
+                plugin->setMonitorMode (ab_reference::AbMonitorMode::mix);
+            }
+        }
+        else
+        {
+            abMonitorMode = ab_reference::AbMonitorMode::mix;
+        }
+
+        restoreAbMeasurementMasterVolume (state);
+
+        if (state.transportContextWasAllocated || state.transportWasPlaying
+            || state.transportWasRecording)
+        {
+            OfflineRenderTransportState ts;
+            ts.edit = state.transportEdit;
+            ts.contextWasAllocated = state.transportContextWasAllocated;
+            ts.wasPlaying = state.transportWasPlaying;
+            ts.wasRecording = state.transportWasRecording;
+            ts.positionSeconds = state.transportPositionSeconds;
+            restoreTransportAfterOfflineRender (ts);
+        }
     }
 
     void Session::resetAbSessionStateForEditReplacement()
@@ -22060,6 +22280,14 @@ namespace rrs
         if (abMeasurement != nullptr)
         {
             error = lastError = "An A/B measurement is already running.";
+            return false;
+        }
+
+        if (masterMuted)
+        {
+            // The temp mix render runs through the master chain; the mute node
+            // zeroes it even offline, so a measurement would only measure silence.
+            error = lastError = "The master is muted: unmute it before an A/B measurement.";
             return false;
         }
 
@@ -22104,6 +22332,56 @@ namespace rrs
         range.startSeconds = startSeconds;
         range.endSeconds = effectiveEnd;
 
+        // M1: the same offline-render isolation contract as
+        // MainComponent::beginWavExport / RegionExport::exportPlanned. The temp
+        // render frees the live playback context, honours Solo and bypassed
+        // monitoring FX unless we lift them here; every exit path restores them.
+        {
+            const auto transportState = captureTransportForOfflineRender();
+            state->transportEdit = transportState.edit;
+            state->transportContextWasAllocated = transportState.contextWasAllocated;
+            state->transportWasPlaying = transportState.wasPlaying;
+            state->transportWasRecording = transportState.wasRecording;
+            state->transportPositionSeconds = transportState.positionSeconds;
+            state->soloBypassWasActive = soloBypassForRender;
+            state->abMonitorModeBefore = abMonitorMode;
+            state->abReferenceSerialBefore = abReferenceSerial;
+            state->renderIsolated = true;
+
+            clearCueMixListening();
+            clearMonitoringBypass();
+            stopAbForRender();
+            setSoloBypassForRender (true);
+        }
+
+        // M2: the temp mix render is measured PRE master volume/pan so it is
+        // comparable with the raw reference; the master fader/pan then applies
+        // equally to both sides in monitoring (never double-attenuating the
+        // reference). Restored on every exit path.
+        if (auto mv = edit->getMasterVolumePlugin())
+        {
+            const float neutralPos = te::decibelsToVolumeFaderPosition (0.0f);
+            const float savedPos = mv->volParam != nullptr
+                                       ? mv->volParam->getCurrentValue()
+                                       : neutralPos;
+            const float savedPan = mv->panParam != nullptr
+                                       ? mv->panParam->getCurrentValue()
+                                       : 0.0f;
+
+            if (std::abs (savedPos - neutralPos) > 1.0e-6f || std::abs (savedPan) > 1.0e-6f)
+            {
+                state->savedMasterSliderPos = savedPos;
+                state->savedMasterPan = savedPan;
+                state->masterVolumeNeutralised = true;
+
+                if (mv->volParam != nullptr)
+                    mv->volParam->setParameter (neutralPos, juce::dontSendNotification);
+
+                if (mv->panParam != nullptr)
+                    mv->panParam->setParameter (0.0f, juce::dontSendNotification);
+            }
+        }
+
         // Plain render (no LUFS normalisation) into the OS temp directory — never
         // studio/Renders, never a deliverable. The monitor limiter/A/B bypass in
         // offline render; master plugins stay on (deliverable path).
@@ -22130,6 +22408,7 @@ namespace rrs
             if (state->tempReport.existsAsFile())
                 state->tempReport.deleteFile();
 
+            restoreAbMeasurementRenderState (*state);
             error = lastError = "Could not start the offline mix render.";
             return false;
         }
@@ -22186,6 +22465,13 @@ namespace rrs
                             finalMessage = "The reference changed during the measurement.";
                         }
 
+                        // Unlock the Edit before restoring render state (the
+                        // restore may resume playback / flush an automation pass).
+                        if (isCurrent)
+                            abMeasurement.reset();
+
+                        restoreAbMeasurementRenderState (*state);
+
                         if (finalOk && hasComparison && isCurrent)
                         {
                             abLastComparison = comparison;
@@ -22213,9 +22499,6 @@ namespace rrs
 
                         if (state->worker.joinable())
                             state->worker.join();
-
-                        if (isCurrent)
-                            abMeasurement.reset();
 
                         if (done)
                             done (finalOk, finalMessage);
@@ -24742,7 +25025,7 @@ namespace rrs
 
     bool Session::writeAutosaveTempVersion()
     {
-        if (edit == nullptr)
+        if (edit == nullptr || abMeasurement != nullptr)
             return false;
 
         bool saved = false;

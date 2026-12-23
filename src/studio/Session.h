@@ -1986,6 +1986,12 @@ namespace rrs
                                  std::function<void (bool ok, const juce::String& err)> done);
         void cancelAbMeasurement();
         bool isAbMeasuring() const noexcept;
+        /** True while a measurement owns the Edit for its offline mix render
+            (from start until the completion/cancel callback ran). Mutating
+            Session calls and `save()`/`saveAs()` are refused while true; the UI
+            lock (`MainComponent::anyExportBusy`) includes this state. After
+            completion or a cancelled completion it is false again. */
+        bool isEditLockedByAbMeasurement() const noexcept;
         float getAbMeasurementProgress() const noexcept;
 
         /** Report snapshot for `range` (FR-MST-6/FR-AB-3): valid only when a
@@ -3750,6 +3756,10 @@ namespace rrs
         std::shared_ptr<AbMeasurementState> abMeasurement;
         void shutdownAbMeasurement();
         void resetAbSessionStateForEditReplacement();
+        bool rejectAbMeasurementMutation (const juce::String& action,
+                                          juce::String* errorOut = nullptr);
+        void restoreAbMeasurementMasterVolume (AbMeasurementState&);
+        void restoreAbMeasurementRenderState (AbMeasurementState&);
         /** Inserts the pre-FX tap, the post-FX makeup and the post-fader tap into
             every audio track (idempotent; keeps them at their stage positions). */
         void ensureTrackGainStagePlugins();

@@ -3699,6 +3699,9 @@ TEST_CASE ("edit lock: any render - including a region render - locks the Edit")
     CHECK (editActionsLocked (false, false, true));
     CHECK (editActionsLocked (true, true, true));
     CHECK (editActionsLocked (false, true, true));
+    CHECK_FALSE (editActionsLocked (false, false, false, false));
+    CHECK (editActionsLocked (false, false, false, true));
+    CHECK (editActionsLocked (true, false, false, true));
 
     // The enable states derive straight from it: no Edit actions while locked.
     for (int mask = 0; mask < 8; ++mask)

@@ -17,7 +17,7 @@
 // The decision is a pure function so it is unit-tested (the GUI components are not
 // part of any test binary) and every call site shares ONE definition:
 //
-//     MainComponent::anyExportBusy() == editlock::editActionsLocked (a, b, c)
+//     MainComponent::anyExportBusy() == editlock::editActionsLocked (a, b, c, d)
 //
 // A child component added later that can write to the Edit must be added to
 // `lockedPanels` AND disabled in `refreshTransportUi`; the list is data so a unit test
@@ -38,10 +38,17 @@ namespace rrs::editlock
                                                               "automation" };
 
     /** True while ANY offline render owns the Edit: a full/session export, a stems
-        batch, or the Markup panel's single-region render. */
+        batch, the Markup panel's single-region render, or a background A/B
+        measurement (its mix render). */
+    inline bool editActionsLocked (bool sessionExport, bool stemsExport,
+                                   bool regionExport, bool abMeasurement) noexcept
+    {
+        return sessionExport || stemsExport || regionExport || abMeasurement;
+    }
+
     inline bool editActionsLocked (bool sessionExport, bool stemsExport,
                                    bool regionExport) noexcept
     {
-        return sessionExport || stemsExport || regionExport;
+        return editActionsLocked (sessionExport, stemsExport, regionExport, false);
     }
 }

@@ -78,6 +78,12 @@ namespace rrs
 
         bool hasReference() const noexcept;
 
+        /** True when the background loader could not open the reference after the
+            initial read-only probe (e.g. the file was removed/corrupted between
+            the probe and the loader opening it). `hasReference()` is then false;
+            Session surfaces this through `getAbReferenceInfo().error`. */
+        bool hasReferenceLoadError() const noexcept;
+
         // --- transient monitoring controls (audio-thread atomics) --------------
         void setMonitorMode (ab_reference::AbMonitorMode mode) noexcept;
         ab_reference::AbMonitorMode getMonitorMode() const noexcept;
@@ -105,6 +111,13 @@ namespace rrs
         std::uint64_t getConsumedReferenceSamples() const noexcept;
         std::uint64_t getUnderrunCount() const noexcept;
         std::uint64_t getResyncCount() const noexcept;
+
+       #if RRS_STUDIO_TEST_HOOKS
+        /** Test hooks: delay the loader's file open (to remove/corrupt the file
+            between the probe and the loader) and clear the delay. */
+        static void setLoaderOpenDelayMsForTests (int delayMs);
+        static void clearLoaderTestHooksForTests();
+       #endif
 
     private:
         std::unique_ptr<Impl> impl;
