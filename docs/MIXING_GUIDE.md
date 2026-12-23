@@ -13,7 +13,8 @@
 > `[НЕТ]` — средства в студии нет.
 >
 > **Статусы «есть / нет»:** живой LUFS-метр на мастере — есть (`LoudnessMeterPlugin`, P3); A/B
-против `cm` — planned; GUI мастер-цепи и GUI посылов/шин — есть (P3); **автоматизация громкости и
+против `cm` — core доставлен (P4-3a `d94d6c8` + P4-3b `bf40b03`), UI — P4-3c pending (§8.5); GUI
+мастер-цепи и GUI посылов/шин — есть (P3); **автоматизация громкости и
 панорамы (P2-1, 1a–1d) доставлена и установлена в `f52f156` (devops 2026-12-21; dmg `3335bcd6…`
 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B; installed — awaiting owner acceptance)** — трек/
 мастер/linked-pair, рецепт v4, режимы/write-on-move, лейн 64 px + master-лейн, 39 ключей `Auto_*`;
@@ -554,6 +555,40 @@ LUFS/TP/LRA, прослушивание на телефоне/в моно.
 - **`limitTruePeak` = hold-back усиления**, а не лимитер → без лимитера в мастер-цепи цель −13.5
   не дожать (§2). Рабочая связка: `masterPlugins` (glue + `AUPeakLimiter`) → `masterGainDb` →
   R6-этап (`−13.5` / `−1.0`) → проверить `.report.json` + `ffmpeg` на WAV и MP3.
+
+### 8.5 A/B против эталона (FR-AB-1…5; core P4-3a/3b — delivered, UI P4-3c — pending)
+
+- **Эталон:** фриз `cm`-мастера — `master/*.wav` (fallback `mix/*.wav`) в `<cm-project>`,
+  либо пользовательский WAV; открывается **read-only** и никогда не копируется в запись или
+  `cm`-проект (FR-AB-1). Плеер эталона — системный вставной плагин `rrsAbReference` в
+  master-цепи (после loudness meter/до master volume), стримит эталон в синхроне по
+  `rc.editTime` (`t→t`; короче — тишина, длиннее — обрезка); переключение Mix/Reference идёт
+  equal-gain crossfade ~10 мс без клика (FR-AB-2) `[ФАКТ: AbReferencePlugin/AbCrossfade.h]`.
+- **Согласование громкости:** только **attenuation-only** gain на эталоне (тише или равна
+  опорной; микшер не поднимается), чтобы сравнение не выигрывал просто более громкий файл;
+  замер даёт **ΔLUFS** (mix − reference по span) и **ΔTP** к потолку эталона (FR-AB-3). Цель —
+  в пределах ±0.3 LU и TP ≤ потолка эталона (NFR-MM-5; на `lissa-day-041226` эталон
+  `−13.6 LUFS / −1.9 dBTP`).
+- **Изоляция:** эталон не попадает в рендер/стемы/экспорт/`tracksToDo`, не пишется в
+  recipe/scene/`notes` и не попадает в `masterChain` отчёта; A/B-состояние **не
+  персистится** (reopen → Mix без эталона); блок `"ab"` в `*.report.json` пишется только при
+  явно переданном валидном snapshot (FR-AB-4) `[ФАКТ: Session/WavExportRange::abReport]`.
+- **Как мерить:** `startAbMeasurement` (фоновый offline plain render микса без монитор-лимитера
+  во временный файл + потоковый `te::LoudnessMeter` эталона с post-master transform
+  статических master volume/pan), `getAbMeasurementProgress`, `getAbComparison`,
+  `getAbReportSnapshot`, `cancelAbMeasurement`; Edit lock на время замера
+  (`Cannot modify the session while an A/B measurement is running.`); `stopAbForRender` →
+  после экспорта A/B возвращается в **Mix** (Reference не восстанавливается).
+- **Ограничения v1:** замер отказывает до мутаций, если на мастере есть automation points
+  volume/pan, идёт запись, режим ≠ read (`Disable master volume/pan automation before an A/B
+  measurement.`) или мастер замьючен (`The master is muted: unmute it before an A/B
+  measurement.`); при полной мастер-цепи загрузка A/B отказывает fail-closed (`master chain is
+  full…`; A/B — постоянный system-slot → user slots 12); clip-плагины/инструменты вне v1;
+  transport-мутаторы (play/pause/stop/…) guard'ятся fail-closed — UI P4-3c учитывать.
+- **Статус:** ядро (`AbReferencePlugin`/`AbCrossfade.h`, `Session` API, фон замер, отчёт)
+  доставлено `bf40b03` (база — P4-3a `d94d6c8`); **UI-панель/переключатель/provenance/дельта/
+  measuring-состояния — P4-3c pending**; ручная проверка click-free на устройстве — после
+  P4-3c.
 
 ---
 

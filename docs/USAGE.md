@@ -1278,8 +1278,8 @@ appear only after the report is ready. **If the measurement failed:** the WAV is
 report carries `"ok": false`, `"measured": null` and `measureError` with the error text (a failed
 measurement is never silently skipped), and completion reports failure. Cancel during a render or
 measurement removes the temporary files, leaves the previous file untouched and restores the
-metronome. A/B against a reference is the next package (P4-3); dither is off by default
-(`targets.dither`).
+metronome. A/B against a reference is core-delivered (P4-3a/3b, merge `bf40b03`), UI —
+P4-3c pending; dither is off by default (`targets.dither`).
 
 **P4-2 render hardening (delivered merge `36f2f9a`; not in the installed build `f52f156`):**
 `--tracks 1,2,7` now also applies to `--export-session` and `--export-regions` (the report adds

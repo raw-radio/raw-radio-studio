@@ -5,9 +5,41 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.30.0
-> **Last updated:** 2026-12-23 (Epic 9 — **delivery note: P4-2 render hardening is delivered** in
-> `main` — merge `36f2f9a` (`merge: P4-2 render hardening — CLI validation, selected tracks,
+> **Document version:** 1.31.0
+> **Last updated:** 2026-12-23 (Epic 9 — **delivery note: P4-3b reference A/B plugin, streaming
+> sync, session API and report is delivered** in `main` — merge `bf40b03` (`merge: P4-3b
+> reference A/B plugin, streaming sync, session API and report (FR-AB-1…5)`; `--no-ff
+> --signoff`; branch `feat/p4-3b-ab-plugin` from `main` `d94d6c8`: `a56a8c5` + review fixes
+> `a755850`, `858b600`, `b3642ec`; 17 files, +5 173/−34; new
+> `src/studio/AbReferencePlugin.{h,cpp}`, `src/studio/AbCrossfade.h`). Base: P4-3a reference A/B
+> model — merge `d94d6c8` (`feat/p4-3a-ab-model`: `4af07a3` + `8888fd8`). Review `code-reviewer`:
+> round 1 **`changes requested`** (M1 offline isolation/restore; M2 master gain/pan; M3
+> sample-rate race; M4 Edit not guarded) → `a755850` → delta `changes requested` (M2 blocker:
+> master automation/side effects of `setParameter`; M4 incomplete; `error` out-param;
+> false-positive `mutError`) → `858b600` → delta `changes requested` (`setMonitoringBypass`/
+> `removeInstrument`/`convertTrackToMidi`/cue/submix/send/`setTrackMakeupDb`/metronome/presets/
+> routing persist; `&error`) → `b3642ec` → delta **`approve with comments`** (no blockers/majors).
+> Gate: ASan on `b3642ec` (105, incremental build 1140 s) **12/12 `492.68 s`** (integration
+> `442.46 s`, unit `3.45 s`). Numbers: unit **258 / 185 834**; `A/B reference:*` **16 / 4 753**;
+> regress green (incl. `master loudness*` 1/549, `master chain*` 3/111, `automation:*` 37/2 011);
+> Mac fast-set 3/3; `--i18n` OK; `add_test=12`. **Delivered (FR-AB-1…5 core):**
+> `AbReferencePlugin` (`xmlTypeName="rrsAbReference"`, system-insert in the master chain after the
+> loudness meter / before master volume; read-only streaming with loader thread, resample to the
+> session rate, bounded SPSC ring, `rc.editTime` sync, equal-gain crossfade ~10 ms,
+> attenuation-only match gains, sample-rate epoch, bypass in offline render, master mute also
+> silences the reference, loader failure state); `AbCrossfade.h`; `Session` A/B API
+> (`loadAbReference`/`clearAbReference`/`hasAbReference`/`getAbReferenceInfo`/`setAbMonitorMode`/
+> `getAbMonitorMode`/`toggleAbReference`/`getAbComparison`/`startAbMeasurement`/
+> `cancelAbMeasurement`/`isAbMeasuring`/`getAbMeasurementProgress`/`getAbReportSnapshot`/
+> `stopAbForRender`/`clearAbForRender`, `ensureMasterAbPlugin` fail-closed); transient A/B
+> excluded from render/stems/recipe/scene/notes/`masterChain`; background measurement with
+> offline isolation/restore, temp mix without the monitor limiter, post-master reference
+> transform, refusals on master vol/pan automation/recording/mode≠read and on `masterMuted`;
+> Edit lock `rejectAbMeasurementMutation` (207 places) / `isEditLockedByAbMeasurement()`;
+> report `ab` only when an explicit valid snapshot is passed. **UI (panel/switch/provenance/
+> delta/measuring states, i18n, manual checklist) — P4-3c pending; next P4-3c → P4-4; R6-9
+> dither — owner decision.** Installed build `f52f156` unchanged; new dmg by owner decision.
+> Previously — **delivery note: P4-2 render hardening is delivered** in `main` — merge `36f2f9a` (`merge: P4-2 render hardening — CLI validation, selected tracks,
 > progress/Cancel, NFC and ±1 ms (FR-MST-3/4/5)`; branch `feat/p4-2-render-hardening` from `main`
 > `524bd32`: `e8a5dae` + review fixes `2d63dde`, `99b3a66`, `e0f07df`, `fa5f1be`; 22 files; new
 > `src/studio/{ExportCli,UnicodeNfc,WavRenderStage}.h`, `src/ui/RegionExportOutcomeUi.h`;
@@ -1644,18 +1676,18 @@ curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and th
 | FR-MST-3 | **Render scope.** The same render path serves: **full session**, **the active named region**, **selected tracks only** (`tracksToDo` / `allowedClips`), and **stems** (existing `StemsExport`, pre-master). A region render's duration matches the region to **±1 ms** against `record.json` frames; file names come from the region `label` in **NFC** and survive Cyrillic on both macOS and Linux. | [hard] | **delivered (2026-12-23, P4-2; render path 2026-12-15)** — full session (`--export-session`), region (`RegionExport`), range/stems/multitrack (`--export-stems --tracks`, `--export-multitrack`); **P4-2:** `--tracks` also applies to `--export-session`/`--export-regions` (`ExportSelection.h` `mapTrackSelection` 1-based → 0-based + return-closure, `WavExportRange::{trackIndices, selectionTrackNumbers}` → `params.tracksToDo`; stale/out-of-range non-empty list fails with `The selected tracks do not exist in this session.` before `createDirectory()`; out-of-range CLI → exit 2); report `selection: { kind: "tracks", trackNumbers }` only when selected; NFC normalisation (`UnicodeNfc.h` `nfc::normalize`, CCC table verified against `unicodedata` 13.0) in `RegionExportNaming::sanitizeLabel`/`baseFileName`/`uniqueFileName` and in report `region.label`/`scene.label`; ±1 ms test recorded (frames ≤48 at 48 kHz) (EPIC9_GAPS §5.6) |
 | FR-MST-4 | **Progress and cancel.** The render surfaces `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`, FR-MX-8); cancel takes effect in ≤ 1 s, removes the temporary output and leaves `studio/Renders/` without partial files. The metronome is suppressed for the duration of the render and restored on every exit path (already the delivered `WavExport` behaviour). | [hard] | **delivered (2026-12-23, P4-2; base 2026-12-15, P4-1)** — one render owns the Edit (locks, serialisation), a timed-out region render fails alone, the stems batch reports progress; **P4-1:** measurement + report run on a worker thread (`Handle::getStage()` — `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`), cancel during measuring/rendering removes the temp and leaves the previous destination/report untouched, the metronome is restored on every exit path; **P4-2:** modal progress/Cancel dialog for the single session export (`MainComponent::beginWavExport`: stages `rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel → `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel) and for a region (`MarkerListPanel::exportRegion`); `RegionExport::ExportControl {shouldCancel, onProgress}` cancels the batch and removes temps while leaving the old destination/report; `WavRenderStage.h` decides the post-join cancel race (`failed` wins → real error, `done` → success, else cancelled); `RegionExportOutcomeUi.h` classifies the outcome from the actual result (not the cancel flag); keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`; dialog gated by `getPeer()!=nullptr` (headless); the ≤ 1 s cancel timing is a manual check (`MANUAL_TEST_P4.md` `[4-2]`) (EPIC9_GAPS §5.6) |
 | FR-MST-5 | **Dither — engine only, explicit, recorded.** The delivery target is **24-bit** (`WavExport::bitDepth`), where the quantisation floor is far below the analogue floor, so dithering is **off by default** (`Renderer::Parameters::ditheringEnabled = false`). If it is exposed as an option it is the **engine's** dither (no own noise-shaping code, FR-MM-2), it is **recorded in the report** (the `dither` flag, `on` / `off`) and it never changes silently between two renders of the same settings. *(Owner confirmation of the 24-bit default is an open item — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6.)* | [hard] | **partial (2026-12-15; unchanged by P4-1/P4-2)** — `ditheringEnabled` is wired to `Renderer::Parameters` (off by default at 24-bit) and recorded as `targets.dither` in the report; owner confirmation of the default still open (EPIC9_GAPS §5.6 R6-9) |
-| FR-MST-6 | **Render report.** Every mastering render writes a sidecar JSON next to the WAV: measured **integrated LUFS and true peak**, sample peak, duration, the render scope and targets (`shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `ditheringEnabled`), the master chain (plugin names + versions), the studio version and the UTC date, plus — when an A/B was made — the reference's measured values and the deltas (FR-AB-3). The numbers are measured by the same meter the UI shows (FR-MST-1), and must agree with an independent measurement within NFR-MST-1. | [hard] | **partial (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — `<name>.report.json` next to every successful render: `scope`, `region`, `scene`, `measured`, `targets`, `masterChain` (without the monitor-only plugins; **`version`** per entry — external `desc.version`, builtin studio version, fallback `"unknown"`), `studioVersion`, `utcDate`, **`ok`** (additive; `true` on a good measurement), **`selection: { kind: "tracks", trackNumbers }`** only when tracks were selected (P4-2), NFC `region`/`scene` labels (P4-2); **measurement failure is explicit** — the WAV is valid and the report carries `ok:false`, `measured:null`, `measureError:<text>` (never silently skipped); measurement/report run off the message thread and the WAV+report pair is installed transactionally (`installPairAtomically`: preflight, `*.bak-<uuid>` backup, rollback; a crash between the two renames leaves `.bak-*` — known limitation); no A/B reference fields yet (**P4-3**); P4-1 follow-ups m2/m4/m6 closed in P4-2 (crash documented in `RenderReport.h`) (EPIC9_GAPS §5.6) |
+| FR-MST-6 | **Render report.** Every mastering render writes a sidecar JSON next to the WAV: measured **integrated LUFS and true peak**, sample peak, duration, the render scope and targets (`shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `ditheringEnabled`), the master chain (plugin names + versions), the studio version and the UTC date, plus — when an A/B was made — the reference's measured values and the deltas (FR-AB-3). The numbers are measured by the same meter the UI shows (FR-MST-1), and must agree with an independent measurement within NFR-MST-1. | [hard] | **partial (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — `<name>.report.json` next to every successful render: `scope`, `region`, `scene`, `measured`, `targets`, `masterChain` (without the monitor-only plugins; **`version`** per entry — external `desc.version`, builtin studio version, fallback `"unknown"`), `studioVersion`, `utcDate`, **`ok`** (additive; `true` on a good measurement), **`selection: { kind: "tracks", trackNumbers }`** only when tracks were selected (P4-2), NFC `region`/`scene` labels (P4-2); **measurement failure is explicit** — the WAV is valid and the report carries `ok:false`, `measured:null`, `measureError:<text>` (never silently skipped); measurement/report run off the message thread and the WAV+report pair is installed transactionally (`installPairAtomically`: preflight, `*.bak-<uuid>` backup, rollback; a crash between the two renames leaves `.bak-*` — known limitation); an **`ab` block is written only when an explicit valid A/B snapshot is passed** (P4-3b: reference measured values and deltas; otherwise the field is absent — never from global state); P4-1 follow-ups m2/m4/m6 closed in P4-2 (crash documented in `RenderReport.h`) (EPIC9_GAPS §5.6) |
 | FR-MST-7 | **Delivery is WAV only** (contract for FR-MM-13 / NG11). The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/` and nothing else. **MP3 320 + ID3, checksums and any packaging stay outside** the application, in the existing `cm`/ffmpeg CLI; no encoder, no ID3 writer, no upload path ships here. | [hard] | **delivered (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — 24-bit WAV at the session rate into `studio/Renders/`, nothing else; the exporter creates the folder; MP3/ID3 stay outside; the WAV replaces the destination atomically only after the report is ready, and a measurement error still delivers the valid WAV with an `ok:false` report; CLI: `--normalise-lufs`/`--true-peak`/`--plain-render` require `--export-session` or `--export-regions` (exit 2 otherwise, checked before `--version`/`--measure`/`--list-plugins`/selftests); `--plain-render` + mastering flags conflict kept (P4-2) |
 
 #### 3.13.2 Reference A/B against the `cm` master (FR-AB-1…5)
 
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
-| FR-AB-1 | **Load the frozen reference.** The reference is the finished **`cm` master** of the session — `<cm-project>/master/*.wav`, falling back to `mix/*.wav` — or any user-picked WAV. It is opened **read-only** and never copied into the recording root or the concert-master project (FR-CM-3). The reference's provenance (file name, date, measured LUFS/TP) is shown in the UI, so "the reference" cannot be mistaken for the mix. | [target] | planned (R6) |
-| FR-AB-2 | **Playback and switching.** The reference plays **in sync with the playhead** (same transport, sample-aligned start at the current position) and switching between **mix** and **reference** is a gesture, not a re-render: **no click** at the switch (a short equal-gain crossfade or a matched-loudness gain stage — measurable by meter and by ear) and the switch point is the same musical position. A/B is meaningful **over a region** (FR-MX-7): the comparison evaluates the active region by default. | [target] | planned (R6) |
-| FR-AB-3 | **Matched loudness and deltas.** Switching applies **loudness matching** so the comparison is not won by the louder file, and the UI shows the metrics: **ΔLUFS** (mix − reference, integrated, over the evaluated span) and **ΔTP** (true peak vs the reference ceiling), next to the reference's own measured values. The target is within **±0.3 LU** integrated and TP **≤ the reference ceiling** (NFR-MM-5: reference measured at **−13.6 LUFS / −1.9 dBTP** on `lissa-day-041226`). | [target] | planned (R6) |
-| FR-AB-4 | **The reference never leaks into a deliverable.** The reference is a monitoring source: it is excluded from the mix render, from stems, from exports and from `tracksToDo`; it is not a track in the Edit (or, if implemented as one, it is explicitly excluded from every render path and cannot be soloed into a bounce). A/B state is **not** persisted as mix state. | [hard] | planned (R6) |
-| FR-AB-5 | **A/B is a comparison, not a target-chaser.** The tool reports the delta; it does not auto-EQ, auto-limit or «match» the mix to the reference beyond the matched-loudness gain of FR-AB-3 (FR-MM-2 / NG9). Any automatic loudness *normalisation* is the mastering render's LUFS stage (FR-MST-2), and it is applied to the delivered file, never to the monitored A/B. | [hard] | planned (R6) |
+| FR-AB-1 | **Load the frozen reference.** The reference is the finished **`cm` master** of the session — `<cm-project>/master/*.wav`, falling back to `mix/*.wav` — or any user-picked WAV. It is opened **read-only** and never copied into the recording root or the concert-master project (FR-CM-3). The reference's provenance (file name, date, measured LUFS/TP) is shown in the UI, so "the reference" cannot be mistaken for the mix. | [target] | **partial — core delivered (2026-12-23, P4-3a `d94d6c8` + P4-3b `bf40b03`)** — read-only discovery/metadata (`master/*.wav` → fallback `mix/*.wav`, or a user WAV) and `AbReferencePlugin` streams it read-only (never copied into the recording root or the `cm` project; `loadAbReference` validates the file); provenance is available from `getAbReferenceInfo()`/`getAbReportSnapshot`; **UI panel showing provenance — P4-3c** (EPIC9_GAPS §5.6) |
+| FR-AB-2 | **Playback and switching.** The reference plays **in sync with the playhead** (same transport, sample-aligned start at the current position) and switching between **mix** and **reference** is a gesture, not a re-render: **no click** at the switch (a short equal-gain crossfade or a matched-loudness gain stage — measurable by meter and by ear) and the switch point is the same musical position. A/B is meaningful **over a region** (FR-MX-7): the comparison evaluates the active region by default. | [target] | **partial — core delivered (P4-3b `bf40b03`)** — `AbReferencePlugin` streams the reference read-only in sync by `rc.editTime` (`t→t`; shorter → silence, longer → truncation); monitor mode mix/reference via `setAbMonitorMode`/`toggleAbReference`; equal-gain crossfade ~10 ms, fade-out→resync→fade-in on seek/loop/stop-start/underrun; sample-rate epoch; bypass in offline render; UI switch/gesture and manual click-free check — **P4-3c** (EPIC9_GAPS §5.6) |
+| FR-AB-3 | **Matched loudness and deltas.** Switching applies **loudness matching** so the comparison is not won by the louder file, and the UI shows the metrics: **ΔLUFS** (mix − reference, integrated, over the evaluated span) and **ΔTP** (true peak vs the reference ceiling), next to the reference's own measured values. The target is within **±0.3 LU** integrated and TP **≤ the reference ceiling** (NFR-MM-5: reference measured at **−13.6 LUFS / −1.9 dBTP** on `lissa-day-041226`). | [target] | **partial — core delivered (P4-3a `d94d6c8` + P4-3b `bf40b03`)** — attenuation-only matched loudness (P4-3a model); background A/B measurement (`startAbMeasurement`) measures the mix (offline plain render without the monitor limiter) and the reference (streaming `te::LoudnessMeter` with a post-master transform of the static master vol/pan) over the span; `getAbComparison`/`getAbReportSnapshot`/`getAbMeasurementProgress`/`cancelAbMeasurement`; refusals on master vol/pan automation/recording/mode≠read and on `masterMuted`; ΔLUFS/ΔTP UI read-out and acceptance within ±0.3 LU / TP ≤ ceiling — **P4-3c** (EPIC9_GAPS §5.6) |
+| FR-AB-4 | **The reference never leaks into a deliverable.** The reference is a monitoring source: it is excluded from the mix render, from stems, from exports and from `tracksToDo`; it is not a track in the Edit (or, if implemented as one, it is explicitly excluded from every render path and cannot be soloed into a bounce). A/B state is **not** persisted as mix state. | [hard] | **delivered core (P4-3b `bf40b03`)** — a system-insert `rrsAbReference` excluded from render/stems/exports/`tracksToDo`, recipe/scene/notes, `getMasterPlugins`/`getMasterBuiltinPlugins`/`isProtectedPluginForAutomation`/`pluginsExact`/master move/remove/automation/bypass/`masterChain` report; A/B is transient (neutral ValueTree, reopen → Mix without the reference; not persisted); `stopAbForRender`/`clearAbForRender` around export; report `ab` only for an explicit valid snapshot (tests: never enters render/stems/recipe/scene; not persisted across save/open) (EPIC9_GAPS §5.6) |
+| FR-AB-5 | **A/B is a comparison, not a target-chaser.** The tool reports the delta; it does not auto-EQ, auto-limit or «match» the mix to the reference beyond the matched-loudness gain of FR-AB-3 (FR-MM-2 / NG9). Any automatic loudness *normalisation* is the mastering render's LUFS stage (FR-MST-2), and it is applied to the delivered file, never to the monitored A/B. | [hard] | **delivered core (P4-3b `bf40b03`)** — A/B reports the delta only: the reference plugin never processes the mix, matched loudness is an attenuation-only gain stage on the reference side (P4-3a), no auto-EQ/auto-limit/target-chasing; mastering LUFS normalisation stays the render stage (FR-MST-2) and is never applied to the monitored A/B; report `ab` is a measurement snapshot only (EPIC9_GAPS §5.6) |
 
 > **Acceptance evidence for R6** is the A/B of the region «Нико - трек 1» of the real
 > `lissa-day-041226` session against its `cm` render (−13.6 LUFS / −1.9 dBTP) — see
@@ -3151,6 +3183,102 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.31.0] — 2026-12-23 — Epic 9: P4-3b reference A/B plugin, streaming sync and report
+
+- **Delivered (FR-AB-1…5 core; no requirement text amended, no ID added; UI P4-3c pending).**
+  Base: P4-3a reference A/B model — merge `d94d6c8` (branch `feat/p4-3a-ab-model` from `main`
+  `71bbe68`: `4af07a3` + `8888fd8`). P4-3b: branch `feat/p4-3b-ab-plugin` from `main` `d94d6c8`:
+  `a56a8c5` (`feat(studio): P4-3b reference A/B plugin, streaming sync, session API and report`)
+  + review fixes `a755850`, `858b600`, `b3642ec` → **merged `bf40b03`** (`merge: P4-3b reference
+  A/B plugin, streaming sync, session API and report (FR-AB-1…5)`; `--no-ff --signoff`; **17
+  files, +5 173/−34**; new `src/studio/AbReferencePlugin.{h,cpp}`, `src/studio/AbCrossfade.h`).
+  Review `code-reviewer`: round 1 **`changes requested`** (M1 offline isolation/restore; M2
+  master gain/pan; M3 sample-rate race; M4 Edit not guarded; minors) → `a755850` → delta
+  **`changes requested`** (M2 blocker: master automation/side effects of `setParameter`; M4
+  incomplete; `error` out-param; false-positive `mutError`; tests) → `858b600` → delta
+  **`changes requested`** (M4: still unguarded `setMonitoringBypass`/`removeInstrument`/
+  `convertTrackToMidi`/cue/submix/send/`setTrackMakeupDb`/metronome/presets/routing persist;
+  `&error`; tests) → `b3642ec` → delta **`approve with comments`** (no blockers/majors;
+  follow-ups below). Gate: ASan on `b3642ec` (105, incremental build 1140 s) **12/12**,
+  **`492.68 s`** (integration `442.46 s`, unit `3.45 s`; on `858b600` 490 s — not canon).
+  Targeted ASan: `A/B reference:*` 16/4 753, `master chain*` 3/111, `master loudness*` 1/549,
+  unit `A/B *` 6/2 258. Numbers (Release, 105): unit **258 / 185 834**; `A/B reference:*`
+  **16 / 4 753**; regress green (`master loudness*` 1/549, `master chain*` 3/111,
+  `bypass: monitoring bypass*` 2/58, `WavExport*` 7/138, `mastering render*` 7/168,
+  `region export*` 6/184, `mix recipe*` 24/1 292, `mix scenes*` 13/441, `automation:*`
+  37/2 011, `markup:*` 23/612, `clip plugins*` 8/597, `Epic 4*` 6/169, `offline export
+  restores*` 1/15); Mac fast-set 3/3; `--i18n` OK; `add_test=12`.
+  - **`AbReferencePlugin`:** `te::Plugin` `xmlTypeName="rrsAbReference"`, system-insert in the
+    master chain after the loudness meter / before master volume (like the loudness meter; no
+    undo); read-only streaming — loader thread (joined in the destructor/`stop`),
+    `AudioFormatReader`, linear resample to the session rate, mono→L/R / first two channels,
+    bounded SPSC ring 65536 (backpressure); sync by `rc.editTime` (`t→t`; shorter → silence,
+    longer → truncation), equal-gain crossfade ~10 ms, fade-out→resync→fade-in on
+    seek/loop/stop-start/underrun; bypass in `rc.isRendering || edit.isRendering()`; master mute
+    also silences the reference; attenuation-only match gains (`<=0`); atomic counters;
+    sample-rate epoch/`streamRate`; loader failure state (`hasReferenceLoadError()`/
+    `getAbReferenceInfo().error`). `AbCrossfade.h` — pure equal-gain math (unit `A/B crossfade
+    math…`). `AudioEngine.cpp` — `createCustomPlugin` for `rrsAbReference`.
+  - **`Session`:** `ensureMasterAbPlugin()` on open (fail-closed «master chain is full…»; an old
+    16-plugin project opens with a warning; A/B is a permanent system slot → 12 user slots); API
+    `loadAbReference`/`clearAbReference`/`hasAbReference`/`getAbReferenceInfo`/`setAbMonitorMode`/
+    `getAbMonitorMode`/`toggleAbReference`/`getAbComparison`/`startAbMeasurement`/
+    `cancelAbMeasurement`/`isAbMeasuring`/`getAbMeasurementProgress`/`getAbReportSnapshot(range)`/
+    `stopAbForRender`/`clearAbForRender`; A/B transient (plugin ValueTree neutral / no path / no
+    measurements; reopen → Mix without reference; not in recipe/scene/notes); excluded from
+    `getMasterPlugins`/`getMasterBuiltinPlugins`/`isProtectedPluginForAutomation`/recipe/scene/
+    `pluginsExact`/master move/remove/automation/bypass/`masterChain` report; late-install
+    receives `setMasterMuted`; master mute sync silences the reference.
+  - **Background measurement (`startAbMeasurement`):** offline isolation like the export
+    (`captureTransportForOfflineRender`, `clearCueMixListening`, `clearMonitoringBypass`,
+    `setSoloBypassForRender(true)`, `stopAbForRender`) + restore on success/cancel/start error
+    (shutdown — the Edit is replaced, no restore); temp mix — offline plain render without the
+    monitor limiter into an OS temp file (not `studio/Renders`, not deliverable) + `measureFile`;
+    reference — streaming `te::LoudnessMeter` over the span (`t→t`, shorter → silence) with a
+    **post-master transform** of the static master volume/pan
+    (`te::getGainsFromVolumeFaderPositionAndPan`, gainL/gainR to the reference channels —
+    without mutating live master parameters); refusal before mutations on master vol/pan
+    automation points/recording/mode≠read (`"Disable master volume/pan automation before an A/B
+    measurement."`) and on `masterMuted` (`"The master is muted: unmute it before an A/B
+    measurement."`); `getAbReportSnapshot` non-finite range → invalid, `label` NFC;
+    `loadAbReference` validates the file before `cancelAbMeasurement()`; cancel/progress ≤1 s
+    (except a long `measureFile` pass); temp cleanup; `callAsync` (shared state); autosave/save
+    skipped; Edit lock: `isEditLockedByAbMeasurement()`, `anyExportBusy()`/
+    `editlock::editActionsLocked` (4-arg overload), a single `rejectAbMeasurementMutation` in
+    **207** places (save/saveAs/createNew/open/undo/redo/clips/markers/scenes/automation/
+    plugins/MIDI/routing/input/cues/submix/metronome/transport/presets/service mutators; out-
+    `error` passed as `&error`; `lastError` matches; `"Cannot modify the session while an A/B
+    measurement is running."`); deliberately allowed: `cancelAbMeasurement`/`close`/A-B
+    control/const getters/`setSelectionSeconds`/`clearSelection`/
+    `setAutosaveIntervalSeconds`/`setPresetDirectory`.
+  - **Report / export:** `WavExportRange::abReport` (optional) → `RenderReport` writes `"ab"`
+    only when an explicit valid snapshot was passed (otherwise the field is absent; not from
+    global state); `RegionExport`/`MainComponent` — `stopAbForRender()`/`clearAbForRender()`
+    before/after export (+ plugin bypass).
+  - **Tests:** unit +1 (`A/B crossfade math`); integration +8 base +8 review: `A/B reference:
+    load is read-only and leaves cm root untouched`, `…switching mix/reference is sample-aligned
+    and click-free`, `…matched loudness equalises integrated readings and reports deltas`,
+    `…never enters render, stems, recipe or scene`, `…state is not persisted across save/open`,
+    `…render report includes ab block only for matching scope`, `…master chain full refuses A/B
+    loading cleanly`, `…cancel/timeout of measurement leaves no temporary deliverable` + review
+    (offline playback/Solo/bypass isolation, ±6 dB/pan/asymmetric stereo/mono + automation/mute
+    refusals, sample-rate 44.1/96 + reverse order, edit lock guard sweep incl. clip/marker/
+    automation/undo/cue/submix/setMonitoringBypass/setTrackMakeupDb/metronome, late mute, loader
+    failure, NaN range/NFC).
+  - **Follow-ups (not blockers):** `storeMonitorLimiterState`/`loadMonitorLimiterState`/
+    `ensureAudioDeviceOpen` (+ editor helpers `showPluginEditor`/`acquire*PluginEditor`) still
+    unguarded or private; some cue/convert guard tests are weak (create cue/input before the
+    lock + check `lastError`); `close()` during an active measurement with `routingSavePending`
+    can lose the deferred routing; optional M2 case with different mix/ref levels; guard on
+    transport mutators (play/pause/stop/…) fail-closed — P4-3c UI to account for; manual
+    audio/click-free check on a real device — P4-3c; Windows branch not built (POSIX);
+    `stopAbForRender()`→Mix (Reference is not restored after export).
+  - **Status:** FR-AB-1…3 partial (core delivered, UI pending), FR-AB-4/5 delivered core; **P4-3c**
+    (UI A/B: panel/switch/provenance/delta/measuring states, i18n, manual checklist) — pending;
+    next **P4-3c → P4-4**; R6-9 dither — owner decision; installed build `f52f156` unchanged.
+    Statuses — `EPIC9_GAPS.md` §5.6, `HANDOFF_MIX_MASTERING.md` §7.27, `MANUAL_TEST_P4.md`
+    `[4-3b]`, `MIXING_GUIDE.md` §8.5.
 
 ### [1.30.0] — 2026-12-23 — Epic 9: P4-2 render scope, progress/Cancel, NFC and ±1 ms
 
