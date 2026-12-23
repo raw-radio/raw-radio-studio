@@ -7,7 +7,8 @@
 // operation kind, in the app settings (`juce::PropertiesFile` at
 // `<app data>/raw-radio-studio/raw-radio-studio.settings`), and the UI uses
 // it as the chooser's initial directory. The keys are `lastDir.projects`,
-// `lastDir.import`, `lastDir.export`, and `lastDir.exportStems`.
+// `lastDir.import`, `lastDir.export`, `lastDir.exportStems`,
+// `lastDir.concertSession`, `lastDir.mixFile` and `lastDir.reference`.
 //
 // Operation kinds (each gets its own key so browsing for one never clobbers
 // another):
@@ -46,7 +47,10 @@ namespace rrs
                 the `.tracktionedit` project location. */
             concertSession,
             /** P3-3: mix.json save/load choosers (kept apart from project/export). */
-            mixFile
+            mixFile,
+            /** P4-3c: reference A/B WAV chooser (keeps `lastDir.import`/`export`
+                and the project folders untouched). */
+            reference
         };
 
         /** Minimal key/value persistence seam. The application adapts a

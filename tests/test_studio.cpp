@@ -89,6 +89,7 @@
 #include "studio/RoutingModel.h"
 #include "ui/InputMenuModel.h"
 #include "ui/UiText.h"
+#include "ui/AbReferenceUiModel.h"
 #include "ui/UiLanguage.h"
 #include "ui/MixFileModel.h"
 #include "ui/SceneBadgeModel.h"
@@ -16829,4 +16830,795 @@ TEST_CASE ("A/B crossfade math: equal-gain ramp is continuous and ends at exact 
     CHECK (rrs::ab_crossfade::fadeInGain (0, 0) == 1.0f);
     CHECK (rrs::ab_crossfade::fadeInGain (fade - 1, fade) == 1.0f);
     CHECK (rrs::ab_crossfade::fadeInGain (0, fade) == doctest::Approx (1.0f / (float) fade));
+}
+
+//==============================================================================
+// P4-3c — reference A/B panel model (docs/UX_AB_REFERENCE.md).
+namespace
+{
+    rrs::ab_reference::AbComparison sampleAbComparison()
+    {
+        rrs::ab_reference::AbComparison comparison;
+        comparison.valid = true;
+        comparison.referenceMeasured.valid = true;
+        comparison.referenceMeasured.integratedLufs = -13.6;
+        comparison.referenceMeasured.truePeakDb = -1.9;
+        comparison.mixMeasured.valid = true;
+        comparison.mixMeasured.integratedLufs = -13.4;
+        comparison.mixMeasured.truePeakDb = -1.5;
+        comparison.deltaLufs = 0.2;
+        comparison.deltaTruePeakDb = 0.4;
+        comparison.matchedGainDb = -0.2;
+        comparison.evaluated = { 0.0, 210.5, "" };
+        return comparison;
+    }
+
+    rrs::ab_reference::AbReferenceInfo sampleAbInfo()
+    {
+        rrs::ab_reference::AbReferenceInfo info;
+        info.file = juce::File ("/tmp/ref-master-2026-12-18.wav");
+        info.source = rrs::ab_reference::AbSource::projectMaster;
+        info.modifiedUtc = "2026-12-18T21:41:07Z";
+        info.sampleRate = 48000.0;
+        info.channels = 2;
+        info.durationSeconds = 210.5;
+        return info;
+    }
+
+    rrs::abrefui::AbPanelState loadedAbState (bool selectionAvailable = false)
+    {
+        using namespace rrs::abrefui;
+        AbPanelState state;
+        state.hasEdit = true;
+        state.hasAudioTracks = true;
+        state.hasReference = true;
+        state.defaultAvailable = true;
+        state.selectionAvailable = selectionAvailable;
+        state.hasFileName = true;
+        state.source = rrs::ab_reference::AbSource::projectMaster;
+        state.mode = rrs::ab_reference::AbMonitorMode::mix;
+        return state;
+    }
+}
+
+TEST_CASE ("A/B UI model: state priority, action visibility and enablement")
+{
+    using namespace rrs::abrefui;
+
+    AbPanelState s;
+    CHECK (panelKind (s) == AbPanelKind::hidden);
+
+    s.hasEdit = true;
+    s.hasAudioTracks = true;
+    s.defaultAvailable = true;
+    CHECK (panelKind (s) == AbPanelKind::empty);
+    CHECK (actionVisible (AbPanelAction::loadDefault, s));
+    CHECK (actionEnabled (AbPanelAction::loadDefault, s));
+    CHECK (actionEnabled (AbPanelAction::chooseFile, s));
+    CHECK_FALSE (actionEnabled (AbPanelAction::clear, s));
+    CHECK_FALSE (actionEnabled (AbPanelAction::measure, s));
+    CHECK_FALSE (actionEnabled (AbPanelAction::toggleMix, s));
+    CHECK_FALSE (actionVisible (AbPanelAction::toggleRef, s));
+    CHECK (actionTooltip (AbPanelAction::chooseFile, s) == tr (TextKey::Ab_ChooseTip));
+
+    // loadDefault without a cm project is disabled with the dedicated tooltip.
+    s.defaultAvailable = false;
+    CHECK_FALSE (actionEnabled (AbPanelAction::loadDefault, s));
+    CHECK (actionTooltip (AbPanelAction::loadDefault, s) == tr (TextKey::Ab_NoProjectTip));
+    s.defaultAvailable = true;
+
+    // loadError (no usable reference) is distinct from empty; Clear is available.
+    s.loadError = true;
+    CHECK (panelKind (s) == AbPanelKind::loadError);
+    CHECK (actionEnabled (AbPanelAction::clear, s));
+    CHECK (actionEnabled (AbPanelAction::chooseFile, s));
+    CHECK_FALSE (actionEnabled (AbPanelAction::toggleRef, s));
+    CHECK_FALSE (actionEnabled (AbPanelAction::measure, s));
+    CHECK (actionVisible (AbPanelAction::clear, s));
+
+    // Concert recording session and track-less empty session hide the panel.
+    s.loadError = false;
+    s.concertMode = true;
+    CHECK (panelKind (s) == AbPanelKind::hidden);
+    s.concertMode = false;
+    s.hasAudioTracks = false;
+    CHECK (panelKind (s) == AbPanelKind::hidden);
+    s.hasReference = true;
+    CHECK (panelKind (s) == AbPanelKind::loaded);
+    s.hasReference = false;
+    s.hasAudioTracks = true;
+
+    // Loaded reference: all controls work; Selection needs a timeline selection.
+    auto loaded = loadedAbState (false);
+    CHECK (panelKind (loaded) == AbPanelKind::loaded);
+    CHECK (actionEnabled (AbPanelAction::scopeSession, loaded));
+    CHECK_FALSE (actionEnabled (AbPanelAction::scopeSelection, loaded));
+    CHECK (actionTooltip (AbPanelAction::scopeSelection, loaded) == tr (TextKey::Ab_ScopeTip));
+    CHECK (actionEnabled (AbPanelAction::toggleMix, loaded));
+    CHECK (actionEnabled (AbPanelAction::toggleRef, loaded));
+    CHECK (actionEnabled (AbPanelAction::measure, loaded));
+    CHECK (actionEnabled (AbPanelAction::clear, loaded));
+    CHECK (actionEnabled (AbPanelAction::loadDefault, loaded));
+    CHECK (actionEnabled (AbPanelAction::chooseFile, loaded));
+    CHECK_FALSE (actionVisible (AbPanelAction::cancel, loaded));
+
+    auto withSelection = loadedAbState (true);
+    CHECK (actionEnabled (AbPanelAction::scopeSelection, withSelection));
+
+    // Measured keeps the same controls.
+    auto measured = withSelection;
+    measured.comparisonValid = true;
+    CHECK (panelKind (measured) == AbPanelKind::measured);
+    CHECK (actionEnabled (AbPanelAction::measure, measured));
+
+    // Measuring: the Edit is locked by the measurement; ONLY Cancel is active.
+    auto measuring = measured;
+    measuring.locked = true;
+    CHECK (panelKind (measuring) == AbPanelKind::measuring);
+    CHECK (actionVisible (AbPanelAction::cancel, measuring));
+    CHECK_FALSE (actionVisible (AbPanelAction::measure, measuring));
+    CHECK (actionEnabled (AbPanelAction::cancel, measuring));
+    CHECK_FALSE (actionEnabled (AbPanelAction::toggleMix, measuring));
+    CHECK_FALSE (actionEnabled (AbPanelAction::clear, measuring));
+    CHECK_FALSE (actionEnabled (AbPanelAction::loadDefault, measuring));
+    CHECK_FALSE (actionEnabled (AbPanelAction::chooseFile, measuring));
+    CHECK_FALSE (actionEnabled (AbPanelAction::scopeSession, measuring));
+    CHECK (actionTooltip (AbPanelAction::clear, measuring) == tr (TextKey::Ab_ClearTip));
+    CHECK (actionTooltip (AbPanelAction::cancel, measuring) == tr (TextKey::Ab_CancelTip));
+
+    // Cancelling: Cancel is disabled after the first click (cannot repeat).
+    auto cancelling = measuring;
+    cancelling.cancelRequested = true;
+    CHECK (panelKind (cancelling) == AbPanelKind::cancelling);
+    CHECK_FALSE (actionEnabled (AbPanelAction::cancel, cancelling));
+    CHECK_FALSE (actionEnabled (AbPanelAction::clear, cancelling));
+
+    // Foreign export: every control inert with the busy tooltip; values remain.
+    auto busy = measured;
+    busy.exportBusy = true;
+    CHECK (panelKind (busy) == AbPanelKind::measured);
+    for (auto action : { AbPanelAction::loadDefault, AbPanelAction::chooseFile,
+                         AbPanelAction::scopeSession, AbPanelAction::scopeSelection,
+                         AbPanelAction::toggleMix, AbPanelAction::toggleRef,
+                         AbPanelAction::measure, AbPanelAction::clear })
+    {
+        CHECK_FALSE (actionEnabled (action, busy));
+        CHECK (actionTooltip (action, busy) == tr (TextKey::Fx_BusyText));
+    }
+
+    // Lock priority beats exportBusy (Cancel stays active during own measurement).
+    auto lockedAndBusy = measuring;
+    lockedAndBusy.exportBusy = true;
+    CHECK (panelKind (lockedAndBusy) == AbPanelKind::measuring);
+    CHECK (actionEnabled (AbPanelAction::cancel, lockedAndBusy));
+}
+
+TEST_CASE ("A/B UI model: measurement done classification")
+{
+    using namespace rrs::abrefui;
+
+    CHECK (classifyMeasurementDone (true, "") == MeasurementDoneKind::success);
+    CHECK (classifyMeasurementDone (true, "Cancelled") == MeasurementDoneKind::success);
+    CHECK (classifyMeasurementDone (false, "Cancelled") == MeasurementDoneKind::cancelled);
+    CHECK (classifyMeasurementDone (false, "Cancelled ") == MeasurementDoneKind::error);
+    CHECK (classifyMeasurementDone (false, "cancelled") == MeasurementDoneKind::error);
+    CHECK (classifyMeasurementDone (false, "The master is muted: unmute it before an A/B measurement.")
+           == MeasurementDoneKind::error);
+    CHECK (classifyMeasurementDone (false, "") == MeasurementDoneKind::error);
+}
+
+TEST_CASE ("A/B UI model: scope pinning and span selection")
+{
+    using namespace rrs::abrefui;
+
+    CHECK (effectiveScope (false, std::nullopt) == AbScope::session);
+    CHECK (effectiveScope (true, std::nullopt) == AbScope::selection);
+    CHECK (effectiveScope (true, AbScope::session) == AbScope::session);
+    CHECK (effectiveScope (true, AbScope::selection) == AbScope::selection);
+
+    // Losing the selection clears a pinned Selection -> Session wins.
+    const auto gone = resolveScope (false, AbScope::selection);
+    CHECK (gone.scope == AbScope::session);
+    CHECK_FALSE (gone.pinned.has_value());
+
+    const auto pinnedSession = resolveScope (true, AbScope::session);
+    CHECK (pinnedSession.scope == AbScope::session);
+    CHECK (pinnedSession.pinned.has_value());
+    CHECK (*pinnedSession.pinned == AbScope::session);
+
+    const auto selectionSpan = chooseMeasurementSpan (true, AbScope::selection, 1.0, 2.5, 10.0);
+    CHECK (selectionSpan.valid);
+    CHECK (selectionSpan.startSeconds == 1.0);
+    CHECK (selectionSpan.endSeconds == 2.5);
+
+    const auto reversed = chooseMeasurementSpan (true, AbScope::selection, 2.5, 1.0, 10.0);
+    CHECK (reversed.startSeconds == 1.0);
+    CHECK (reversed.endSeconds == 2.5);
+
+    const auto sessionSpan = chooseMeasurementSpan (false, AbScope::session, 1.0, 2.5, 10.0);
+    CHECK (sessionSpan.valid);
+    CHECK (sessionSpan.startSeconds == 0.0);
+    CHECK (sessionSpan.endSeconds == 10.0);
+
+    const auto emptySpan = chooseMeasurementSpan (false, AbScope::session, 0.0, 0.0, 0.0);
+    CHECK_FALSE (emptySpan.valid);
+}
+
+TEST_CASE ("A/B UI model: formatters and row/status builders")
+{
+    using namespace rrs;
+    using namespace rrs::abrefui;
+
+    CHECK (formatAbSpanTime (0.0) == "0:00.0");
+    CHECK (formatAbSpanTime (210.5) == "3:30.5");
+    CHECK (formatAbSpanTime (3723.0) == "1:02:03.0");
+    CHECK (formatAbSpanTime (-5.0) == "0:00.0");
+    CHECK (formatAbSpanTime (std::numeric_limits<double>::quiet_NaN()) == "0:00.0");
+    CHECK (formatAbDuration (210.5) == "3:30.5");
+
+    CHECK (formatAbRateKhz (48000.0) == "48");
+    CHECK (formatAbRateKhz (96000.0) == "96");
+    CHECK (formatAbRateKhz (44100.0) == "44.1");
+    CHECK (formatAbRateKhz (88200.0) == "88.2");
+    CHECK (formatAbRateKhz (0.0) == "--");
+
+    CHECK (formatAbUtcShort ("2026-12-18T21:41:07Z") == "2026-12-18 21:41");
+    CHECK (formatAbUtcShort ("garbage") == "garbage");
+    CHECK (formatAbUtcShort ("2026-12-18") == "2026-12-18");
+    CHECK (formatAbPercentValue (-1.0f) == 0);
+    CHECK (formatAbPercentValue (0.45f) == 45);
+    CHECK (formatAbPercentValue (2.0f) == 100);
+
+    const ScopedUiLanguage en (UiLanguage::En);
+    {
+        const auto comparison = sampleAbComparison();
+        const auto measured = measuredLine (comparison, AbScope::session);
+        INFO (measured.toStdString());
+        CHECK (measured.contains ("Reference -13.6 LUFS / -1.9 dBTP"));
+        CHECK (measured.contains ("Mix -13.4 LUFS / -1.5 dBTP"));
+        CHECK (measured.contains ("Span 0:00.0 - 3:30.5 (Session)"));
+
+        const auto deltas = deltasLine (comparison);
+        CHECK (deltas == "Mix - Reference:  +0.2 LUFS  +0.4 dBTP   Matched gain -0.2 dB");
+
+        auto equal = comparison;
+        equal.deltaLufs = 0.0;
+        equal.matchedGainDb = 0.0;
+        CHECK (deltasLine (equal).contains ("0.0 LUFS"));
+        CHECK (deltasLine (equal).contains ("Matched gain 0.0 dB"));
+
+        auto nonFinite = comparison;
+        nonFinite.deltaLufs = std::numeric_limits<double>::quiet_NaN();
+        CHECK (deltasLine (nonFinite).contains ("-- LUFS"));
+
+        const auto info = sampleAbInfo();
+        const auto meta = metaLine (info);
+        CHECK (meta == "48 kHz / 2 ch / 3:30.5 / 2026-12-18 21:41 UTC");
+
+        const auto measuring = measuringLine (0.0, 210.5, AbScope::session, 0.45f);
+        CHECK (measuring == "Measuring 0:00.0 - 3:30.5 (Session)... 45%");
+
+        const auto tip = provenanceTip (info);
+        CHECK (tip.contains (info.file.getFullPathName()));
+        CHECK (tip.contains ("2026-12-18 21:41 UTC"));
+        CHECK (tip.contains ("read-only"));
+
+        CHECK (sourceLabel (ab_reference::AbSource::projectMaster) == "master");
+        CHECK (sourceLabel (ab_reference::AbSource::projectMix) == "mix");
+        CHECK (sourceLabel (ab_reference::AbSource::userFile) == "WAV");
+
+        CHECK (loadedStatus ("show-master.wav") == "Reference: show-master.wav");
+        CHECK (clearedStatus() == "Reference cleared");
+        CHECK (cancelledStatus() == "A/B measurement cancelled.");
+        CHECK (measuredStatus (comparison)
+               == "A/B measured: +0.2 LUFS, +0.4 dBTP, matched gain -0.2 dB");
+        CHECK (failedLine ("The master is muted.")
+               == "A/B measurement failed: The master is muted.");
+        CHECK (loadFailedLine ("junk")
+               == "Reference error: junk");
+    }
+
+    {
+        const ScopedUiLanguage ru (UiLanguage::Ru);
+        const auto comparison = sampleAbComparison();
+        const auto measured = measuredLine (comparison, AbScope::session);
+        CHECK (measured.contains ("Эталон -13.6 LUFS / -1.9 dBTP"));
+        CHECK (measured.contains ("Микс -13.4 LUFS / -1.5 dBTP"));
+        CHECK (measured.contains ("Диапазон 0:00.0 - 3:30.5 (Сеанс)"));
+        CHECK (deltasLine (comparison).startsWith ("Микс - эталон:"));
+        CHECK (metaLine (sampleAbInfo()).contains ("48 кГц / 2 кан."));
+        CHECK (sourceLabel (ab_reference::AbSource::projectMaster) == "мастер");
+        CHECK (sourceLabel (ab_reference::AbSource::projectMix) == "микс");
+        CHECK (scopeLabel (AbScope::selection) == "Регион");
+    }
+}
+
+TEST_CASE ("A/B UI model: row 2/3 composition priority")
+{
+    using namespace rrs;
+    using namespace rrs::abrefui;
+
+    const auto comparison = sampleAbComparison();
+    const auto info = sampleAbInfo();
+
+    AbStatusInputs empty;
+    empty.kind = AbPanelKind::empty;
+    CHECK (composeRows (empty).row2 == tr (TextKey::Ab_EmptyHint));
+    CHECK_FALSE (composeRows (empty).row2IsError);
+
+    AbStatusInputs loadError;
+    loadError.kind = AbPanelKind::loadError;
+    loadError.loadErrorText = "Could not open";
+    const auto loadRows = composeRows (loadError);
+    CHECK (loadRows.row2 == loadFailedLine ("Could not open"));
+    CHECK (loadRows.row2IsError);
+
+    AbStatusInputs loaded;
+    loaded.kind = AbPanelKind::loaded;
+    loaded.hasReference = true;
+    loaded.info = info;
+    const auto loadedRows = composeRows (loaded);
+    CHECK (loadedRows.row2 == tr (TextKey::Ab_NotMeasured));
+    CHECK (loadedRows.deltas.isEmpty());
+    CHECK (loadedRows.meta == metaLine (info));
+
+    AbStatusInputs measured;
+    measured.kind = AbPanelKind::measured;
+    measured.hasReference = true;
+    measured.comparison = comparison;
+    measured.info = info;
+    measured.comparisonScope = AbScope::selection;
+    const auto measuredRows = composeRows (measured);
+    CHECK (measuredRows.row2 == measuredLine (comparison, AbScope::selection));
+    CHECK (measuredRows.row2.contains ("(Selection)"));
+    CHECK (measuredRows.deltas == deltasLine (comparison));
+
+    // A failed measurement keeps the previous comparison's deltas in row 3.
+    auto measuredError = measured;
+    measuredError.measurementError = "The master is muted.";
+    const auto errorRows = composeRows (measuredError);
+    CHECK (errorRows.row2 == failedLine ("The master is muted."));
+    CHECK (errorRows.row2IsError);
+    CHECK (errorRows.deltas == deltasLine (comparison));
+
+    // Load error over a still-valid reference: row 2 shows the error, row 3
+    // keeps the deltas from the last valid comparison.
+    auto loadErrorLoaded = measured;
+    loadErrorLoaded.loadErrorText = "Could not open the new reference.";
+    const auto loadErrorRows = composeRows (loadErrorLoaded);
+    CHECK (loadErrorRows.row2 == loadFailedLine ("Could not open the new reference."));
+    CHECK (loadErrorRows.row2IsError);
+    CHECK (loadErrorRows.deltas == deltasLine (comparison));
+
+    // Measuring/cancelling rows.
+    AbStatusInputs measuring;
+    measuring.kind = AbPanelKind::measuring;
+    measuring.pendingStart = 0.0;
+    measuring.pendingEnd = 210.5;
+    measuring.pendingScope = AbScope::session;
+    measuring.progress = 0.45f;
+    CHECK (composeRows (measuring).row2
+           == "Measuring 0:00.0 - 3:30.5 (Session)... 45%");
+    AbStatusInputs cancelling;
+    cancelling.kind = AbPanelKind::cancelling;
+    CHECK (composeRows (cancelling).row2 == tr (TextKey::Ab_Cancelling));
+}
+
+TEST_CASE ("A/B UI model: 56 px bar layout fits 684 px content in EN and RU")
+{
+    using namespace rrs;
+    using namespace rrs::abrefui;
+
+    CHECK (panelHeight == 56);
+    CHECK (row1Height + row2Height + row3Height + 2 * padY == panelHeight);
+    CHECK (visibleMinHeight == 142);
+
+    CHECK_FALSE (panelShouldBeVisible ({ false, true, false, false, 800 }));
+    CHECK_FALSE (panelShouldBeVisible ({ true, false, false, false, 800 }));
+    CHECK_FALSE (panelShouldBeVisible ({ true, true, false, true, 800 }));
+    CHECK_FALSE (panelShouldBeVisible ({ true, true, true, false, visibleMinHeight - 1 }));
+    CHECK (panelShouldBeVisible ({ true, true, false, false, visibleMinHeight }));
+    CHECK (panelShouldBeVisible ({ true, false, true, false, visibleMinHeight }));
+
+    const auto checkState = [&] (const AbPanelState& state, bool expectControls)
+    {
+        // Bounds 704 wide -> 684 px content (the UX budget width).
+        const juce::Rectangle<int> bounds (0, 0, 704, 56);
+        const auto l = layout (bounds, state);
+        CHECK (l.content == bounds.reduced (padX, padY));
+        CHECK (l.content.getWidth() == 684);
+        CHECK (l.row1.getHeight() == row1Height);
+        CHECK (l.row2.getHeight() == row2Height);
+        CHECK (l.row3.getHeight() == row3Height);
+        CHECK (l.row1.getY() == bounds.getY() + padY);
+        CHECK (l.row2.getY() == l.row1.getBottom());
+        CHECK (l.row3.getY() == l.row2.getBottom());
+        CHECK (l.progressTrack.getHeight() == progressHeight);
+        CHECK (l.progressTrack.getBottom() == bounds.getBottom());
+        CHECK (l.badge.getWidth() >= badgeMinWidth);
+        CHECK (l.badge.getHeight() == badgeHeight);
+        REQUIRE (l.badge.getX() == l.row1.getX());
+
+        const AbPanelAction order[] = {
+            AbPanelAction::scopeSession, AbPanelAction::scopeSelection,
+            AbPanelAction::toggleMix, AbPanelAction::toggleRef,
+            AbPanelAction::measure, AbPanelAction::cancel,
+            AbPanelAction::clear, AbPanelAction::loadDefault,
+            AbPanelAction::chooseFile
+        };
+
+        juce::Rectangle<int> previous;
+        bool sawControls = false;
+
+        for (auto action : order)
+        {
+            const auto r = rectForAction (l, action);
+
+            if (r.isEmpty())
+                continue;
+
+            INFO ("action " << (int) action << " rect " << r.toString().toStdString());
+            CHECK (l.row1.contains (r));
+            CHECK (r.getHeight() == chipHeight);
+            CHECK (r.getX() >= l.row1.getX());
+            CHECK (r.getRight() <= l.row1.getRight());
+            CHECK (r.getWidth() > 0);
+
+            if (! previous.isEmpty())
+            {
+                CHECK (r.getX() >= previous.getRight() + 2);
+                CHECK (r.getX() >= previous.getRight());
+            }
+
+            if (! sawControls)
+            {
+                if (! l.name.isEmpty())
+                    CHECK (l.name.getRight() <= r.getX());
+                if (! l.source.isEmpty())
+                    CHECK (l.source.getRight() <= r.getX());
+            }
+
+            previous = r;
+            sawControls = true;
+        }
+
+        CHECK (sawControls == expectControls);
+
+        if (l.showName)
+        {
+            CHECK (l.name.getWidth() >= nameMinWidth);
+            CHECK (l.name.getHeight() == row1Height);
+            CHECK (l.row1.contains (l.name));
+            if (! l.source.isEmpty())
+                CHECK (l.name.getX() >= l.source.getRight());
+        }
+
+        if (! l.source.isEmpty())
+        {
+            CHECK (l.source.getHeight() == sourceHeight);
+            CHECK (l.source.getX() >= l.badge.getRight());
+        }
+
+        // Hit-testing maps the visual centres back to the same action.
+        for (auto action : order)
+        {
+            const auto r = rectForAction (l, action);
+
+            if (r.isEmpty())
+                continue;
+
+            CHECK (hitTest (l, r.getCentre()) == action);
+        }
+
+        CHECK (hitTest (l, { 1, 1 }) == AbPanelAction::none);
+        CHECK (hitTest (l, l.row2.getCentre()) == AbPanelAction::none);
+    };
+
+    auto loaded = loadedAbState (true);
+    auto measured = loaded;
+    measured.comparisonValid = true;
+    auto measuring = measured;
+    measuring.locked = true;
+
+    auto empty = loaded;
+    empty.hasReference = false;
+    empty.source.reset();
+    empty.hasFileName = false;
+    empty.comparisonValid = false;
+
+    auto loadError = empty;
+    loadError.loadError = true;
+
+    for (auto language : { UiLanguage::En, UiLanguage::Ru })
+    {
+        const ScopedUiLanguage scoped (language);
+        checkState (empty, true);
+        checkState (loadError, true);
+        checkState (loaded, true);
+        checkState (measured, true);
+        checkState (measuring, true);
+
+        // Empty / loadError have no scope/toggle/measure/cancel group.
+        const auto emptyLayout = layout ({ 0, 0, 704, 56 }, empty);
+        CHECK (emptyLayout.scopeSession.isEmpty());
+        CHECK (emptyLayout.toggleMix.isEmpty());
+        CHECK (emptyLayout.measure.isEmpty());
+        CHECK_FALSE (emptyLayout.loadDefault.isEmpty());
+        CHECK_FALSE (emptyLayout.choose.isEmpty());
+        CHECK (emptyLayout.source.isEmpty());
+        CHECK_FALSE (emptyLayout.showName);
+
+        const auto errorLayout = layout ({ 0, 0, 704, 56 }, loadError);
+        CHECK_FALSE (errorLayout.clear.isEmpty());
+        CHECK_FALSE (errorLayout.loadDefault.isEmpty());
+        CHECK_FALSE (errorLayout.choose.isEmpty());
+        CHECK (errorLayout.scopeSession.isEmpty());
+        CHECK (errorLayout.measure.isEmpty());
+
+        // Loaded: all controls fit and the file name keeps a usable width.
+        const auto loadedLayout = layout ({ 0, 0, 704, 56 }, loaded);
+        CHECK (loadedLayout.showScopeGroup);
+        CHECK_FALSE (loadedLayout.compactLoadIcons);
+        CHECK (loadedLayout.showName);
+        CHECK (loadedLayout.name.getWidth() >= 110);
+        CHECK_FALSE (loadedLayout.measure.isEmpty());
+        CHECK (loadedLayout.cancel.isEmpty());
+
+        // Measuring: Cancel takes the Measure slot; Measure is not laid out.
+        const auto measuringLayout = layout ({ 0, 0, 704, 56 }, measuring);
+        CHECK (measuringLayout.measure.isEmpty());
+        CHECK_FALSE (measuringLayout.cancel.isEmpty());
+        CHECK (measuringLayout.cancel.getX() < measuringLayout.clear.getX());
+
+        // Progress fill scales with progress.
+        auto half = measuring;
+        half.progress = 0.5f;
+        const auto halfLayout = layout ({ 0, 0, 704, 56 }, half);
+        CHECK (halfLayout.progressFill.getWidth() == 352);
+    }
+
+    // Overflow tiers at a narrow width: never crash, controls stay in bounds.
+    {
+        const ScopedUiLanguage scoped (UiLanguage::En);
+        const auto narrow = layout ({ 0, 0, 404, 56 }, loaded);   // 384 content
+        CHECK_FALSE (narrow.showScopeGroup);
+        CHECK (narrow.scopeSession.isEmpty());
+        CHECK (narrow.scopeSelection.isEmpty());
+        CHECK_FALSE (narrow.toggleMix.isEmpty());
+        CHECK (narrow.row1.contains (narrow.toggleMix));
+        CHECK (narrow.row1.contains (narrow.choose));
+
+        const auto compact = layout ({ 0, 0, 360, 56 }, loaded);
+        CHECK (compact.compactLoadIcons);
+        CHECK (compact.row1.contains (compact.loadDefault));
+        CHECK (compact.row1.contains (compact.choose));
+
+        const auto tiny = layout ({ 0, 0, 220, 56 }, loaded);
+        const AbPanelAction orderInLayout[] = {
+            AbPanelAction::scopeSession, AbPanelAction::scopeSelection,
+            AbPanelAction::toggleMix, AbPanelAction::toggleRef,
+            AbPanelAction::measure, AbPanelAction::cancel, AbPanelAction::clear,
+            AbPanelAction::loadDefault, AbPanelAction::chooseFile };
+        for (auto action : orderInLayout)
+        {
+            const auto r = rectForAction (tiny, action);
+            if (! r.isEmpty())
+                CHECK (tiny.row1.contains (r));
+        }
+    }
+
+    // Row 3: meta hides first; deltas ellipsis only below the working range.
+    {
+        const auto comparison = sampleAbComparison();
+        const auto deltas = deltasLine (comparison);
+        const auto meta = metaLine (sampleAbInfo());
+        const auto wide = layoutRow3 ({ 0, 0, 684, 14 }, deltas, meta);
+        CHECK (wide.metaVisible);
+        CHECK_FALSE (wide.deltasEllipsis);
+        CHECK (wide.deltas.getRight() <= wide.meta.getX());
+
+        const auto medium = layoutRow3 ({ 0, 0, 320, 14 }, deltas, meta);
+        CHECK_FALSE (medium.metaVisible);
+        CHECK_FALSE (medium.deltasEllipsis);
+
+        const auto narrowRow = layoutRow3 ({ 0, 0, 150, 14 }, deltas, meta);
+        CHECK_FALSE (narrowRow.metaVisible);
+        CHECK (narrowRow.deltasEllipsis);
+
+        const auto onlyMeta = layoutRow3 ({ 0, 0, 684, 14 }, {}, meta);
+        CHECK (onlyMeta.metaVisible);
+        CHECK (onlyMeta.meta.getRight() == 684);
+    }
+}
+
+TEST_CASE ("A/B UI model: T hotkey decision and guards")
+{
+    using namespace rrs::abrefui;
+
+    CHECK (decideAbHotkey ('t', true, false, true, false, false) == AbHotkeyAction::toggle);
+    CHECK (decideAbHotkey ('T', true, false, true, false, false) == AbHotkeyAction::toggle);
+    CHECK (decideAbHotkey ('t', true, false, true, false, true) == AbHotkeyAction::consume);
+    CHECK (decideAbHotkey ('t', false, false, true, false, false) == AbHotkeyAction::notHandled);
+    CHECK (decideAbHotkey ('t', true, true, true, false, false) == AbHotkeyAction::notHandled);
+    CHECK (decideAbHotkey ('t', true, false, false, false, false) == AbHotkeyAction::notHandled);
+    CHECK (decideAbHotkey ('t', true, false, true, true, false) == AbHotkeyAction::notHandled);
+    CHECK (decideAbHotkey ('x', true, false, true, false, false) == AbHotkeyAction::notHandled);
+    CHECK (decideAbHotkey (32, true, false, true, false, false)
+           == AbHotkeyAction::notHandled);
+}
+
+TEST_CASE ("A/B UI model: 38 Ab_* keys exist and stay within layout budgets")
+{
+    using namespace rrs;
+    using namespace rrs::abrefui;
+
+    const TextKey abKeys[] = {
+        TextKey::Ab_Badge, TextKey::Ab_BadgeTip, TextKey::Ab_SourceMaster,
+        TextKey::Ab_SourceMix, TextKey::Ab_SourceUser, TextKey::Ab_LoadDefault,
+        TextKey::Ab_LoadDefaultTip, TextKey::Ab_NoProjectTip, TextKey::Ab_Choose,
+        TextKey::Ab_ChooseEmpty, TextKey::Ab_ChooseTip, TextKey::Ab_ChooseTitle,
+        TextKey::Ab_ScopeSession, TextKey::Ab_ScopeSelection, TextKey::Ab_ScopeTip,
+        TextKey::Ab_ToggleMix, TextKey::Ab_ToggleRef, TextKey::Ab_ToggleTip,
+        TextKey::Ab_Measure, TextKey::Ab_MeasureTip, TextKey::Ab_CancelTip,
+        TextKey::Ab_Clear, TextKey::Ab_ClearTip, TextKey::Ab_EmptyHint,
+        TextKey::Ab_NotMeasured, TextKey::Ab_Meta, TextKey::Ab_MeasuredLine,
+        TextKey::Ab_DeltasLine, TextKey::Ab_DeltasTip, TextKey::Ab_Measuring,
+        TextKey::Ab_Cancelling, TextKey::Ab_Failed, TextKey::Ab_LoadFailed,
+        TextKey::Ab_LoadedStatus, TextKey::Ab_ClearedStatus, TextKey::Ab_MeasuredStatus,
+        TextKey::Ab_CancelledStatus, TextKey::Ab_ProvTip
+    };
+    REQUIRE (sizeof (abKeys) / sizeof (abKeys[0]) == 38);
+
+    const auto comparison = sampleAbComparison();
+    const auto info = sampleAbInfo();
+
+    for (auto language : { UiLanguage::En, UiLanguage::Ru })
+    {
+        const ScopedUiLanguage scoped (language);
+        const auto chipFont = brand::uiSemiBold (10.0f);
+        const auto chipW = [&] (TextKey key, int minWidth = 0, int extra = 0)
+        {
+            return juce::jmax (minWidth, abTextWidth (chipFont, tr (key)) + extra + chipPadX);
+        };
+
+        // Toggle segments (min 36), scope, action chips.
+        const int mixW = chipW (TextKey::Ab_ToggleMix, toggleMinWidth);
+        const int refW = chipW (TextKey::Ab_ToggleRef, toggleMinWidth);
+        const int sessionW = chipW (TextKey::Ab_ScopeSession);
+        const int selectionW = chipW (TextKey::Ab_ScopeSelection);
+        const int measureW = chipW (TextKey::Ab_Measure);
+        const int clearW = chipW (TextKey::Ab_Clear);
+        const int loadW = chipW (TextKey::Ab_LoadDefault);
+        const int chooseW = chipW (language == UiLanguage::En ? TextKey::Ab_ChooseEmpty
+                                                             : TextKey::Ab_ChooseEmpty);
+        const int chooseLoadedW = chipW (TextKey::Ab_Choose);
+        const int cancelW = chipW (TextKey::Common_Cancel);
+
+        if (language == UiLanguage::En)
+        {
+            CHECK (mixW <= 36);
+            CHECK (refW <= 36);
+            CHECK (sessionW <= 55);
+            CHECK (selectionW <= 62);
+            CHECK (measureW <= 59);
+            CHECK (clearW <= 42);
+            CHECK (loadW <= 77);
+            CHECK (chooseW <= 88);
+            CHECK (chooseLoadedW <= 48);
+            CHECK (cancelW <= 50);
+            CHECK (mixW + refW <= 72);
+            CHECK (sessionW + gapWithinSegment + selectionW <= 119);
+        }
+        else
+        {
+            CHECK (mixW <= 47);
+            CHECK (refW <= 59);
+            CHECK (sessionW <= 47);
+            CHECK (selectionW <= 52);
+            CHECK (measureW <= 66);
+            CHECK (clearW <= 52);
+            CHECK (loadW <= 68);
+            CHECK (chooseW <= 94);
+            CHECK (chooseLoadedW <= 48);
+            CHECK (cancelW <= 55);
+            CHECK (mixW + refW <= 108);
+            CHECK (sessionW + gapWithinSegment + selectionW <= 102);
+        }
+
+        // Right cluster at idle (loaded reference) stays within the 451/470 budget.
+        const int cluster = sessionW + gapWithinSegment + selectionW + gapBetweenGroups
+                            + mixW + gapWithinSegment + refW + gapBetweenGroups
+                            + measureW + gapMeasureClear + clearW + gapBetweenGroups
+                            + loadW + gapLoadChoose + chooseLoadedW;
+        CHECK (cluster <= (language == UiLanguage::En ? 451 : 470));
+
+        // Badge and source chips.
+        const int badgeW = juce::jmax (badgeMinWidth,
+                                       abTextWidth (chipFont, tr (TextKey::Ab_Badge)) + badgePadX);
+        CHECK (badgeW <= 30);
+        const auto sourceFont = brand::uiSemiBold (9.0f);
+        const auto sourceW = [&] (TextKey key)
+        {
+            return abTextWidth (sourceFont, tr (key)) + sourcePadX;
+        };
+        CHECK (sourceW (TextKey::Ab_SourceMaster) <= (language == UiLanguage::En ? 42 : 45));
+        CHECK (sourceW (TextKey::Ab_SourceMix) <= (language == UiLanguage::En ? 28 : 35));
+        CHECK (sourceW (TextKey::Ab_SourceUser) <= 33);
+
+        // Row 2 / row 3 budgets.
+        CHECK (abTextWidth (brand::uiRegular (10.0f), tr (TextKey::Ab_EmptyHint)) <= 600);
+        CHECK (abTextWidth (brand::uiRegular (10.0f), tr (TextKey::Ab_NotMeasured)) <= 300);
+        CHECK (abTextWidth (brand::monoRegular (10.0f),
+                          measuringLine (0.0, 210.5, AbScope::session, 0.45f))
+               <= 320);
+        const auto measured = measuredLine (comparison, AbScope::session);
+        CHECK (abTextWidth (brand::monoRegular (10.0f), measured) <= 620);
+        const auto oneHour = measuredLine (
+            [] { auto c = sampleAbComparison(); c.evaluated = { 0.0, 3723.0, "" }; return c; }(),
+            AbScope::session);
+        CHECK (abTextWidth (brand::monoRegular (10.0f), oneHour) <= 640);
+
+        const auto deltas = deltasLine (comparison);
+        const auto meta = metaLine (info);
+        const int deltasW = abTextWidth (brand::monoRegular (10.0f), deltas);
+        const int metaW = abTextWidth (brand::monoRegular (9.0f), meta);
+        CHECK (deltasW <= 360);
+        CHECK (metaW <= 240);
+        CHECK (deltasW + row3Gap + metaW <= 684);
+
+        // Tooltips fit the 360 px width budget at 12 px.
+        const TextKey tooltips[] = {
+            TextKey::Ab_BadgeTip, TextKey::Ab_LoadDefaultTip, TextKey::Ab_NoProjectTip,
+            TextKey::Ab_ChooseTip, TextKey::Ab_ScopeTip, TextKey::Ab_ToggleTip,
+            TextKey::Ab_MeasureTip, TextKey::Ab_CancelTip, TextKey::Ab_ClearTip,
+            TextKey::Ab_DeltasTip
+        };
+
+        for (auto key : tooltips)
+        {
+            INFO ("tooltip " << (int) key << " " << tr (key).toStdString());
+            CHECK (abTextWidth (brand::uiRegular (12.0f), tr (key)) <= tooltipWidthBudget);
+        }
+
+        const auto provTip = provenanceTip (info);
+        const auto lines = juce::StringArray::fromLines (provTip);
+        REQUIRE (lines.size() == 2);
+        CHECK (abTextWidth (brand::uiRegular (12.0f), lines[1]) <= tooltipWidthBudget);
+    }
+}
+
+TEST_CASE ("last directory: reference kind is separate from every other kind")
+{
+    FakeDirectoryStorage storage;
+    LastDirectoryStore store (storage);
+
+    const auto tempRoot = juce::File::getSpecialLocation (juce::File::tempDirectory);
+    const auto refDir = tempRoot.getChildFile ("rrs-lastdir-ref");
+    const auto impDir = tempRoot.getChildFile ("rrs-lastdir-import");
+    refDir.createDirectory();
+    impDir.createDirectory();
+
+    CHECK (LastDirectoryStore::keyFor (LastDirectoryStore::Kind::reference)
+           == "lastDir.reference");
+
+    const std::set<juce::String> keys {
+        LastDirectoryStore::keyFor (LastDirectoryStore::Kind::projects),
+        LastDirectoryStore::keyFor (LastDirectoryStore::Kind::importAudio),
+        LastDirectoryStore::keyFor (LastDirectoryStore::Kind::exportFile),
+        LastDirectoryStore::keyFor (LastDirectoryStore::Kind::exportStems),
+        LastDirectoryStore::keyFor (LastDirectoryStore::Kind::concertSession),
+        LastDirectoryStore::keyFor (LastDirectoryStore::Kind::mixFile),
+        LastDirectoryStore::keyFor (LastDirectoryStore::Kind::reference)
+    };
+    CHECK (keys.size() == 7);
+
+    store.rememberFile (LastDirectoryStore::Kind::importAudio,
+                        impDir.getChildFile ("mix.wav"));
+    store.rememberFile (LastDirectoryStore::Kind::reference,
+                        refDir.getChildFile ("ref-master.wav"));
+    CHECK (store.getDirectory (LastDirectoryStore::Kind::reference, impDir) == refDir);
+    CHECK (store.getDirectory (LastDirectoryStore::Kind::importAudio, refDir) == impDir);
+
+    refDir.deleteRecursively();
+    impDir.deleteRecursively();
 }

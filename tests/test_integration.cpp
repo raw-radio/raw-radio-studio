@@ -80,6 +80,7 @@ int main (int argc, char** argv)
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListModel.h"
 #include "ui/MarkerListPanel.h"
+#include "ui/ReferenceAbPanel.h"
 #include "ui/MixerStripMeter.h"
 #include "ui/BusModel.h"
 #include "ui/Timeline.h"
@@ -40843,6 +40844,485 @@ TEST_CASE ("A/B reference: loader open failure after probe is surfaced, not sile
     INFO (error.toStdString());
     CHECK (session.hasAbReference());
     CHECK_FALSE (plugin->hasReferenceLoadError());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P4-3c — reference A/B panel (headless UI flow, docs/UX_AB_REFERENCE.md).
+namespace
+{
+    struct ScopedAbUiLanguage
+    {
+        explicit ScopedAbUiLanguage (UiLanguage language)
+            : previous (currentLanguage())
+        {
+            setCurrentLanguage (language);
+        }
+
+        ~ScopedAbUiLanguage() { setCurrentLanguage (previous); }
+
+        UiLanguage previous;
+    };
+
+    struct AbPanelStatusCapture
+    {
+        juce::String last;
+        bool lastIsError = false;
+        int count = 0;
+
+        void reset() { last.clear(); lastIsError = false; count = 0; }
+    };
+
+    void pumpUntilAbUnlocked (Session& session, int timeoutMs = 60000)
+    {
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + (double) timeoutMs;
+
+        while (session.isEditLockedByAbMeasurement()
+               && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    }
+}
+
+TEST_CASE ("reference A/B UI panel: load default, provenance, toggle, measure and clear (P4-3c)")
+{
+    using namespace rrs;
+    using namespace rrs::abrefui;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    const ScopedAbUiLanguage en (UiLanguage::En);
+
+    auto dir = scratchDirectory ("ab-ui-flow");
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1" }, "", true, 1.0);
+    REQUIRE (dir.getChildFile ("master").createDirectory());
+    REQUIRE (dir.getChildFile ("mix").createDirectory());
+    const auto masterRef = dir.getChildFile ("master").getChildFile ("show-master.wav");
+    REQUIRE (writeSineWav (masterRef, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (dir.getChildFile ("mix").getChildFile ("show-mix.wav"),
+                           48000.0, 1.0, 0.3f, 440.0)
+                 .existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() > 0);
+
+    const auto treeBefore = fingerprintTreeInt (dir);
+
+    AbPanelStatusCapture status;
+
+    {
+    ReferenceAbPanel panel (session);
+    panel.onStatus = [&status] (const juce::String& message, bool isError)
+    {
+        status.last = message;
+        status.lastIsError = isError;
+        ++status.count;
+    };
+    panel.setSize (708, ReferenceAbPanel::preferredHeight);
+    panel.syncFromSession();
+
+    // Empty state: [A/B] + Load default / Choose WAV; default is available in a
+    // concert-master session.
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::empty);
+    CHECK (panel.getState().defaultAvailable);
+    CHECK (panel.isActionEnabled (AbPanelAction::loadDefault));
+    CHECK (panel.isActionEnabled (AbPanelAction::chooseFile));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::clear));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::measure));
+    CHECK (panel.getRow2Text() == tr (TextKey::Ab_EmptyHint));
+    CHECK (panel.getLayout().scopeSession.isEmpty());
+    CHECK (panel.getLayout().source.isEmpty());
+
+    // Load default: read-only master/*.wav, provenance + status; tree untouched.
+    panel.performAction (AbPanelAction::loadDefault);
+    INFO (status.last.toStdString());
+    CHECK (status.last == "Reference: show-master.wav");
+    CHECK_FALSE (status.lastIsError);
+    CHECK (session.hasAbReference());
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::loaded);
+    CHECK (panel.getState().source.has_value());
+    CHECK (*panel.getState().source == ab_reference::AbSource::projectMaster);
+    CHECK (session.getAbReferenceInfo().file == masterRef);
+    CHECK (panel.getRow2Text() == tr (TextKey::Ab_NotMeasured));
+    CHECK (panel.getMetaText().contains ("48 kHz / 2 ch / 0:01.0"));
+    CHECK (panel.getMetaText().contains ("UTC"));
+    CHECK (panel.getLayout().source.getWidth() > 0);
+    CHECK (panel.getLayout().showName);
+    CHECK (fingerprintTreeInt (dir) == treeBefore);
+
+    // Scope Selection is disabled without a timeline selection.
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::scopeSelection));
+    CHECK (panel.isActionEnabled (AbPanelAction::scopeSession));
+    CHECK (panel.isActionEnabled (AbPanelAction::measure));
+    CHECK (panel.isActionEnabled (AbPanelAction::clear));
+    CHECK (panel.isActionEnabled (AbPanelAction::toggleMix));
+    CHECK (panel.isActionEnabled (AbPanelAction::toggleRef));
+
+    // MIX / REF toggle via the panel chips.
+    CHECK (session.getAbMonitorMode() == ab_reference::AbMonitorMode::mix);
+    panel.performAction (AbPanelAction::toggleRef);
+    CHECK (session.getAbMonitorMode() == ab_reference::AbMonitorMode::reference);
+    CHECK (panel.getState().mode == ab_reference::AbMonitorMode::reference);
+    panel.performAction (AbPanelAction::toggleMix);
+    CHECK (session.getAbMonitorMode() == ab_reference::AbMonitorMode::mix);
+
+    // Measure over the whole session (no selection -> Session scope).
+    const auto tempBefore = tempAbEntries();
+    status.reset();
+    panel.performAction (AbPanelAction::measure);
+    REQUIRE (session.isEditLockedByAbMeasurement());
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::measuring);
+    CHECK (panel.isActionEnabled (AbPanelAction::cancel));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::measure));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::clear));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::toggleMix));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::toggleRef));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::scopeSession));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::loadDefault));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::chooseFile));
+    CHECK (panel.getRow2Text().startsWith ("Measuring 0:00.0 - 0:01.0 (Session)"));
+    CHECK (panel.getLayout().measure.isEmpty());
+    CHECK_FALSE (panel.getLayout().cancel.isEmpty());
+
+    pumpUntilAbUnlocked (session);
+    REQUIRE_FALSE (session.isEditLockedByAbMeasurement());
+    INFO (status.last.toStdString());
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::measured);
+    CHECK (status.last.startsWith ("A/B measured:"));
+    CHECK_FALSE (status.lastIsError);
+    CHECK (session.getAbComparison().valid);
+    CHECK (session.getAbComparison().matchedGainDb <= 1.0e-6);
+    CHECK (panel.getRow2Text().contains ("Reference "));
+    CHECK (panel.getRow2Text().contains ("Mix "));
+    CHECK (panel.getRow2Text().contains ("Span 0:00.0 - 0:01.0 (Session)"));
+    CHECK (panel.getDeltasText().startsWith ("Mix - Reference:"));
+    CHECK (panel.getDeltasText().contains ("Matched gain"));
+    CHECK (panel.isMetaVisible());
+    CHECK (tempAbEntries() == tempBefore);
+
+    // Measure over the timeline selection; after clearing the selection the old
+    // result keeps its own span/scope until the next Measure.
+    session.setSelectionSeconds (0.0, 0.5);
+    panel.syncFromSession();
+    CHECK (panel.isActionEnabled (AbPanelAction::scopeSelection));
+    status.reset();
+    panel.performAction (AbPanelAction::measure);
+    REQUIRE (session.isEditLockedByAbMeasurement());
+    CHECK (panel.getRow2Text().contains ("(Selection)"));
+    pumpUntilAbUnlocked (session);
+    REQUIRE (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::measured);
+    CHECK (panel.getRow2Text().contains ("Span 0:00.0 - 0:00.5 (Selection)"));
+    CHECK (status.last.startsWith ("A/B measured:"));
+
+    session.clearSelection();
+    panel.syncFromSession();
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::measured);
+    CHECK (panel.getRow2Text().contains ("Span 0:00.0 - 0:00.5 (Selection)"));
+
+    // Pin Session while the selection still exists: the next Measure spans the
+    // whole session even though the selection is present.
+    session.setSelectionSeconds (0.0, 0.5);
+    panel.syncFromSession();
+    panel.performAction (AbPanelAction::scopeSession);
+    panel.performAction (AbPanelAction::measure);
+    REQUIRE (session.isEditLockedByAbMeasurement());
+    pumpUntilAbUnlocked (session);
+    REQUIRE (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::measured);
+    CHECK (panel.getRow2Text().contains ("Span 0:00.0 - 0:01.0 (Session)"));
+
+    // Clear: empty state again, MIX, status message.
+    status.reset();
+    panel.performAction (AbPanelAction::clear);
+    CHECK_FALSE (session.hasAbReference());
+    CHECK (session.getAbMonitorMode() == ab_reference::AbMonitorMode::mix);
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::empty);
+    CHECK (panel.getRow2Text() == tr (TextKey::Ab_EmptyHint));
+    CHECK (status.last == "Reference cleared");
+    CHECK_FALSE (status.lastIsError);
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("reference A/B UI panel: cancel, refusals and error rows (P4-3c)")
+{
+    using namespace rrs;
+    using namespace rrs::abrefui;
+    AbTestHooksCleanup hooks;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    const ScopedAbUiLanguage en (UiLanguage::En);
+
+    auto dir = scratchDirectory ("ab-ui-errors");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (mixFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbUiErrors.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+
+    AbPanelStatusCapture status;
+
+    {
+    ReferenceAbPanel panel (session);
+    panel.onStatus = [&status] (const juce::String& message, bool isError)
+    {
+        status.last = message;
+        status.lastIsError = isError;
+        ++status.count;
+    };
+    panel.setSize (708, ReferenceAbPanel::preferredHeight);
+
+    // Load a user WAV through the panel path (chip source WAV).
+    status.reset();
+    REQUIRE (panel.loadReferenceFile (refFile, ab_reference::AbSource::userFile));
+    CHECK (status.last == "Reference: ref.wav");
+    CHECK_FALSE (status.lastIsError);
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::loaded);
+    CHECK (panel.getState().source.has_value());
+    CHECK (*panel.getState().source == ab_reference::AbSource::userFile);
+    CHECK (panel.getMetaText().contains ("48 kHz / 2 ch / 0:01.0"));
+
+    const auto tempBefore = tempAbEntries();
+
+    // Slow measurement -> Cancel becomes active -> cancelling -> cancelled status.
+    Session::setAbMeasurementTestDelayMsForTests (4000);
+    status.reset();
+    panel.performAction (AbPanelAction::measure);
+    REQUIRE (session.isEditLockedByAbMeasurement());
+    CHECK (panel.isActionEnabled (AbPanelAction::cancel));
+    REQUIRE (panel.isActionEnabled (AbPanelAction::cancel));
+    panel.performAction (AbPanelAction::cancel);
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::cancelling);
+    CHECK (panel.getRow2Text() == tr (TextKey::Ab_Cancelling));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::cancel));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::measure));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::clear));
+
+    pumpUntilAbUnlocked (session, 15000);
+    REQUIRE_FALSE (session.isEditLockedByAbMeasurement());
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::loaded);
+    CHECK_FALSE (panel.getState().locked);
+    CHECK (status.last == "A/B measurement cancelled.");
+    CHECK_FALSE (status.lastIsError);
+    CHECK_FALSE (session.getAbComparison().valid);
+    CHECK (tempAbEntries() == tempBefore);
+    Session::clearAbMeasurementTestHooksForTests();
+
+    // Refusal: master muted -> EN reason under the localized prefix; no lock.
+    REQUIRE (session.setMasterMute (true));
+    status.reset();
+    panel.performAction (AbPanelAction::measure);
+    CHECK_FALSE (session.isEditLockedByAbMeasurement());
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::loaded);
+    CHECK (panel.getState().measurementError);
+    CHECK (panel.isRow2Error());
+    CHECK (panel.getRow2Text().startsWith ("A/B measurement failed: The master is muted:"));
+    CHECK (status.last == panel.getRow2Text());
+    CHECK (status.lastIsError);
+    CHECK (panel.isActionEnabled (AbPanelAction::measure));
+    REQUIRE (session.setMasterMute (false));
+
+    // Successful measurement gives a valid comparison; a later refusal keeps the
+    // previous deltas visible in row 3 (measured + error state).
+    status.reset();
+    panel.performAction (AbPanelAction::measure);
+    REQUIRE (session.isEditLockedByAbMeasurement());
+    pumpUntilAbUnlocked (session);
+    REQUIRE (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::measured);
+    const auto deltasBefore = panel.getDeltasText();
+    REQUIRE_FALSE (deltasBefore.isEmpty());
+    CHECK (session.getAbComparison().valid);
+
+    REQUIRE (session.setMasterMute (true));
+    panel.performAction (AbPanelAction::measure);
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::measured);
+    CHECK (panel.getState().measurementError);
+    CHECK (panel.isRow2Error());
+    CHECK (panel.getRow2Text().startsWith ("A/B measurement failed:"));
+    CHECK (panel.getDeltasText() == deltasBefore);
+    REQUIRE (session.setMasterMute (false));
+
+    // Refusal: master volume automation present (no undo, no state change).
+    juce::String error;
+    const std::vector<Session::AutomationPoint> points { { 0.0, -3.0f, 0.0f },
+                                                         { 1.0, -3.0f, 0.0f } };
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Volume, points,
+                                          error));
+    panel.performAction (AbPanelAction::measure);
+    CHECK_FALSE (session.isEditLockedByAbMeasurement());
+    CHECK (panel.getRow2Text().contains (
+        "Disable master volume/pan automation before an A/B measurement."));
+    REQUIRE (session.clearMasterAutomation (Session::AutomationParameter::Volume, error));
+    CHECK (panel.getDeltasText() == deltasBefore);   // last valid comparison was cleared? no, session kept it
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("reference A/B UI panel: loader/load errors and foreign export busy (P4-3c)")
+{
+    using namespace rrs;
+    using namespace rrs::abrefui;
+    AbTestHooksCleanup hooks;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    const ScopedAbUiLanguage en (UiLanguage::En);
+
+    auto dir = scratchDirectory ("ab-ui-load-errors");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    const auto refFile = dir.getChildFile ("good-ref.wav");
+    REQUIRE (writeSineWav (mixFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+    const auto junkFile = dir.getChildFile ("junk.wav");
+    REQUIRE (junkFile.replaceWithText ("not a wav"));
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    // No open session/edit -> the panel content is hidden and inert.
+    AbPanelStatusCapture status;
+
+    {
+    ReferenceAbPanel panel (session);
+    panel.onStatus = [&status] (const juce::String& message, bool isError)
+    {
+        status.last = message;
+        status.lastIsError = isError;
+        ++status.count;
+    };
+    panel.setSize (708, ReferenceAbPanel::preferredHeight);
+    panel.syncFromSession();
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::hidden);
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::loadDefault));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::chooseFile));
+
+    REQUIRE (session.createNew (dir.getChildFile ("AbUiEmpty.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+    panel.syncFromSession();
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::empty);
+    CHECK_FALSE (panel.getState().defaultAvailable);
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::loadDefault));
+
+    // Load failure without a reference -> loadError (not empty), Clear available.
+    status.reset();
+    CHECK_FALSE (panel.loadReferenceFile (junkFile));
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::loadError);
+    CHECK (panel.getState().loadError);
+    CHECK (panel.isRow2Error());
+    CHECK (panel.getRow2Text().startsWith ("Reference error:"));
+    CHECK (status.last == panel.getRow2Text());
+    CHECK (status.lastIsError);
+    CHECK (panel.isActionEnabled (AbPanelAction::clear));
+    CHECK (panel.isActionEnabled (AbPanelAction::chooseFile));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::toggleRef));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::measure));
+
+    // Clear returns to empty.
+    status.reset();
+    panel.performAction (AbPanelAction::clear);
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::empty);
+    CHECK (panel.getRow2Text() == tr (TextKey::Ab_EmptyHint));
+    CHECK (status.last == "Reference cleared");
+
+    // A valid user reference loads; a later bad file keeps the old reference
+    // and surfaces the error in row 2 with all controls still available.
+    REQUIRE (panel.loadReferenceFile (refFile, ab_reference::AbSource::userFile));
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::loaded);
+    status.reset();
+    CHECK_FALSE (panel.loadReferenceFile (junkFile));
+    CHECK (session.hasAbReference());
+    CHECK (session.getAbReferenceInfo().file == refFile);
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::loaded);
+    CHECK (panel.getRow2Text().startsWith ("Reference error:"));
+    CHECK (panel.isRow2Error());
+    CHECK (status.lastIsError);
+    CHECK (panel.isActionEnabled (AbPanelAction::measure));
+    CHECK (panel.isActionEnabled (AbPanelAction::clear));
+
+    // Measure once so row 3 has deltas; values stay visible while a foreign
+    // export makes every control inert.
+    panel.performAction (AbPanelAction::measure);
+    REQUIRE (session.isEditLockedByAbMeasurement());
+    pumpUntilAbUnlocked (session);
+    REQUIRE (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::measured);
+    CHECK_FALSE (panel.getDeltasText().isEmpty());
+
+    // Foreign export busy: all controls inert, values stay; mode/ref untouched.
+    panel.setExportBusy (true);
+    CHECK (panel.getState().exportBusy);
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::loadDefault));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::chooseFile));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::scopeSession));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::toggleMix));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::toggleRef));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::measure));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::clear));
+    CHECK_FALSE (panel.getRow2Text().isEmpty());
+    CHECK_FALSE (panel.getDeltasText().isEmpty());
+    panel.performAction (AbPanelAction::toggleRef);   // ignored while busy
+    CHECK (session.getAbMonitorMode() == ab_reference::AbMonitorMode::mix);
+    CHECK (session.hasAbReference());
+
+    panel.setExportBusy (false);
+    CHECK (panel.isActionEnabled (AbPanelAction::toggleRef));
+
+    // After an export `stopAbForRender()` switches to MIX; the reference remains.
+    REQUIRE (session.setAbMonitorMode (ab_reference::AbMonitorMode::reference));
+    panel.syncFromSession();
+    CHECK (panel.getState().mode == ab_reference::AbMonitorMode::reference);
+    session.stopAbForRender();
+    panel.syncFromSession();
+    CHECK (panel.getState().mode == ab_reference::AbMonitorMode::mix);
+    CHECK (panel.getState().hasReference);
+    session.clearAbForRender();
+
+    // Loader failure after a successful load: hasAbReference() false + info.error
+    // non-empty is loadError (badge error state), never `empty`.
+    AbReferencePlugin::setLoaderOpenDelayMsForTests (300);
+    const auto vanishing = dir.getChildFile ("vanishing-ref.wav");
+    REQUIRE (writeSineWav (vanishing, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+    REQUIRE (panel.loadReferenceFile (vanishing, ab_reference::AbSource::userFile));
+    REQUIRE (vanishing.deleteFile());
+    auto* plugin = findAbPlugin (session);
+    REQUIRE (plugin != nullptr);
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 4000.0;
+
+    while (! plugin->hasReferenceLoadError()
+           && juce::Time::getMillisecondCounterHiRes() < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (10));
+
+    REQUIRE (plugin->hasReferenceLoadError());
+    AbReferencePlugin::clearLoaderTestHooksForTests();
+    panel.syncFromSession();
+    CHECK_FALSE (session.hasAbReference());
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::loadError);
+    CHECK (panel.getState().loadError);
+    CHECK (panel.isRow2Error());
+    CHECK (panel.getRow2Text().startsWith ("Reference error:"));
+    CHECK (panel.getRow2Text().containsIgnoreCase ("could not be opened"));
+    CHECK (panel.isActionEnabled (AbPanelAction::clear));
+    CHECK (panel.isActionEnabled (AbPanelAction::chooseFile));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::measure));
+    CHECK_FALSE (panel.isActionEnabled (AbPanelAction::toggleMix));
+    CHECK_FALSE (panel.isMetaVisible());
+
+    panel.performAction (AbPanelAction::clear);
+    CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::empty);
+    CHECK_FALSE (panel.isRow2Error());
+    }
 
     session.close();
     dir.deleteRecursively();

@@ -150,6 +150,14 @@ namespace rrs
             resized();
         });
         addAndMakeVisible (mixerPanel);
+        addAndMakeVisible (referencePanel);
+        referencePanel.setVisible (false);
+        referencePanel.onStatus = [this] (const juce::String& message, bool isError)
+        {
+            showStatus (message, isError);
+        };
+        referencePanel.onLoadDefault = [this] { loadDefaultAbReference(); };
+        referencePanel.onChooseFile = [this] { chooseAbReference(); };
         addChildComponent (inputsTracksPanel);
         inputsTracksPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
         {
@@ -1193,6 +1201,22 @@ namespace rrs
         removeTrackButton.setEnabled (hasEdit && ! busy && session.getNumAudioTracks() > 1);
         mixerPanel.setEnabled (! busy);
         timeline.setEnabled (hasEdit && ! busy);
+
+        // P4-3c: the reference A/B bar is NOT disabled as a whole while its OWN
+        // measurement runs (`isEditLockedByAbMeasurement()` is already inside
+        // `anyExportBusy()` above): it owns that lock and keeps Cancel active.
+        // Foreign offline renders (session/stems/region) make it inert.
+        referencePanel.setExportBusy (exportInProgress || stemsInProgress
+                                      || regionExportInProgress);
+        referencePanel.syncFromSession();
+
+        const bool abBarWanted = hasEdit && ! session.isConcertRecordingSession()
+                                 && (session.getNumAudioTracks() > 0
+                                     || session.hasAbReference());
+
+        if (abBarWanted != referencePanel.isVisible()
+            && (abBarHasRoom || referencePanel.isVisible()))
+            resized();
 
         // The panels that write to the Edit THEMSELVES (each one calls Session
         // authoring/save paths) are disabled as a WHOLE: they keep painting and
@@ -2467,6 +2491,50 @@ namespace rrs
                                           if (self->settings != nullptr)
                                               self->settings->saveIfNeeded();
                                       });
+                              });
+    }
+
+    void MainComponent::loadDefaultAbReference()
+    {
+        // P4-3c: the panel resolves `<cm-project>/master/*.wav` (fallback
+        // `mix/*.wav`) read-only and calls loadAbReference; MainComponent only
+        // routes the host callbacks. Non-concert sessions have the chip disabled
+        // with `Ab_NoProjectTip`.
+        referencePanel.loadDefaultReference();
+    }
+
+    void MainComponent::chooseAbReference()
+    {
+        // P4-3c: `WAV...` / `Choose WAV...` chooser, `*.wav` only, starting at
+        // `lastDir.reference` (fallback: the session folder, else home).
+        const auto editFile = session.getEditFile();
+        const auto fallback = editFile != juce::File()
+                                  ? editFile.getParentDirectory()
+                                  : juce::File::getSpecialLocation (
+                                        juce::File::userHomeDirectory);
+        auto startDir = lastDirectories != nullptr
+                            ? lastDirectories->getDirectory (LastDirectoryStore::Kind::reference,
+                                                             fallback)
+                            : fallback;
+
+        auto chooser = std::make_shared<juce::FileChooser> (tr (TextKey::Ab_ChooseTitle),
+                                                            startDir, "*.wav");
+
+        chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                  | juce::FileBrowserComponent::canSelectFiles,
+                              [this, chooser] (const juce::FileChooser& fc)
+                              {
+                                  const auto file = fc.getResult();
+
+                                  if (file == juce::File())
+                                      return;
+
+                                  if (lastDirectories != nullptr)
+                                      lastDirectories->rememberFile (
+                                          LastDirectoryStore::Kind::reference, file);
+
+                                  referencePanel.loadReferenceFile (
+                                      file, ab_reference::AbSource::userFile);
                               });
     }
 
@@ -5226,6 +5294,22 @@ namespace rrs
                 mixerPanel.setBounds (bottom.removeFromBottom (mixerHeight));
                 bottom.removeFromBottom (8);
             }
+        }
+
+        // P4-3c: Reference A/B bar (56 px) above the bottom panel, below the
+        // arrangement. It is NOT part of MixerPanel and NEVER joins
+        // `editlock::lockedPanels`: the panel owns the measurement lock (Cancel
+        // stays clickable) and is made inert for foreign renders via setExportBusy.
+        abBarHasRoom = bottom.getHeight() >= abrefui::visibleMinHeight;
+        const bool abBarVisible = abrefui::panelShouldBeVisible (
+            { session.getEdit() != nullptr, session.getNumAudioTracks() > 0,
+              session.hasAbReference(), concertMode, bottom.getHeight() });
+        referencePanel.setVisible (abBarVisible);
+
+        if (abBarVisible)
+        {
+            bottom.removeFromBottom (abrefui::panelGap);
+            referencePanel.setBounds (bottom.removeFromBottom (abrefui::panelHeight));
         }
 
         // Epic 3 overlays: centred panels over the arrangement.
@@ -8655,6 +8739,34 @@ namespace rrs
             heldHotkeyCodes.addIfNotAlreadyThere (keyCode);
             return false;
         };
+
+        // P4-3c: T toggles MIX <-> REF (FR-AB-2). Only with a loaded reference,
+        // without modifiers and under the transport gate; without a reference the
+        // key is NOT consumed. The early `anyExportBusy()` guard above already
+        // blocks T during a measurement or any foreign offline render.
+        if (code == 't' || code == 'T')
+        {
+            const bool anyModifier = mods.isCommandDown() || mods.isAltDown()
+                                     || mods.isShiftDown();
+
+            if (abrefui::decideAbHotkey (code, session.hasAbReference(), anyModifier,
+                                         transportHotkeysAllowed, anyExportBusy(), false)
+                == abrefui::AbHotkeyAction::toggle)
+            {
+                if (isRepeat (code))
+                    return true;
+
+                if (session.toggleAbReference())
+                {
+                    referencePanel.syncFromSession();
+                    refreshTransportUi();
+                }
+
+                return true;
+            }
+
+            return false;
+        }
 
         // R3: time zoom / fit. Plain +/- and Home (no modifier), never while the
         // piano roll or an export is active.
