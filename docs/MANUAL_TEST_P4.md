@@ -9,16 +9,22 @@
 **P4-3a/3b:** модель эталона + reference A/B core — `AbReferencePlugin` (read-only стриминг в
 синхроне, equal-gain crossfade, attenuation-only match), `Session` A/B API, фоновый замер с
 offline isolation/restore и post-master transform, Edit lock, `"ab"` в отчёте только по явному
-snapshot; UI A/B — **P4-3c (pending)**.
+snapshot.
+**P4-3c:** reference A/B panel UI (`ReferenceAbPanel`, `AbReferenceUiModel.h`, 38 ключей
+`Ab_*`) — бар 56 px, provenance, span Session/Selection, `MIX↔REF` + `T`, `Measure`/прогресс/
+`Cancel`, deltas/meta, ошибки/отказы; попутно — фикс LevelMeasurer UAF в `Session`
+(`detachMeters()` перед удалением/пересборкой треков). **P4-3 полностью доставлен в части
+кода; ручная приёмка `[4-3c]` — за владельцем.**
 
 Основа: `src/studio/RenderReport.{h,cpp}`, `src/studio/WavExport.{h,cpp}`,
 `src/studio/ExportCli.h`, `src/studio/ExportSelection.h`, `src/studio/UnicodeNfc.h`,
 `src/studio/WavRenderStage.h`, `src/studio/AbReferencePlugin.{h,cpp}`,
 `src/studio/AbCrossfade.h`, `src/studio/Session.{h,cpp}`,
 `src/ui/RegionExportOutcomeUi.h`, `src/ui/MasterMeterModel.h`, `src/ui/MixerLayout.h`,
-`src/ui/MixerPanel.cpp`, `src/ui/UiText.{h,cpp}`, `EPIC9_GAPS.md` §5.6.
+`src/ui/MixerPanel.cpp`, `src/ui/ReferenceAbPanel.{h,cpp}`, `src/ui/AbReferenceUiModel.h`,
+`src/ui/UiText.{h,cpp}`, `EPIC9_GAPS.md` §5.6, `UX_AB_REFERENCE.md`.
 
-**Статус пакетов (2026-12-23):**
+**Статус пакетов (2026-12-24):**
 
 | Пакет | Содержание | Статус |
 |---|---|---|
@@ -26,13 +32,13 @@ snapshot; UI A/B — **P4-3c (pending)**.
 | **P4-2** | render scope/CLI validation (`ExportCli.h`), `--tracks` для `--export-session`/`--export-regions` + `selection` в отчёте, прогресс/Cancel одиночного экспорта и региона (`RegionExport::ExportControl`, `RegionExportOutcomeUi.h`, `WavRenderStage.h`), NFC (`UnicodeNfc.h`) и ±1 мс; follow-up'ы P4-1 m2/m4/m6 | **доставлено merge `36f2f9a`** (ветка `feat/p4-2-render-hardening` от `main` `524bd32`: `e8a5dae` + фиксы ревью `2d63dde`, `99b3a66`, `e0f07df`, `fa5f1be`; ревью `code-reviewer`: 1-й раунд `approve with comments` → `changes requested` ×3 (NFC CCC не по `UnicodeData`; post-join `failed` race в `MainComponent`; классификация отмены региона по флагу) → финал `approve with comments` на `fa5f1be`; гейт ASan на `fa5f1be` 12/12 `466.22 s` (105; сборка `569 s`); unit Mac 252 / 183 560, 105 Release 252 / 183 573; targeted `region export*, WavExport*` 13/13 (322); регресс 95/95 (4 843); Mac fast-set 3/3, `--i18n` OK, `add_test=12`); в установленную `f52f156` не входит |
 | **P4-3a** | модель A/B эталона: discovery/metadata, attenuation-only loudness matching, JSON snapshot | **доставлено merge `d94d6c8`** (ветка `feat/p4-3a-ab-model` от `main` `71bbe68`: `4af07a3` + `8888fd8`) |
 | **P4-3b** | reference A/B core: `AbReferencePlugin` (read-only streaming sync/equal-gain crossfade), `AbCrossfade.h`, `Session` API/`ensureMasterAbPlugin`/transient A/B, фоновый замер с offline isolation/restore и post-master transform, Edit lock, `"ab"` в отчёте только по явному snapshot (FR-AB-1…5 core) | **доставлено merge `bf40b03`** (ветка `feat/p4-3b-ab-plugin` от `main` `d94d6c8`: `a56a8c5` + фиксы ревью `a755850`, `858b600`, `b3642ec`; ревью `changes requested` ×3 → `approve with comments` на `b3642ec`; гейт ASan на `b3642ec` 12/12 `492.68 s` (105; сборка 1140 s); unit 258 / 185 834, `A/B reference:*` 16/4 753; регресс зелёный; Mac fast-set 3/3, `--i18n` OK, `add_test=12`) |
-| **P4-3c** | UI A/B (панель/переключатель/provenance/дельта/measuring-состояния, i18n, manual checklist) | **pending** |
-| **P4-4** | путь к −13.5 LUFS (brickwall-лимитер), mastering UI, FR-MM-15 VST-набор, docs | **pending** |
+| **P4-3c** | UI A/B: `ReferenceAbPanel` (бар 56 px, provenance, span Session/Selection, `MIX↔REF`+`T`, `Measure`/прогресс/`Cancel`, deltas/meta), `AbReferenceUiModel.h` (pure), 38 ключей `Ab_*` EN/RU, `last directory: reference`; попутно — LevelMeasurer UAF фикс в `Session` (`detachMeters()` перед удалением/пересборкой треков) | **доставлено merge `922a110`** (ветка `feat/p4-3c-ab-ui` от `main` `cd0da4f` (UX-спека `docs/UX_AB_REFERENCE.md`): `6de5706` + фиксы ревью `c4384e9`, `9996aad`, `c5bd920`; 16 файлов, +4 053/−6; новые `src/ui/AbReferenceUiModel.h`, `src/ui/ReferenceAbPanel.{h,cpp}`; ревью `changes requested` ×3 → `approve with comments` на `c5bd920`; гейт ASan на `c5bd920` 12/12 `503.35 s` (105; сборка 1276 s); unit 267 / 189 349; targeted 104 / 8 740; B1 2 / 43; Mac fast-set 3/3, `--i18n` OK, `add_test=12`). **P4-3 полностью доставлен в части кода; ручная приёмка `[4-3c]` — за владельцем** |
+| **P4-4** | путь к −13.5 LUFS (brickwall-лимитер), mastering UI, FR-MM-15 VST-набор, docs | **pending** (next) |
 
-**Сборка:** установленная сборка `f52f156` (devops, 2026-12-21) **P4-1, P4-2 и P4-3a/3b не
-содержит** — приёмка P4-1 и P4-2 идёт на сборке из `main` `bf40b03`+ или новой dmg (по решению
-владельца, после P4); A/B UI (P4-3c) ещё не входит — приёмка A/B по `[4-3b]` только после
-P4-3c. Факты — `HANDOFF_MIX_MASTERING.md` §1, §7.25, §7.26, §7.27.
+**Сборка:** установленная сборка `f52f156` (devops, 2026-12-21) **P4-1, P4-2 и P4-3a/3b/3c не
+содержит** — приёмка P4 идёт на сборке из `main` `922a110`+ или новой dmg (по решению
+владельца, после P4); приёмка A/B — по `[4-3b]` (API/автотесты) и `[4-3c]` (UI, вручную).
+Факты — `HANDOFF_MIX_MASTERING.md` §1, §7.25, §7.26, §7.27, §7.28.
 
 **Безопасность:** всё делать на **копиях** в `$TMPDIR/raw-radio-p4/`; оригиналы `~/concerts/*`
 и релиз не трогать; существующий файл в `studio/Renders/` — только копия.
@@ -163,9 +169,9 @@ CLI-проверки — на бинаре сборки из `36f2f9a`+ (GUI н�
 
 ## 7. A/B против эталона — reference A/B core (`[4-3b]`, FR-AB-1…5)
 
-> **Статус:** core доставлен (`d94d6c8` + `bf40b03`); **UI A/B (P4-3c) — pending**, поэтому
-> ручная проверка панели/переключателя/provenance/дельта-индикации/measuring-состояний
-> выполняется после P4-3c. Ниже — API/автотесты и что проверить после UI.
+> **Статус:** core доставлен (`d94d6c8` + `bf40b03`); **UI A/B (P4-3c) доставлен `922a110`** —
+> ручная проверка панели/переключателя/provenance/дельта/measuring-состояний — §8 (`[4-3c]`);
+> ниже — API/автотесты core.
 
 - [ ] `[4-3b]` **Автотесты (на сборке из `main` `bf40b03`+):** unit `A/B crossfade math…` и
       integration `A/B reference:*` — **16 кейсов (4 753 assertions)** (база + review):
@@ -200,20 +206,140 @@ CLI-проверки — на бинаре сборки из `36f2f9a`+ (GUI н�
       getters/`setSelectionSeconds`/`clearSelection`/`setAutosaveIntervalSeconds`/
       `setPresetDirectory`; autosave/save пропускаются; отмена/прогресс ≤1 с (кроме длинного
       прохода `measureFile`), временные файлы не остаются.
-- [ ] `[4-3b]` **После UI P4-3c (панель/переключатель/provenance/дельта/measuring):**
-      загруженный эталон показывает provenance (имя/дата/измеренные LUFS/TP) и не путается с
-      миксом; переключение Mix/Reference — жест, тот же музыкальный момент; ΔLUFS/ΔTP и
-      measuring-состояния видны, `cancel` работает; ручная проверка **click-free** на реальном
-      устройстве и опциональный M2-кейс с разными уровнями mix/ref — после UI.
+- [ ] `[4-3b]` **Панель/переключатель/provenance/дельта/measuring (UI P4-3c доставлен
+      `922a110`):** вынесено в §8 (`[4-3c]`): provenance загруженного эталона, переключение
+      Mix/Reference, ΔLUFS/ΔTP и measuring-состояния, `Cancel`; ручная проверка **click-free**
+      на реальном устройстве и опциональный M2-кейс с разными уровнями mix/ref — §8.
 - [ ] `[4-3b]` **Известные ограничения (не баг приёмки):** clip-плагины/инструменты вне v1;
       `storeMonitorLimiterState`/`loadMonitorLimiterState`/`ensureAudioDeviceOpen` (+
       editor-хелперы) ещё без guard или private; часть cue/convert guard-тестов слабая;
       `close()` при активном замере и `routingSavePending` может потерять отложенный routing;
-      guard на transport-мутаторах (play/pause/stop/…) fail-closed — UI P4-3c учитывать;
+      guard на transport-мутаторах (play/pause/stop/…) fail-closed — учтено в UI P4-3c;
       Windows-ветка не собиралась (POSIX); `stopAbForRender()`→Mix (Reference после экспорта
-      не восстанавливается).
+      не восстанавливается); `"ab"`-блок отчёта из GUI v1 не пишется (`WavExportRange::abReport`
+      не передаётся); `getAbReferenceInfo().measured` не заполняется (UI берёт
+      `comparison.referenceMeasured`).
 
-## 8. Ограничения P4-1 (ожидаемое поведение, не баг приёмки)
+## 8. Reference A/B panel UI (`[4-3c]`, FR-AB-1…5)
+
+> Сборка — из `main` `922a110`+ (в установленную `f52f156` A/B UI не входит). Работать на
+> **копиях** в `$TMPDIR/raw-radio-p4/` (см. §«Безопасность» выше); оригиналы `~/concerts/*` не
+> трогать; перед проверкой сохранить копию `raw-radio-studio.settings`. Источник — UX-спека
+> [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) §9.
+
+- [ ] `[4-3c]` **Бар и раскладка:** открыть студийную сессию с ≥ 1 треком — над микшером появился
+      бар 56 px (`A/B`, provenance/контролы/строки). Микшер 220 px, мастер-стрип (LUFS-I/S/M/TP/LRA,
+      фейдер), компактные стрипы, пресеты высоты дорожек и линейка не изменились. В concert
+      recording session (live-дубль) и в сессии без треков бар скрыт. Окно 1100×820: ничего не
+      наложено/не обрезано, длинное имя файла — с `...`; растяните окно — бар тянется.
+- [ ] `[4-3c]` **Пустое состояние / default:** новая сессия — `[A/B]`, row 2 `No reference loaded…`,
+      `[Load default] [Choose WAV...]`. В обычной `.tracktionedit`-сессии `Load default` серый с
+      тултипом `Open a concert-master session…`. Открыть cm-проект (`Open concert session` с
+      копией `lissa-day-041226`/`concert-2026-12-12`) → `Load default` берёт свежий
+      `master/*.wav` (или `mix/*.wav`, если `master/` пуст); чип источника `master`/`mix`, имя,
+      `48 kHz / 2 ch / <длительность> / <дата> UTC`; статус `Reference: <name>`. Проверить:
+      в `<cm-project>` не появилось копий, `master/`/`mix/` не изменены (mtime/содержимое).
+- [ ] `[4-3c]` **Выбор WAV / ошибки загрузки:** `WAV...`/`Choose WAV...` открывает диалог с
+      фильтром `*.wav` в каталоге последнего выбора (`lastDir.reference`); выбрать валидный WAV —
+      чип `WAV`, provenance обновился, сравнение сброшено, режим `MIX`. Выбрать битый/пустой
+      файл — row 2 и статус `Reference error: …` (EN-причина), старая сессия не сломана;
+      `Clear` возвращает пустое состояние. Удалить/переименовать загруженный эталон и нажать
+      воспроизведение/подождать — loader failure: бейдж красный, row 2 с путём, `Clear`/`Load
+      default`/`WAV...` работают. Полная мастер-цепь (13+ пользовательских плагинов): загрузка
+      отказывает с EN-сообщением `master chain is full…` в статусе.
+- [ ] `[4-3c]` **MIX/REF без щелчка:** при играющем транспорте переключать `MIX`↔`REF` кликом и
+      клавишей `T` — тот же музыкальный момент, без щелчка/разрыва (наушники/мониторы; ручная
+      проверка на реальном устройстве); при `REF` активный сегмент `REF`; вернуться в `MIX`.
+      Проверить: `T` не срабатывает при фокусе в поле переименования/поиска, в piano roll, в
+      редакторе плагина; без загруженного эталона `T` ничего не делает. Если предыдущий экспорт
+      завершился — режим после него `MIX` (эталон остаётся загружен).
+- [ ] `[4-3c]` **Span по умолчанию:** без выделения активен `Session` (row 2/3 — диапазон всего
+      сеанса); Shift-протяжка по линейке → активен `Selection`, чип `Session` можно нажать и
+      закрепить; снять выделение — активен `Session`; `Selection` серый без выделения. Замер на
+      выделении даёт span = выделению; после смены выделения старый результат показывает свой
+      прежний span/scope до нового `Measure`.
+- [ ] `[4-3c]` **Замер (happy path):** `Measure` → row 2 `Measuring … N%`, подчёркивание растёт;
+      `Cancel` активен, остальные чипы серые; на время замера транспорт/правки/сохранение/панели
+      недоступны (как при экспорте). По завершении: row 2 `Reference … LUFS / … dBTP   Mix … LUFS /
+      … dBTP   Span … (scope)`, row 3 `Mix - Reference: … LUFS … dBTP   Matched gain … dB` (gain
+      ≤ 0), статус `A/B measured: …`; сравнить с мастер-метром/отчётом/независимым замером:
+      в пределах ±0.3 LU и TP ≤ потолка эталона (NFR-MM-5 на реальной сессии). Проверить
+      отсутствие временных `raw-radio-studio-ab-*.wav` в `$TMPDIR` после завершения и отсутствие
+      файлов в `studio/Renders/`.
+- [ ] `[4-3c]` **Отмена замера:** во время замера нажать `Cancel` → `Cancelling...` → статус
+      `A/B measurement cancelled.` (не ошибка), Edit разблокирован, транспорт/правки работают,
+      предыдущее валидное сравнение (если было) не пострадало; повторный клик невозможен;
+      временные файлы не остались.
+- [ ] `[4-3c]` **Отказы до мутаций (EN-ошибки в RU-интерфейсе):** замьютить мастер → `Measure` →
+      row 2/статус `A/B measurement failed: The master is muted: unmute it before an A/B
+      measurement.`; снять mute — замер идёт. Добавить точки автоматизации громкости/панорамы
+      мастера или перевести мастер в режим ≠ `Read` → `Disable master volume/pan automation before
+      an A/B measurement.` (точки/режим не тронуты); идёт запись/не-read → отказ. После отказа —
+      никаких undo-шагов/изменений сессии.
+- [ ] `[4-3c]` **Чужой экспорт:** запустить `Export WAV`/регион/стемы — на время рендера все A/B
+      контролы серые и не кликаются (тултип `Offline render in progress - editing locked`),
+      значения видны; `T` не переключает. После экспорта эталон на месте, режим `MIX`.
+- [ ] `[4-3c]` **Изоляция/персистентность:** после замера и экспорта эталон не появился в
+      `studio/Renders/`, стемах, рецепте/сцене/`notes.json`, `masterChain` отчёта; в
+      `*.report.json` блока `"ab"` нет (snapshot из GUI не передаётся). Закрыть и заново открыть
+      сессию — бар пустой, режим `MIX`, сравнения нет; в файле проекта/настройках нет путей
+      эталона (кроме `lastDir.reference`).
+- [ ] `[4-3c]` **RU-интерфейс:** Settings → Язык → Русский, перезапуск: `[МИКС][ЭТАЛОН]`,
+      `[Сеанс][Регион]`, `[Замерить]`, `[Убрать]`, `[Эталон cm]`, `[WAV...]`/`[Выбрать WAV...]`,
+      строки `Эталон … / Микс … / Диапазон …`, `Микс - эталон: … Подстройка …`, meta `кГц/кан.`;
+      на 1100×820 ничего не вылезает и не «половинится»; тултипы укладываются в ширину; ошибки
+      движка остаются EN.
+- [ ] `[4-3c]` **Регресс:** микшер/мастер-метр/лейны/автоматизация/FX-окно/Markup/Inputs-вкладка
+      работают как до P4-3c; хоткеи `Space/R/A/T/S/D/L/F/Home/±/Z/Cmd+Z/Delete` не конфликтуют;
+      клик по бару не сбивает фокус аранжировки; смена вкладок Mixer↔Inputs не двигает бар
+      (не-концертная сессия).
+- [ ] `[4-3c]` **Read-only сессия `lissa-day-041226`:** открыть копию
+      `~/concerts/lissa-day-041226` (`studio/session.tracktionedit`), `Load default` (эталон cm
+      `-13.6 LUFS / -1.9 dBTP`), `Measure` на регионе «Нико - трек 1», `MIX↔REF`; в оригинале
+      `record.json`/`audiofiles/`/`studio/` не изменены (read-only контракт R1); временные файлы
+      не остались.
+
+**Факт P4-3c (`c5bd920`, ветка `feat/p4-3c-ab-ui` от `main` `cd0da4f`, доставлено `922a110`;
+автор/ревьюер `[прогон]`/`[отчёт]`):** `6de5706` (`feat(studio): P4-3c reference A/B panel UI,
+model and i18n (FR-AB-1..5)`) + фиксы ревью `c4384e9`, `9996aad`, `c5bd920` → merge `922a110`
+(`--no-ff --signoff`; 16 файлов, +4 053/−6; новые `src/ui/AbReferenceUiModel.h`,
+`src/ui/ReferenceAbPanel.{h,cpp}`). Ревью `code-reviewer`: 1-й раунд `changes requested` (M1
+selection pin не сбрасывался; M2 `composeRows` терял meta в measuring/cancelling; M3 raw-`this` в
+async `FileChooser` callback; M4 selection-span без clamp по длине Edit; m1 `Ctrl+T` на Mac; m2
+repaint при смене только имени/пути эталона; m3 loader failure без `onStatus`; m4 прямые
+load-методы без lock/`exportBusy`) → `c4384e9` (плюс LevelMeasurer UAF в `buildConcertEdit`) →
+дельта `changes requested` (B1 UAF в `beginConcertRecording`/`removeAudioTrack`/`removeCueMix`/
+`discardNewInstrumentTrack`; M1 `pinned` без repaint; m1 stale `localLoadError`; m2 hotkey-тест) →
+`9996aad` → дельта `changes requested` (B1 early-failure `buildConcertEdit` + `openConcertSession`
+`edit.reset()` без detach; M1 тест attach метра до удаления; m1 submix move; m2 master-meter
+identity) → `c5bd920` → дельта `approve with comments` (блокеров/мажоров нет). Гейт ASan на
+`c5bd920` (105, инкрементальная сборка 1276 s): **12/12 `503.35 s`** (integration `453.07 s`);
+targeted ASan `meters:*`, `concert session:*`, `A/B reference:*`, `reference A/B UI panel:*` —
+30/5 221 (на `9996aad` `501.68 s` — не канон). Release (105): unit **267 / 189 349** (Mac
+267 / 189 336); targeted **104 / 8 740**; B1-тесты **2 / 43** (`meters: track deletion paths…`
+1/10, `concert session: build failure…`); `concert session:*` 10/181; Mac fast-set 3/3; `--i18n`
+OK; `add_test=12`. Unit `A/B UI model:*` — 8 `TEST_CASE`; integration `reference A/B UI panel:*` —
+3 `TEST_CASE`. Follow-up'ы — §9 «Ограничения P4-3c».
+
+**Ограничения P4-3c (не баг приёмки):**
+
+- B1-тесты опираются на фиксированные 150 ms (follow-up: polling до условия/дедлайн или хук
+  refresh); `hasTrackMeterClientForTests()` проверяет непустой measurer, а не identity с живым
+  плагином; defensive `detachMeters()` — fallback, не строгая гарантия.
+- `metersMatchCurrentTracks()` не проверяет master при `masterMeter==nullptr` (валидирует
+  `ensureMasterMeterClient`); `decideAbHotkey`/`keyPressed` e2e-тест отсутствует.
+- Session-мутаторы без guard (`storeMonitorLimiterState`/`loadMonitorLimiterState`/
+  `ensureAudioDeviceOpen`, editor-хелперы `showPluginEditor`/`acquire*PluginEditor`); слабые
+  cue/convert guard-тесты; `close()` при активном замере + `routingSavePending` edge.
+- `"ab"`-блок в отчёте из GUI v1 не пишется (`WavExportRange::abReport` не передаётся);
+  `getAbReferenceInfo().measured` не заполняется (UI берёт `comparison.referenceMeasured`).
+- Windows-ветка не собиралась; ручной звук/click-free — только вручную; временный `measureFile`
+  в длинном span может идти дольше секунды (cancel ≤1 с — кроме этого прохода).
+- Открытые follow-up'ы P4-3b (см. §7) остаются в силе: `storeMonitorLimiterState` и др.,
+  опциональный M2-кейс, transport-мутаторы fail-closed учитываются UI, Windows-ветка,
+  `stopAbForRender()`→Mix.
+
+## 9. Ограничения P4-1 (ожидаемое поведение, не баг приёмки)
 
 - A/B против эталона (`FR-AB-1…5`) ещё нет — **P4-3**; полей A/B в `*.report.json` нет.
 - Dither по умолчанию **выключен** (24-бит) и пишется как `targets.dither`; подтверждение
@@ -237,7 +363,7 @@ CLI-проверки — на бинаре сборки из `36f2f9a`+ (GUI н�
 - `Main_ExportFailed` при пустом `{error}` показывает пустой текст ошибки (follow-up).
 - Windows-ветка `installAtomically` не собиралась/не тестировалась (POSIX only).
 
-## 9. Автотесты (справочно)
+## 10. Автотесты (справочно)
 
 ```bash
 scripts/local-macos-build.sh --test              # fast-set 3/3
@@ -259,7 +385,7 @@ python3 tools/check_ui_ascii.py src --i18n       # ui-ascii: OK / ui-i18n: OK
 WavExport*` **13/13 (322)**; регресс **95/95 (4 843)** (`mastering render*, master loudness*,
 master chain*, stems export*, region scenes*, live region scenes*, mix scenes*, mix recipe*, clip
 plugins in scenes*, automation:*`); Mac fast-set 3/3, `--i18n` OK, `add_test=12`. Follow-up'ы:
-см. §8 «Ограничения P4-2».
+см. §9 «Ограничения P4-2».
 
 **Факт P4-1 (`bd0a231`, ветка `feat/p4-1-meter-report` от `main` `0c91e0c`, доставлено
 `efd5a36`; автор/ревьюер `[прогон]`):** unit **246 / 183 268**; Release targeted **103/103

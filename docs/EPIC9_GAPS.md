@@ -3414,6 +3414,106 @@ duplicated logic in `planPlugin`; all documented here.
 > restored after export). **P4-3c** (UI A/B: panel/switch/provenance/delta/measuring states, i18n,
 > manual checklist) — pending. **P4 status:** P4-1, P4-2, **P4-3a/3b delivered**; next **P4-3c →
 > P4-4**. Installed `f52f156` unchanged; new dmg by owner decision. `main` HEAD `bf40b03`.
+>
+> **Status update (2026-12-24) — P4-3c reference A/B panel UI delivered (merge `922a110`) —
+> P4-3 fully delivered in code (P4-3a/3b/3c); FR-AB-1…5, Epic 9 R6-6.** Base: branch
+> `feat/p4-3c-ab-ui` from `main` `cd0da4f` (UX spec `docs/UX_AB_REFERENCE.md`): `6de5706`
+> (`feat(studio): P4-3c reference A/B panel UI, model and i18n (FR-AB-1..5)`) + review fixes
+> `c4384e9`, `9996aad`, `c5bd920` → **merge `922a110`** (`merge: P4-3c reference A/B panel UI,
+> model and i18n (FR-AB-1…5)`; `--no-ff --signoff`; **16 files, +4 053/−6**; new
+> `src/ui/AbReferenceUiModel.h`, `src/ui/ReferenceAbPanel.{h,cpp}`). Review `code-reviewer`:
+> round 1 **`changes requested`** (M1 selection pin not reset; M2 `composeRows` lost meta in
+> measuring/cancelling; M3 raw `this` in the async `FileChooser` callback `chooseAbReference`;
+> M4 selection span not clamped to the Edit length; m1 `Ctrl+T` on Mac; m2 repaint when only the
+> reference name/path changes; m3 loader failure without `onStatus`; m4 direct load methods
+> without the lock/`exportBusy` check) → `c4384e9` (also found and fixed a LevelMeasurer UAF in
+> `buildConcertEdit`) → delta `changes requested` (B1 UAF still in `beginConcertRecording`/
+> `removeAudioTrack`/`removeCueMix`/`discardNewInstrumentTrack`; M1 `pinned` change without
+> repaint; m1 stale `localLoadError`; m2 hotkey test) → `9996aad` → delta `changes requested`
+> (B1 early-failure `buildConcertEdit` + `openConcertSession` `edit.reset()` without detach;
+> M1 test attach of the meter before removal; m1 submix move; m2 master-meter identity) →
+> `c5bd920` → delta **`approve with comments`** (no blockers/majors; follow-ups below).
+> **ASan gate on `c5bd920` (105, incremental):** build `1276 s`, `ctest` **12/12**, **`503.35 s`**
+> (integration `453.07 s`); targeted ASan `meters:*`, `concert session:*`, `A/B reference:*`,
+> `reference A/B UI panel:*` — 30 / 5 221. (On `9996aad` `501.68 s` — not canon.) Numbers
+> (Release, 105): unit **267 / 189 349** (Mac 267 / 189 336); targeted **104 / 8 740**
+> (`meters:*`, `concert session:*`, `A/B reference:*`, `reference A/B UI panel:*`,
+> `master loudness:*`, `master chain:*`, `WavExport*`, `automation:*`, `clipEdits:*`,
+> `markup:*`); B1 tests **2 / 43**; `concert session:*` 10/181 (meters); Mac fast-set 3/3;
+> `--i18n` OK; `add_test=12`. **Delivered:**
+> - **`ReferenceAbPanel`:** compact bar **56 px** (3 rows 22+14+14, padding 10×3) in the right
+>   column above the bottom panel (not inside `MixerPanel`; master budget 220/22/25 and presets
+>   untouched); visible: `!concertMode && hasEdit && (tracks>0 || hasAbReference()) && height ≥
+>   142 (56+6+80)`; hidden in concert recording / without tracks / at low height; content
+>   ≥684 px with overflow tiers (name ellipsis → scope group hidden → icon-only load →
+>   clipping); row1: `[A/B] [source] filename…` + `[Session][Selection] [MIX][REF]
+>   [Measure|Cancel] [Clear] [Load default] [WAV...]` (painted chips 22 px, hover/disabled/
+>   active/pressed, hit = rect, tooltips), row2 status (hint/notMeasured/measuring NN%/
+>   measuredLine/cancelling/error/loadError), row3 deltas + meta (rate kHz / ch / dur / UTC
+>   date), 2 px accent progress; timer 15 Hz + `ChangeListener` (row cache, paint without
+>   reading Session), `TooltipClient`.
+> - **`abrefui` state model** (pure `AbReferenceUiModel.h`): priority `locked > exportBusy >
+>   loadError > empty/loaded/measured(+error)`; `classifyMeasurementDone` (`ok==true` →
+>   success; else exact `err=="Cancelled"` → cancelled; else error); measuring/cancelling by
+>   `isEditLockedByAbMeasurement()` + local `cancelRequested`; span: `Selection` when
+>   `hasSelection()`, else `Session` (0..Edit length) with clamp `[0, editLength]`,
+>   normalisation; selection pin reset when the selection disappears and never "resurrects";
+>   scope label frozen on success; empty `comparison.evaluated.label` → panel scope label;
+>   loader failure (`!hasAbReference() && info.error`) → `loadError` (not empty); an error on
+>   top of a valid reference keeps the old one, the error goes to row2; stale `localLoadError`
+>   does not mask a new async loader failure (priority `info.error`, `onStatus` once, no spam).
+> - **Controls:** `Load default` — `getStudioProject()->getRoot()` + `rrs::ab_reference::
+>   findDefaultAbReference` + `loadAbReference` (disabled without a cm root +
+>   `Ab_NoProjectTip`); `WAV...` — `FileChooser *.wav` / `Kind::reference` +
+>   `LastDirectoryStore::Kind::reference`, callback with `SafePointer<MainComponent>` +
+>   `serialAtOpen` + `actionEnabled(chooseFile)` (UAF / session-change race closed); `Clear` →
+>   `clearAbReference()` (not saved); `MIX↔REF` → `setAbMonitorMode`/`toggleAbReference`;
+>   `Measure` → `startAbMeasurement(start,end,error,done)`; `Cancel` → `cancelAbMeasurement()`
+>   + `Ab_Cancelling`; `T` hotkey MIX↔REF (after `anyExportBusy()`, under the transport gate,
+>   without modifiers — `abHotkeyModifiersClear` including `Ctrl` on macOS, repeat guard, does
+>   not consume without a reference); `setExportBusy` on foreign export/stems/region; own lock —
+>   only the panel is active (Cancel only), other panels/transport blocked by `anyExportBusy()`;
+>   `editlock::lockedPanels` stays **7**; engine errors EN under i18n prefixes `Ab_Failed`/
+>   `Ab_LoadFailed`.
+> - **i18n:** 38 new keys `Ab_*` EN/RU (EN ASCII, RU in `UiTranslationsRu.cpp`, budgets;
+>   `Common_Cancel`/`Fx_BusyText` reused); `last directory: reference`.
+> - **Session (bonus P4-3c, LevelMeasurer UAF):** the cause of the `LevelMeasurer::removeClient`
+>   "spine" in `Session::close()` was found and fixed — dangling meter clients on track
+>   deletion/rebuild: `detachMeters()` before **each** `edit->deleteTrack` (`removeAudioTrack`,
+>   `buildConcertEdit`, `beginConcertRecording`, `discardNewInstrumentTrack`, `removeCueMix`),
+>   early-failure `buildConcertEdit` no longer attaches meters (detached, `metersTrackCount==-1`),
+>   `openConcertSession` failure branches (`persist=false && !reopen` — `detachMeters()` +
+>   partial Edit; `persist=true` — `detachMeters()` before reset), `beginConcertRecording`
+>   failure `track==nullptr` — defensive detach before reset; `refreshMetersIfNeeded()` now
+>   checks `metersMatchCurrentTracks()` (size/order/`measurer == &track->getLevelMeterPlugin()-
+>   >measurer` + master identity `masterMeterPlugin` in the master list), refresh after
+>   `addTrackToSubmix`/`removeTrackFromSubmix`; defensive `detachMeters()` (removeClient only
+>   for a live measurer); test hook `setConcertBuildFailForTests`; ASan regressions (`meters:
+>   track deletion paths detach and re-attach meter clients (P4-3c B1)` 1/10, `concert session:
+>   build failure leaves meters detached and close is safe (P4-3c B1)`).
+> - **Tests:** unit `A/B UI model:*` (8 `TEST_CASE` — grep `tests/test_studio.cpp` on
+>   `922a110`), i18n budgets for the 38 keys, `last directory: reference`, `mixer layout`
+>   regression; integration `reference A/B UI panel:*` (3 `TEST_CASE`: load default/choose/
+>   clear/measure/cancel/error/loader fail/export busy/visibility, pin/meta/repaint/`Ctrl+T`/
+>   span clamp), `A/B reference:*` 16/4 753, `meters:*`, `concert session:*`; regress `master
+>   loudness*`, `master chain*`, `WavExport*`, `region export*`, `mastering render*`,
+>   `automation:*`, `clipEdits:*`, `markup:*` — green.
+> **P4-3 is fully delivered in code (P4-3a/3b/3c)**; manual acceptance `[4-3c]` (visual/RU/
+> click-free MIX↔REF/T on a real device, `lissa-day-041226` session read-only) — pending with
+> the owner; new dmg — by owner decision. **Follow-ups (not blockers):** B1 tests on fixed
+> 150 ms (make them poll until a condition/deadline or add a refresh hook);
+> `hasTrackMeterClientForTests()` checks a non-empty measurer, not identity with a live plugin
+> (move case); defensive `detachMeters()` is a fallback, not a strict guarantee (optionally
+> check all `LevelMeterPlugin`/generation identity); `metersMatchCurrentTracks()` does not
+> check the master when `masterMeter==nullptr` (validates `ensureMasterMeterClient`);
+> `decideAbHotkey`/`keyPressed` e2e test; Session mutators without guard
+> (`storeMonitorLimiterState`/`loadMonitorLimiterState`/`ensureAudioDeviceOpen`, editor helpers
+> `showPluginEditor`/`acquire*PluginEditor`); weak cue/convert guard tests (precondition before
+> the lock + `lastError`); `close()` during an active measurement + `routingSavePending` edge;
+> the `ab` block is not written by the GUI v1 report (`WavExportRange::abReport` is not passed);
+> `getAbReferenceInfo().measured` is not filled (UI takes `comparison.referenceMeasured`);
+> Windows branch not built; manual audio/click-free — by hand. Installed `f52f156` unchanged.
+> `main` HEAD `922a110`.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
@@ -3422,9 +3522,9 @@ duplicated logic in `planPlugin`; all documented here.
 | R6-3 — export selected tracks only | FR-MM-12, **FR-MST-3** | **delivered (P4-2)** — `--export-stems --tracks 1,2,7` + GUI `TrackSelectDialog`; `--export-multitrack` raw slices; **P4-2:** `--tracks` now also works for `--export-session`/`--export-regions` (`ExportSelection.h` `mapTrackSelection` 1-based → 0-based + return-closure, `WavExportRange::{trackIndices, selectionTrackNumbers}` → `te::toBitSet` → `params.tracksToDo`, `useMasterPlugins=true`); report `selection: { kind: "tracks", trackNumbers: [...] }` only when a selection was given; a stale/out-of-range non-empty list fails with `The selected tracks do not exist in this session.` before `createDirectory()`; out-of-range CLI → exit 2 |
 | R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | **delivered (P4-2)** — `RegionExport` (+ range/stems/multitrack, `b06c660`) and `RegionExportNaming`; a region's mix scene is applied and reported; **P4-2:** `UnicodeNfc.h` `nfc::normalize` (CCC table verified against `unicodedata` 13.0; Cyrillic/Latin/Hangul pairs; invalid UTF-8 unchanged) applied in `sanitizeLabel` before trim/split, in `baseFileName`/`uniqueFileName` (collisions compared in NFC), and to `region.label`/`scene.label` in the report; ±1 ms test recorded (frames ≤48 at 48 kHz, `region.start/end`, `durationSeconds`, NFC Cyrillic in name/report) |
 | R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | **delivered (P4-2) for session, single region and region batch** — export locks/serialisation, a timed-out region render fails alone, the stems batch has progress; **P4-1:** background measurement (`Handle::getStage()` `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`, temp removed, previous destination/report untouched, metronome restored); **P4-2:** modal progress/Cancel dialog for `MainComponent::beginWavExport` (`rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel → `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel) and for `MarkerListPanel::exportRegion`; `RegionExport::ExportControl {shouldCancel, onProgress}` in `exportPlanned`/`renderOne`/`exportMarkedRegions` (cancel removes temps, leaves the old destination/report, stops the batch); cancel race decided by `WavRenderStage.h` (`failed` wins → real error, `done` → success, stage re-read after join) and `RegionExportOutcomeUi.h` (classification from the actual outcome, not the cancel flag); new keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`; dialog gated `getPeer()!=nullptr` (headless) |
-| R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | **partial — core delivered (P4-3a `d94d6c8` + P4-3b `bf40b03`), UI pending (P4-3c)** — reference model/discovery/metadata (P4-3a); `AbReferencePlugin` (`rrsAbReference`) in the master chain, read-only streaming sync, equal-gain crossfade, sample-rate epoch, attenuation-only matched loudness, post-master reference transform, background measurement with offline isolation/restore, Edit lock (`rejectAbMeasurementMutation`, `isEditLockedByAbMeasurement`), `Session` A/B API, exclusion from render/stems/recipe/scene/notes/`masterChain`, report `"ab"` only when an explicit valid snapshot is passed (P4-3b; §5.6 note above); UI panel/switch/provenance/delta/measuring states — **P4-3c**; manual audio/click-free acceptance and M2 case — open |
+| R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | **delivered in code (P4-3a `d94d6c8` + P4-3b `bf40b03` + P4-3c `922a110`); manual acceptance pending** — reference model/discovery/metadata (P4-3a); `AbReferencePlugin` (`rrsAbReference`) in the master chain, read-only streaming sync, equal-gain crossfade, sample-rate epoch, attenuation-only matched loudness, post-master reference transform, background measurement with offline isolation/restore, Edit lock (`rejectAbMeasurementMutation`, `isEditLockedByAbMeasurement`), `Session` A/B API, exclusion from render/stems/recipe/scene/notes/`masterChain`, report `"ab"` only when an explicit valid snapshot is passed (P4-3b; §5.6 note above); **panel `ReferenceAbPanel` + pure `AbReferenceUiModel.h` + 38 `Ab_*` keys (P4-3c; §5.6 note above)** — bar 56 px, provenance, span (Session/Selection, clamped), `MIX↔REF` + `T`, `Measure`/progress/`Cancel`, deltas/meta, refusal/error rows; manual audio/click-free acceptance on a real device, `[4-3c]` checklist and the optional M2 case — owner-pending |
 | R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **delivered (P4-2 extended P4-1)** — report `<name>.report.json` next to every successful render (`ok`, `measured`, `targets`, `masterChain` **with `version`** — external `desc.version`, builtin studio version, fallback `"unknown"`, `studioVersion`, `utcDate`, `scene`, **`selection: { kind: "tracks", trackNumbers }` when tracks were selected**; NFC `region`/`scene` labels); **measurement error → WAV valid, `ok:false`, `measured:null`, `measureError`** (never silently skipped); WAV+report pair installed transactionally (`installPairAtomically`, rollback, `*.bak-<uuid>`; crash between renames leaves `.bak-*` — known limitation); dither off by default and recorded (**R6-9** still owner-open); `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app); CLI validation — mastering flags without a render flag → exit 2 |
-| R6-8 — R6 tests + review | —, NFR-MST-2 | **partial** — tests exist (listed in §5.4k; P4-1 adds `mastering render*` 7/7 (168) and unit coverage; P4-2 adds `region export*, WavExport*` 13/13 (322) and regress 95/95 (4 843), unit 252 / 183 573; **P4-3a/3b add unit 258 / 185 834, `A/B reference:*` 16/4 753 (ASan `492.68 s`, 12/12 on `b3642ec`), verdict `approve with comments` on `b3642ec`**); review verdict and gate 2 for the original R6 packages are not recorded (P4-1, P4-2 and P4-3b verdicts/gates are recorded above); P4-3a verdict not recorded |
+| R6-8 — R6 tests + review | —, NFR-MST-2 | **partial** — tests exist (listed in §5.4k; P4-1 adds `mastering render*` 7/7 (168) and unit coverage; P4-2 adds `region export*, WavExport*` 13/13 (322) and regress 95/95 (4 843), unit 252 / 183 573; **P4-3a/3b add unit 258 / 185 834, `A/B reference:*` 16/4 753 (ASan `492.68 s`, 12/12 on `b3642ec`), verdict `approve with comments` on `b3642ec`**; **P4-3c adds unit 267 / 189 349, targeted 104 / 8 740, `A/B UI model:*` (8 `TEST_CASE`), `reference A/B UI panel:*` (3 `TEST_CASE`), B1 tests 2 / 43 (`meters: track deletion paths…`, `concert session: build failure…`), ASan `503.35 s` 12/12 on `c5bd920`, verdict `approve with comments` on `c5bd920`**); review verdict and gate 2 for the original R6 packages are not recorded (P4-1, P4-2, P4-3b and P4-3c verdicts/gates are recorded above); P4-3a verdict not recorded; manual acceptance of the A/B UI (`[4-3c]`) — owner-pending |
 | **R6-9 — dither policy decision** | **FR-MST-5** | **open** — the spec default is **off at 24-bit** (`ditheringEnabled = false`), reported as `targets.dither`; the owner's confirmation is still open (owner decision, not a code package) |
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)

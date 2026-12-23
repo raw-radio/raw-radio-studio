@@ -1,12 +1,31 @@
-# HANDOFF — новая сессия оркестратора (2026-12-23)
+# HANDOFF — новая сессия оркестратора (2026-12-24)
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
-оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6, §7.7–§7.26,
-§11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z9`, `§5.6`); план —
-[`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §2, §2b, §4, §3, §5); канон требований —
-[`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.31.0; P2-1 1a `f95bbd2` — 1d `f52f156`, P2-2a `a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2 dedup `0c91e0c`, P4-1 `efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03` delivered; FR-CAP-30/31 delivered `5bec73a`).
+оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
+§7.7–§7.28, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z9`, `§5.6`);
+план — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §2, §2b, §4, §3, §5); канон
+требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.32.0; P2-1 1a `f95bbd2` — 1d `f52f156`, P2-2a
+`a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2 dedup `0c91e0c`, P4-1
+`efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c `922a110` delivered;
+FR-CAP-30/31 delivered `5bec73a`).
 
-## 1. Где мы сейчас
+## 0. Снимок 2026-12-24 — P4-3c reference A/B panel UI доставлено; P4-3 полностью в коде
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `922a110`** — `merge: P4-3c reference A/B panel UI, model and i18n (FR-AB-1…5)` (`--no-ff --signoff`; ветка `feat/p4-3c-ab-ui` от `main` `cd0da4f` (UX-спека `docs/UX_AB_REFERENCE.md`): `6de5706` (`feat(studio): P4-3c reference A/B panel UI, model and i18n (FR-AB-1..5)`) + фиксы ревью `c4384e9`, `9996aad`, `c5bd920`; 16 файлов, +4 053/−6; новые `src/ui/AbReferenceUiModel.h`, `src/ui/ReferenceAbPanel.{h,cpp}`) + текущий docs-коммит (локальный, не запушен). В `main`: P4-1 (`efd5a36`), P4-2 (`36f2f9a`), P4-3a (`d94d6c8`), P4-3b (`bf40b03`), **P4-3c (`922a110`)** — **P4-3 полностью доставлен в части кода (P4-3a/3b/3c)** |
+| Ревью P4-3c | 1-й раунд `changes requested` (M1 selection pin не сбрасывался; M2 `composeRows` терял meta в measuring/cancelling; M3 raw-`this` в асинхронном `FileChooser` callback `chooseAbReference`; M4 selection-span без clamp по длине Edit; m1 `Ctrl+T` на Mac; m2 repaint при смене только имени/пути эталона; m3 loader failure без `onStatus`; m4 прямые load-методы без проверки lock/`exportBusy`) → `c4384e9` (плюс найден и исправлен LevelMeasurer UAF в `buildConcertEdit`) → дельта `changes requested` (B1 UAF в `beginConcertRecording`/`removeAudioTrack`/`removeCueMix`/`discardNewInstrumentTrack`; M1 смена `pinned` без repaint; m1 stale `localLoadError`; m2 hotkey-тест) → `9996aad` → дельта `changes requested` (B1 early-failure `buildConcertEdit` + `openConcertSession` `edit.reset()` без detach; M1 тест attach метра до удаления; m1 submix move; m2 master-meter identity) → `c5bd920` → дельта **`approve with comments`** (блокеров/мажоров нет) |
+| Гейт 2 (P4-3c) | **ASan на `c5bd920` (105, инкрементальная сборка 1276 s): `ctest` 12/12, `503.35 s`** (integration `453.07 s`); targeted ASan `meters:*`, `concert session:*`, `A/B reference:*`, `reference A/B UI panel:*` — 30/5 221 (на `9996aad` `501.68 s` — не канон) |
+| Числа P4-3c | Release (105): unit **267 / 189 349** (Mac 267 / 189 336); targeted **104 / 8 740**; B1-тесты **2 / 43**; `concert session:*` 10/181; Mac fast-set 3/3; `--i18n` OK; `add_test=12`. Unit `A/B UI model:*` — 8 `TEST_CASE`, integration `reference A/B UI panel:*` — 3 `TEST_CASE` (grep на `922a110`) |
+| Что вошло | `ReferenceAbPanel` — компактный бар 56 px в правой колонке над нижней панелью (не в `MixerPanel`; master-бюджет 220/22/25 и пресеты не тронуты), видим, когда `!concertMode`, Edit открыт, есть трек или эталон и высота ≥ 142 (56+6+80); row1 `[A/B][source] filename…` + `[Session][Selection] [MIX][REF] [Measure/Cancel] [Clear] [Load default] [WAV...]`, row2 статус, row3 deltas+meta, 2 px accent-прогресс; `AbReferenceUiModel.h` (pure): приоритет `locked > exportBusy > loadError > empty/loaded/measured(+error)`, `classifyMeasurementDone`, span Session/Selection с clamp `[0, editLength]`, pin Selection не «воскресает», loader failure → `loadError`, ошибка поверх валидного эталона не теряет старый; контролы `Load default`/`WAV...` (`Kind::reference`, `SafePointer` + `serialAtOpen`)/`Clear`/`MIX↔REF`/`Measure`/`Cancel`/`T`-хоткей (без модификаторов, вкл. `Ctrl` на macOS, repeat-guard, без эталона не потребляет); `editlock::lockedPanels` остаётся **7**; **38 ключей `Ab_*`** EN/RU; `last directory: reference`; **Session (bonus):** LevelMeasurer UAF — `detachMeters()` перед каждым `edit->deleteTrack`, early-failure `buildConcertEdit`, `openConcertSession` failure-ветки, defensive detach, `metersMatchCurrentTracks()` + refresh после submix move, test-hook `setConcertBuildFailForTests`, ASan-регрессы B1 |
+| Follow-up'ы P4-3c (не блокеры) | B1-тесты на фиксированных 150 ms (polling/хук refresh); `hasTrackMeterClientForTests()` не проверяет identity; defensive `detachMeters()` — fallback; `metersMatchCurrentTracks()` при `masterMeter==nullptr`; `decideAbHotkey`/`keyPressed` e2e; Session-мутаторы без guard (`storeMonitorLimiterState`/`loadMonitorLimiterState`/`ensureAudioDeviceOpen`, editor-хелперы); слабые cue/convert guard-тесты; `close()` + `routingSavePending`; `ab`-блок GUI-отчётом не пишется (`WavExportRange::abReport` не передаётся); `getAbReferenceInfo().measured` не заполняется; Windows-ветка не собиралась; ручной звук/click-free |
+| Приёмка | **ручная `[4-3c]`** (визуал/RU/click-free MIX↔REF/T на реальном устройстве, `lissa-day-041226` read-only) — **pending у владельца**; сборка — из `main` `922a110`+ или новая dmg (решение владельца). Установленная `f52f156` не менялась (P4-1/P4-2/P4-3a/3b/3c и P2-2 2a–2d в неё не входят) |
+| Очередь | **next P4-4** (−13.5 LUFS/mastering UI/VST/docs) → P5 (стерео-спред/ширина + внешние/свои плагины, ADR 0006) → P0.5b → пакет R → агент; **P2-1e** (добор тестов/приёмка P2); R6-9 dither — решение владельца (открыт); фикс macOS-раннера — отдельной строкой; приёмка P4-1/P4-2/P4-3 — `MANUAL_TEST_P4.md` (`[4-1]`, `[4-2]`, `[4-3b]`, `[4-3c]`) |
+| Детали | `EPIC9_GAPS.md` §5.6 (R6-6 `delivered in code (P4-3a/3b/3c); manual acceptance pending`, R6-8 note); `HANDOFF_MIX_MASTERING.md` §7.28, §11; `PLAN_STUDIO_LEVEL.md` §5; `STUDIO_SPEC.md` 1.32.0; `MANUAL_TEST_P4.md` `[4-3c]`; `MIXING_GUIDE.md` §8.5; `USAGE_RU.md` §18 / `USAGE.md` §18 |
+
+---
+
+## 1. Где мы были (снимок 2026-12-23, P4-3b) — история
 
 | Что | Значение |
 |---|---|
@@ -251,6 +270,117 @@
 ## 6. Готовый стартовый промпт для оркестратора новой сессии
 
 ```text
+Ты — оркестратор проекта raw-radio-studio (/Users/mac/projects/raw_radio/raw-radio-studio).
+Роль: декомпозировать задачу, вести разработку через профильных агентов (cpp-audio-dev /
+frontend-dev / designer / docs-writer / code-reviewer / devops), гонять гейты, фиксировать
+статусы в доках и отдавать владельцу отчёт с фактами; сам не выдумывай числа и не трогай код
+вне выданных пакетов без решения владельца.
+**Контекст прошлой сессии исчерпан — ты начинаешь с нуля; опирайся только на этот промпт и файлы
+репозитория, не на историю чата.**
+
+Состояние на 2026-12-24: main HEAD 922a110 (merge: P4-3c reference A/B panel UI, model and i18n
+(FR-AB-1..5); ветка feat/p4-3c-ab-ui от main cd0da4f (UX-спека docs/UX_AB_REFERENCE.md): 6de5706
+(feat(studio): P4-3c reference A/B panel UI, model and i18n (FR-AB-1..5)) + фиксы ревью c4384e9,
+9996aad, c5bd920 -> merge 922a110; --no-ff --signoff; 16 файлов, +4053/-6; новые
+src/ui/AbReferenceUiModel.h, src/ui/ReferenceAbPanel.{h,cpp}; ревью code-reviewer: 1-й раунд
+changes requested (M1 selection pin не сбрасывался; M2 composeRows терял meta в measuring/
+cancelling; M3 raw-this в асинхронном FileChooser callback chooseAbReference; M4 selection-span
+без clamp по длине Edit; m1 Ctrl+T на Mac; m2 repaint при смене только имени/пути эталона;
+m3 loader failure без onStatus; m4 прямые load-методы без проверки lock/exportBusy) -> c4384e9
+(плюс найден и исправлен LevelMeasurer UAF в buildConcertEdit) -> дельта changes requested (B1
+UAF оставался в beginConcertRecording/removeAudioTrack/removeCueMix/discardNewInstrumentTrack;
+M1 смена pinned без repaint; m1 stale localLoadError; m2 hotkey-тест) -> 9996aad -> дельта
+changes requested (B1 early-failure buildConcertEdit + openConcertSession edit.reset() без
+detach; M1 тест attach метра до удаления; m1 submix move; m2 master-meter identity) -> c5bd920 ->
+дельта approve with comments (блокеров/мажоров нет); гейт ASan на c5bd920 (105, инкрементальная
+сборка 1276 s): ctest 12/12, 503.35 s (integration 453.07 s); targeted ASan meters:*,
+concert session:*, A/B reference:*, reference A/B UI panel:* — 30/5221 (на 9996aad 501.68 s — не
+канон); Release (105): unit 267 / 189 349 (Mac 267 / 189 336), targeted 104 / 8740, B1-тесты
+2 / 43, concert session:* 10/181, Mac fast-set 3/3, --i18n OK, add_test=12) + текущий docs-коммит
+(P4-3c docs, локальный, не запушен). **P4-3 ПОЛНОСТЬЮ ДОСТАВЛЕН В ЧАСТИ КОДА (P4-3a d94d6c8 +
+P4-3b bf40b03 + P4-3c 922a110)** — FR-AB-1..5, Epic 9 R6-6, ручная приёмка [4-3c] pending у
+владельца. P4-3c доставлено: ReferenceAbPanel — компактный бар 56 px (3 строки 22+14+14) в
+правой колонке над нижней панелью (не в MixerPanel; master-бюджет 220/22/25 и пресеты не
+тронуты); видим !concertMode && hasEdit && (tracks>0 || hasAbReference()) && height >= 142
+(56+6+80); скрыт в concert-recording/без треков/малой высоте; контент >=684 px с overflow-
+тирами (name ellipsis -> скрытие scope-группы -> icon-only load -> клиппинг); row1 [A/B]
+[source] filename... + [Session][Selection] [MIX][REF] [Measure|Cancel] [Clear] [Load default]
+[WAV...] (painted-чипы 22 px, hover/disabled/active/pressed, hit = rect, тултипы), row2 статус
+(hint/notMeasured/measuring NN%/measuredLine/cancelling/error/loadError), row3 deltas + meta
+(rate kHz / ch / dur / дата UTC), 2 px accent-прогресс; timer 15 Гц + ChangeListener (кэш строк,
+paint без чтения Session), TooltipClient. Pure AbReferenceUiModel.h (abrefui): приоритет locked >
+exportBusy > loadError > empty/loaded/measured(+error); classifyMeasurementDone (ok==true ->
+success; иначе точный err=="Cancelled" -> cancelled; иначе error); measuring/cancelling по
+isEditLockedByAbMeasurement() + локальный cancelRequested; span Selection если hasSelection(),
+иначе Session (0..длина Edit) с clamp [0, editLength], нормализация; pin Selection сбрасывается
+при исчезновении выделения и не «воскресает»; scope-подпись фиксируется на успехе; пустой
+comparison.evaluated.label -> scope-подпись панели; loader failure (!hasAbReference() &&
+info.error) -> loadError (не empty); ошибка поверх валидного эталона — старый остаётся, ошибка в
+row2; stale localLoadError не маскирует новый async loader failure (приоритет info.error,
+onStatus один раз, без спама). Контролы: Load default (getStudioProject()->getRoot() +
+rrs::ab_reference::findDefaultAbReference + loadAbReference; disabled без cm-корня +
+Ab_NoProjectTip); WAV... (FileChooser *.wav/Kind::reference + LastDirectoryStore::Kind::reference,
+callback с SafePointer<MainComponent> + serialAtOpen + actionEnabled(chooseFile)); Clear ->
+clearAbReference() (не сохраняется); MIX<->REF -> setAbMonitorMode/toggleAbReference; Measure ->
+startAbMeasurement(start,end,error,done); Cancel -> cancelAbMeasurement() + Ab_Cancelling;
+T-хоткей MIX<->REF (после anyExportBusy(), под transport-gate, без модификаторов —
+abHotkeyModifiersClear вкл. Ctrl на macOS, repeat-guard, без эталона не потребляет);
+setExportBusy на чужие экспорт/стем/регион; собственный lock — панель активна (только Cancel),
+остальные панели/транспорт заблокированы anyExportBusy(); editlock::lockedPanels остаётся 7;
+ошибки движка EN под i18n-префиксами Ab_Failed/Ab_LoadFailed. i18n: 38 новых ключей Ab_* EN/RU
+(EN ASCII, RU в UiTranslationsRu.cpp, бюджеты; Common_Cancel/Fx_BusyText переиспользованы);
+last directory: reference. Session bonus (LevelMeasurer UAF): detachMeters() перед каждым
+edit->deleteTrack (removeAudioTrack, buildConcertEdit, beginConcertRecording,
+discardNewInstrumentTrack, removeCueMix), early-failure buildConcertEdit больше не привязывает
+метры (detached, metersTrackCount==-1), openConcertSession failure-ветки (persist=false &&
+!reopen — detachMeters() + partial Edit; persist=true — detachMeters() перед reset),
+beginConcertRecording failure track==nullptr — defensive detach до reset; refreshMetersIfNeeded()
+сверяет metersMatchCurrentTracks() (размер/порядок/measurer == &track->getLevelMeterPlugin()-
+>measurer + master identity masterMeterPlugin в master list), refresh после addTrackToSubmix/
+removeTrackFromSubmix; defensive detachMeters() (removeClient только для живого measurer);
+test-hook setConcertBuildFailForTests; ASan-регрессы (meters: track deletion paths detach and
+re-attach meter clients (P4-3c B1) 1/10, concert session: build failure leaves meters detached and
+close is safe (P4-3c B1)). Тесты: unit A/B UI model:* (8 TEST_CASE), i18n-бюджеты 38 ключей,
+last directory: reference, mixer layout регресс; integration reference A/B UI panel:* (3
+TEST_CASE), A/B reference:* 16/4753, meters:*, concert session:*; регресс master loudness*,
+master chain*, WavExport*, region export*, mastering render*, automation:*, clipEdits:*,
+markup:* — зелёные. Follow-up'ы P4-3c (не блокеры): B1-тесты на фиксированных 150 ms (polling до
+условия/дедлайн или хук refresh); hasTrackMeterClientForTests() проверяет непустой measurer, а
+не identity с живым плагином; defensive detachMeters() — fallback, не строгая гарантия;
+metersMatchCurrentTracks() не проверяет master при masterMeter==nullptr; decideAbHotkey/
+keyPressed e2e тест; Session-мутаторы без guard (storeMonitorLimiterState/
+loadMonitorLimiterState/ensureAudioDeviceOpen, editor-хелперы showPluginEditor/
+acquire*PluginEditor); слабые cue/convert guard-тесты; close() при активном замере +
+routingSavePending edge; ab-блок в отчёте из GUI v1 не пишется (WavExportRange::abReport не
+передаётся); getAbReferenceInfo().measured не заполняется (UI берёт comparison.referenceMeasured);
+Windows-ветка не собиралась; ручной звук/click-free — вручную. Установленная сборка f52f156 не
+менялась (P4-1/P4-2/P4-3a/3b/3c и P2-2 2a–2d в неё не входят; полная приёмка владельцем по
+чек-листам — pending; владелец 2026-12-22 бегло проверил, всё ок); новая dmg — по решению
+владельца. Ручная приёмка [4-3c] (визуал/RU/click-free MIX<->REF/T на реальном устройстве,
+сессия lissa-day-041226 read-only) — pending у владельца; сборка — из main 922a110+ или новая
+dmg. Спека 1.32.0. Детали: EPIC9_GAPS §5.6; HANDOFF_MIX_MASTERING §7.28, §11;
+MANUAL_TEST_P4.md [4-3c]; MIXING_GUIDE §8.5; USAGE_RU §18.
+Next: **P4-4** (-13.5 LUFS/mastering UI/VST/docs) -> P5 (стерео-спред/ширина + внешние/свои
+плагины, ADR 0006) -> P0.5b -> пакет R -> агент; P2-1e (добор/приёмка P2); R6-9 dither —
+решение владельца (открыт); фикс macOS-раннера — отдельной строкой. Приёмка P4-1/P4-2/P4-3 —
+по MANUAL_TEST_P4.md ([4-1], [4-2], [4-3b], [4-3c]); приёмка P2 — по MANUAL_TEST_P2.md
+([1a]–[1d]/§4a + [2-2a]/[2-2c]/[2-2b] API/тесты; [2-2d] — §4e), MANUAL_TEST_CONCERT_PREP.md
+(base + §3a + §6 hotfix), MANUAL_TEST_C4.md (§3a), MANUAL_TEST_P1.md/MANUAL_TEST_C3.md,
+MANUAL_TEST_I18N.md, MANUAL_TEST_FX_WINDOWS.md. Процесс и гейты: план → реализация профильными
+агентами → ревью code-reviewer отдельным агентом (approve обязателен) → гейт 2 на Linux-105
+(owner decision 2026-12-22: гейт = инкрементальная ASan-сборка + полный ctest 12/12;
+Release-сборки сейчас не обязательны; Mac fast-set опционален; гейт 2 может идти параллельно
+дельта-ревью; независимые пакеты P4/P5/P0.5b — параллельно в отдельных worktree; команды —
+HANDOFF_MIX_MASTERING §8, DEVELOPMENT.md §1) → локальный смоук scripts/local-macos-build.sh
+--test (опционально) → мерж с DCO (git commit -s) → docs-обновление (EPIC9_GAPS, HANDOFF,
+PLAN_STUDIO, USAGE/USAGE_RU, MANUAL_TEST, README, STUDIO_SPEC при необходимости) → отчёт
+владельцу с sha/файлами/гейтами. CI опционален (не гейт; один workflow_dispatch — рекомендация,
+красный не блок; не переоткрывать вопрос CI). Числа в доках — только из прогонов/файлов, с
+пометками [прогон]/[отчёт]/[файл]/[gh]; секреты/токены/пути с логинами в доки не вставлять. Не
+пушить и не ставить теги без явной команды. Не разрушать данные пользователя (концерт, бэкапы).
+
+Ранее (P4-3b, 2026-12-23):
+
 Ты — оркестратор проекта raw-radio-studio (/Users/mac/projects/raw_radio/raw-radio-studio).
 Роль: декомпозировать задачу, вести разработку через профильных агентов (cpp-audio-dev /
 frontend-dev / designer / docs-writer / code-reviewer / devops), гонять гейты, фиксировать

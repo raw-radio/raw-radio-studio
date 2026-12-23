@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.23.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.32.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -137,8 +137,14 @@ licensing/corresponding-source section).
   binary `51fd6e04…` 32 420 704 B — installed — awaiting owner acceptance).
 - [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) — manual acceptance checklist for P4 (P4-1 master
   meter LUFS-M and background render report — delivered merge `efd5a36`; P4-2 render hardening —
-  `36f2f9a`; P4-3a/3b reference A/B model + core — `d94d6c8` / `bf40b03`; P4-3c UI and P4-4
-  pending; not in the installed build `f52f156`).
+  `36f2f9a`; P4-3a/3b reference A/B model + core — `d94d6c8` / `bf40b03`; **P4-3c reference A/B
+  panel UI — `922a110` (P4-3 fully delivered in code; §8 `[4-3c]` manual checklist — owner
+  pending)**; P4-4 pending; not in the installed build `f52f156`).
+- [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
+  `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
+  `Ab_*` EN/RU keys with layout budgets, manual checks (§9).
+- [`USAGE.md`](USAGE.md) / [`USAGE_RU.md`](USAGE_RU.md) — §18 describes the reference A/B panel
+  (controls, span, Measure/Cancel, refusals, v1 limitations).
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).

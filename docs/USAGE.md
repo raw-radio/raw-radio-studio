@@ -1278,8 +1278,9 @@ appear only after the report is ready. **If the measurement failed:** the WAV is
 report carries `"ok": false`, `"measured": null` and `measureError` with the error text (a failed
 measurement is never silently skipped), and completion reports failure. Cancel during a render or
 measurement removes the temporary files, leaves the previous file untouched and restores the
-metronome. A/B against a reference is core-delivered (P4-3a/3b, merge `bf40b03`), UI —
-P4-3c pending; dither is off by default (`targets.dither`).
+metronome. A/B against a reference is fully delivered in code (P4-3a/3b/3c, merges `d94d6c8` /
+`bf40b03` / `922a110`; manual UI acceptance pending) — see §18; dither is off by default
+(`targets.dither`).
 
 **P4-2 render hardening (delivered merge `36f2f9a`; not in the installed build `f52f156`):**
 `--tracks 1,2,7` now also applies to `--export-session` and `--export-regions` (the report adds
@@ -1291,6 +1292,67 @@ old destination/report untouched, stops a region batch); region/scene labels and
 NFC-normalised and a region's ±1 ms duration is covered by tests. Open follow-ups: cancel-marker
 suffix matching, UI-wiring test of the region dialog, empty error text on a failed export without
 a message, Windows branch untested.
+
+---
+
+## 18. Reference A/B panel (P4-3a/3b/3c, delivered in code `d94d6c8`/`bf40b03`/`922a110`)
+
+> Not part of the installed build `f52f156`. Manual UI acceptance is pending with the owner;
+> checklist — [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) §8 (`[4-3c]`). UX spec —
+> [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md).
+
+**Where:** `ReferenceAbPanel` — a compact **56 px** bar (`A/B` badge + source chip + file name,
+status/delta/meta rows) in the right column **above the bottom panel** (not inside the mixer; the
+mixer budget and the height presets are unchanged). The bar is visible when an Edit is open, it is
+not a concert recording, there is at least one track or a loaded reference, and the window height
+is ≥ 142 px; otherwise it is hidden.
+
+**What it shows:** the reference source chip (`master` / `mix` / `WAV`), the file name, meta
+(rate kHz / channels / duration / UTC date), the provenance tooltip (path + date, "read-only"); a
+status row (hint / not measured / measuring `N%` / measured line / cancelling / error) and a row
+with `Mix - Reference: … LUFS … dBTP   Matched gain … dB` (`gain ≤ 0 dB`).
+
+**Controls (left to right):**
+- `[Session] [Selection]` — the measurement span: default `Session` (the whole Edit); after a
+  Shift-drag on the ruler — `Selection` (clamped to the Edit length). Clicking `Session` pins the
+  whole session; a selection that disappears resets the pin and does not come back on its own.
+- `[MIX] [REF]` — what you hear; the switch is a short equal-gain crossfade (~10 ms) at the same
+  musical position. Hotkey `T` (no modifiers, including `Ctrl` on macOS; not consumed without a
+  reference and not in text fields / plugin editors; key repeat is ignored).
+- `[Measure]` / `[Cancel]` — a background measurement of mix and reference over the span (mix —
+  an offline render without the monitor limiter into a temp file; reference — streaming
+  `te::LoudnessMeter` with a post-master transform of the static master volume/pan). While
+  measuring only `Cancel` is active; the other panels, transport, edits and saving are locked (the
+  same Edit lock as export).
+- `[Clear]` — unload the reference (**not saved** with the session).
+- `[Load default]` — load the default reference from the open cm project (`master/*.wav`, else
+  `mix/*.wav`); without an open cm session the button is disabled (`Open a concert-master session
+  to load the default reference`).
+- `[WAV...]` / `[Choose WAV...]` — pick your own WAV (dialog filters `*.wav`, opens in the last
+  directory `lastDir.reference`); the file is opened **read-only** and never copied.
+
+**Measurement result:** the status row reads `Reference <LUFS> LUFS / <dBTP> dBTP   Mix <LUFS>
+LUFS / <dBTP> dBTP   Span <start> - <end> (<scope>)`; the delta row reads `Mix - Reference:
+<ΔLUFS> <ΔTP>   Matched gain <gain> dB` (loudness matching attenuates the reference only, `≤ 0
+dB`, so the louder file cannot win the comparison). The target is within ±0.3 LU and TP ≤ the
+reference ceiling (NFR-MM-5; on `lissa-day-041226` the reference is −13.6 LUFS / −1.9 dBTP).
+
+**Refusals before any mutation (engine texts stay EN, prefixed `A/B measurement failed:` /
+`Reference error:`):** master muted (`The master is muted: unmute it before an A/B
+measurement.`); master volume/pan automation points or mode ≠ `Read` / recording in progress
+(`Disable master volume/pan automation before an A/B measurement.`); a full master chain on load
+(`master chain is full…`, fail-closed; A/B is a permanent system slot → 12 user slots); a broken /
+empty WAV or a vanished file — an error in the status row, the previous valid reference is kept.
+
+**v1 limitations:** the loaded reference is **not persisted** in the project (reopening gives
+`MIX` with no reference; only `lastDir.reference` is stored); the reference **never enters** the
+render, stems, `tracksToDo`, recipe/scenes/`notes.json`, the `masterChain` report; the `"ab"` block
+of `*.report.json` is not written by the GUI v1; after an export A/B returns to `MIX` (Reference is
+not restored); `getAbReferenceInfo().measured` is not filled (the UI takes
+`comparison.referenceMeasured`); during a foreign export/stems/region the panel controls are
+disabled (`Offline render in progress - editing locked`); with the bar hidden (concert recording /
+no tracks / low window) A/B is unavailable; manual audio / click-free check — on a real device;
+clip plugins/instruments are out of v1; the Windows branch is not built.
 
 ---
 

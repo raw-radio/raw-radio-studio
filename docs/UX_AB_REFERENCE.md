@@ -1,12 +1,17 @@
 # P4-3c — Reference A/B: панель эталона, переключатель и дельты. UX-спека
 
-> **Статус:** проектная спека (вход для `cpp-audio-dev` пакета **P4-3c**). Ядро reference A/B
+> **Статус (2026-12-24): реализована и доставлена — P4-3c merge `922a110`** (ветка
+> `feat/p4-3c-ab-ui` от `main` `cd0da4f`: `6de5706` + фиксы ревью `c4384e9`, `9996aad`, `c5bd920`;
+> 16 файлов, +4 053/−6; новые `src/ui/AbReferenceUiModel.h`, `src/ui/ReferenceAbPanel.{h,cpp}`;
+> ревью `changes requested` ×3 → `approve with comments` на `c5bd920`; гейт ASan на `c5bd920`
+> 12/12 `503.35 s` на 105; unit 267 / 189 349, targeted 104 / 8 740). Ядро reference A/B
 > доставлено в `main`: модель — P4-3a (`d94d6c8`), плагин/стриминг/Session API/замер/отчёт —
-> P4-3b (`bf40b03`); `main` HEAD на момент спеки — `45b4e8a` (docs-пакет P4-3b). **UI A/B
-> (`P4-3c`) — pending**: в коде нет панели/переключателя/provenance/дельт/measuring-состояний.
+> P4-3b (`bf40b03`). **Ручная приёмка `[4-3c]` — pending у владельца** (§9 перенесён в
+> [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) §8); в установленную `f52f156` не входит.
 > Контракт — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.13.2 (**FR-AB-1…5**, точность — **NFR-MM-5**),
 > статус — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6 (R6-6/R6-8), [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md)
-> §7.27, ручной чек-лист ядра — [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) §7 `[4-3b]`, звук —
+> §7.28 (ранее §7.27), ручной чек-лист — [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) §8 `[4-3c]`
+> (ядро — §7 `[4-3b]`), звук —
 > [`MIXING_GUIDE.md`](MIXING_GUIDE.md) §8.5. Образец структуры/бюджетов — [`UX_AUTOMATION.md`](UX_AUTOMATION.md)
 > §5.1–5.3, [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md).
 > **Скоуп:** `raw-radio-studio` (десктоп, JUCE 9.0.3 + Tracktion 3.5.0, C++20), новый компонент
@@ -644,10 +649,11 @@ row 2 показывает `Ab_LoadFailed{error}` (вместо строки р�
 
 ---
 
-## 9. Ручные проверки (раздел для будущего `MANUAL_TEST_P4.md [4-3c]`)
+## 9. Ручные проверки (перенесены в `MANUAL_TEST_P4.md` §8 `[4-3c]`)
 
-> Перенести в `docs/MANUAL_TEST_P4.md` после доставки P4-3c. Сборка — из `main` после P4-3c
-> (в установленную `f52f156` A/B UI не входит). Работать на **копиях** в `$TMPDIR/raw-radio-p4/`
+> Чек-лист перенесён в [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) §8 (`[4-3c]`) при доставке P4-3c
+> (`922a110`); ниже — исходный текст спеки для сверки. Сборка — из `main` `922a110`+ (в
+> установленную `f52f156` A/B UI не входит). Работать на **копиях** в `$TMPDIR/raw-radio-p4/`
 > (как §«Безопасность» в `MANUAL_TEST_P4.md`); оригиналы `~/concerts/*` не трогать; перед
 > проверкой сохранить копию `raw-radio-studio.settings`.
 
