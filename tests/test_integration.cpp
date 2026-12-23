@@ -40030,7 +40030,10 @@ TEST_CASE ("A/B reference: measurement renders the full mix regardless of Solo (
     Session session (audio);
     REQUIRE (session.createNew (dir.getChildFile ("AbM1Solo.tracktionedit")));
     REQUIRE (session.importAudioFile (quietTone));
+    const int quietTrack = session.getNumAudioTracks() - 1;
     REQUIRE (session.importAudioFile (loudTone));
+    const int loudTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (quietTrack != loudTrack);
 
     juce::String error;
     REQUIRE (session.loadAbReference (refFile, error));
@@ -40043,8 +40046,8 @@ TEST_CASE ("A/B reference: measurement renders the full mix regardless of Solo (
 
     // Solo the QUIET track: if the temp render honoured Solo it would measure
     // ~18 dB below the full mix.
-    REQUIRE (session.setTrackSolo (0, true));
-    CHECK (session.isTrackSolo (0));
+    REQUIRE (session.setTrackSolo (quietTrack, true));
+    CHECK (session.isTrackSolo (quietTrack));
 
     REQUIRE (runAbMeasurement (session, 0.0, 1.0, startError, doneError));
     INFO (doneError.toStdString());
@@ -40058,9 +40061,9 @@ TEST_CASE ("A/B reference: measurement renders the full mix regardless of Solo (
                      - fullMix.mixMeasured.integratedLufs) < 0.5);
 
     // The transient solo-bypass restores the real solo state afterwards.
-    CHECK (session.isTrackSolo (0));
-    CHECK (session.getTrack (1) != nullptr);
-    CHECK (session.getTrack (1)->isMuted (false));
+    CHECK (session.isTrackSolo (quietTrack));
+    CHECK (session.getTrack (loudTrack) != nullptr);
+    CHECK (session.getTrack (loudTrack)->isMuted (false));
 
     session.close();
     dir.deleteRecursively();
@@ -40153,12 +40156,67 @@ TEST_CASE ("A/B reference: master gain/pan does not skew comparison or double-at
     auto* mv = session.getEdit()->getMasterVolumePlugin().get();
     REQUIRE (mv != nullptr);
 
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+
+    struct Snapshot
+    {
+        // Master-owned state (part of edit->state): the master volume/pan plugin
+        // subtree and the Session master-state properties. (The Tracktion
+        // renderer may reorder unrelated child nodes of the Edit tree, which is
+        // not a master-parameter side effect.)
+        juce::String masterPluginStateXml;
+        juce::String masterGainProperty;
+        juce::String masterMutedProperty;
+        juce::String undo;
+        bool dirty = false;
+        double volumeDb = 0.0;
+        float pan = 0.0f;
+        size_t volumeAutomationPoints = 0;
+        size_t panAutomationPoints = 0;
+    };
+
+    const auto snapshot = [&] () -> Snapshot
+    {
+        Snapshot snap;
+        snap.masterPluginStateXml = mv->state.toXmlString();
+        snap.masterGainProperty = edit->state.getProperty (juce::Identifier ("rrsMasterGainDb")).toString();
+        snap.masterMutedProperty = edit->state.getProperty (juce::Identifier ("rrsMasterMuted")).toString();
+        snap.undo = session.getUndoDescription();
+        snap.dirty = session.hasUnsavedChanges();
+        snap.volumeDb = (double) mv->getVolumeDb();
+        snap.pan = mv->getPan();
+        snap.volumeAutomationPoints = session.getMasterAutomation (Session::AutomationParameter::Volume).size();
+        snap.panAutomationPoints = session.getMasterAutomation (Session::AutomationParameter::Pan).size();
+        return snap;
+    };
+
+    const auto expectNoSideEffects = [&] (const Snapshot& before, const char* what)
+    {
+        INFO (what);
+        CHECK (mv->state.toXmlString() == before.masterPluginStateXml);
+        CHECK (edit->state.getProperty (juce::Identifier ("rrsMasterGainDb")).toString()
+               == before.masterGainProperty);
+        CHECK (edit->state.getProperty (juce::Identifier ("rrsMasterMuted")).toString()
+               == before.masterMutedProperty);
+        CHECK (session.getUndoDescription() == before.undo);
+        CHECK (session.hasUnsavedChanges() == before.dirty);
+        CHECK (mv->getVolumeDb() == doctest::Approx (before.volumeDb).epsilon (1.0e-4));
+        CHECK (mv->getPan() == doctest::Approx (before.pan).epsilon (1.0e-4));
+        CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).size()
+               == before.volumeAutomationPoints);
+        CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).size()
+               == before.panAutomationPoints);
+    };
+
     // Equal pre-master material: the comparison must be ~0 dB regardless of the
     // master fader; the match gain stays ~0 so the reference is not attenuated
-    // twice in monitoring.
+    // twice in monitoring. No live master parameter is touched at all (option A).
     for (const float gainDb : { -6.0f, 6.0f })
     {
         REQUIRE (session.setMasterGainDb (gainDb));
+        REQUIRE (session.save());
+        const auto before = snapshot();
         const auto comparison = measure();
         INFO ("master gain " << gainDb << " dB: deltaLufs=" << comparison.deltaLufs
                              << " matchedGainDb=" << comparison.matchedGainDb);
@@ -40166,23 +40224,100 @@ TEST_CASE ("A/B reference: master gain/pan does not skew comparison or double-at
         CHECK (std::abs (comparison.matchedGainDb) < 0.25);
         CHECK (std::abs (plugin->getMixMatchGainDb()) < 0.25);
         CHECK (std::abs (plugin->getReferenceMatchGainDb()) < 0.25);
+        expectNoSideEffects (before, "static master gain measurement");
 
-        // The master fader itself is restored unchanged after the measurement.
+        // The master fader itself is untouched and still reads the user value.
         CHECK (session.getMasterGainDb() == doctest::Approx (gainDb).epsilon (0.01));
         CHECK (mv->getVolumeDb() == doctest::Approx (gainDb).epsilon (0.05));
     }
 
-    // Pan is neutralised in the temp render and restored afterwards too.
+    // Pan is applied identically to the reference measurement and restored nowhere
+    // (never mutated); the comparison stays ~0 and pan itself is preserved.
     REQUIRE (session.setMasterGainDb (0.0f));
     REQUIRE (session.setMasterPan (-0.5f));
-    const auto panComparison = measure();
-    INFO ("pan -0.5: deltaLufs=" << panComparison.deltaLufs);
-    CHECK (std::abs (panComparison.deltaLufs) < 0.25);
-    CHECK (std::abs (panComparison.matchedGainDb) < 0.25);
+    REQUIRE (session.save());
+    {
+        const auto before = snapshot();
+        const auto panComparison = measure();
+        INFO ("pan -0.5: deltaLufs=" << panComparison.deltaLufs);
+        CHECK (std::abs (panComparison.deltaLufs) < 0.25);
+        CHECK (std::abs (panComparison.matchedGainDb) < 0.25);
+        expectNoSideEffects (before, "static master pan measurement");
+    }
     CHECK (session.getMasterPan() == doctest::Approx (-0.5f).epsilon (0.02));
     CHECK (mv->getPan() == doctest::Approx (-0.5f).epsilon (0.02));
 
     REQUIRE (session.setMasterPan (0.0f));
+
+    // --- master volume automation: refused BEFORE any mutation ----------------
+    {
+        REQUIRE (session.setMasterAutomation (
+            Session::AutomationParameter::Volume,
+            { { 0.0, -3.0f, 0.0f }, { 1.0, 3.0f, 0.5f } }, error));
+        const auto pointsBefore = session.getMasterAutomation (Session::AutomationParameter::Volume);
+        REQUIRE (pointsBefore.size() == 2);
+        const auto before = snapshot();
+
+        juce::String measError;
+        bool doneCalled = false;
+        CHECK_FALSE (session.startAbMeasurement (0.0, 1.0, measError,
+                                                 [&doneCalled] (bool, const juce::String&)
+                                                 {
+                                                     doneCalled = true;
+                                                 }));
+        INFO (measError.toStdString());
+        CHECK (measError.containsIgnoreCase ("master volume/pan automation"));
+        CHECK_FALSE (session.isAbMeasuring());
+        CHECK_FALSE (session.isEditLockedByAbMeasurement());
+        CHECK_FALSE (doneCalled);
+
+        expectNoSideEffects (before, "volume automation refusal");
+        const auto pointsAfter = session.getMasterAutomation (Session::AutomationParameter::Volume);
+        REQUIRE (pointsAfter.size() == pointsBefore.size());
+        for (size_t i = 0; i < pointsAfter.size(); ++i)
+        {
+            CHECK (pointsAfter[i].timeSeconds == doctest::Approx (pointsBefore[i].timeSeconds));
+            CHECK (pointsAfter[i].value == doctest::Approx (pointsBefore[i].value));
+        }
+    }
+
+    REQUIRE (session.clearMasterAutomation (Session::AutomationParameter::Volume, error));
+
+    // --- master pan automation: same explicit refusal -------------------------
+    {
+        REQUIRE (session.setMasterAutomation (
+            Session::AutomationParameter::Pan,
+            { { 0.0, -0.5f, 0.0f }, { 1.0, 0.5f, 0.5f } }, error));
+        const auto before = snapshot();
+        juce::String measError;
+        CHECK_FALSE (session.startAbMeasurement (0.0, 1.0, measError, {}));
+        INFO (measError.toStdString());
+        CHECK (measError.containsIgnoreCase ("master volume/pan automation"));
+        CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).size() == 2);
+        expectNoSideEffects (before, "pan automation refusal");
+    }
+
+    REQUIRE (session.clearMasterAutomation (Session::AutomationParameter::Pan, error));
+
+    // --- active master automation write mode: same refusal --------------------
+    {
+        REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::write, error));
+        const auto before = snapshot();
+        juce::String measError;
+        CHECK_FALSE (session.startAbMeasurement (0.0, 1.0, measError, {}));
+        INFO (measError.toStdString());
+        CHECK (measError.containsIgnoreCase ("master volume/pan automation"));
+        expectNoSideEffects (before, "master write-mode refusal");
+        REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::read, error));
+    }
+
+    // With automation disabled the measurement works again and still leaves no
+    // side effects on the Edit/undo stack/master parameters.
+    {
+        const auto before = snapshot();
+        (void) measure();
+        expectNoSideEffects (before, "measurement after automation cleared");
+    }
 
     // Minor 2: a muted master refuses a measurement instead of measuring silence.
     REQUIRE (session.setMasterMute (true));
@@ -40315,6 +40450,7 @@ TEST_CASE ("A/B reference: edit and save are locked while a measurement runs (M4
     Session session (audio);
     REQUIRE (session.createNew (dir.getChildFile ("AbM4Lock.tracktionedit")));
     REQUIRE (session.importAudioFile (mixFile));
+    const int clipTrack = session.getNumAudioTracks() - 1;
 
     juce::String error;
     REQUIRE (session.loadAbReference (refFile, error));
@@ -40368,6 +40504,38 @@ TEST_CASE ("A/B reference: edit and save are locked while a measurement runs (M4
     CHECK_FALSE (session.addRegion (0.0, 0.5));
     CHECK (session.getLastError().contains ("A/B measurement"));
 
+    // Broader M4 coverage: clips, markers, automation and undo/redo are refused
+    // and do not change the Edit.
+    const auto stateXmlBefore = session.getEdit()->state.toXmlString();
+    const auto undoBefore = session.getUndoDescription();
+    const auto dirtyBefore = session.hasUnsavedChanges();
+
+    CHECK_FALSE (session.moveClip (clipTrack, 0, 0.25));
+    CHECK (session.getLastError().contains ("A/B measurement"));
+    CHECK_FALSE (session.trimClipEnd (clipTrack, 0, 0.5));
+    CHECK_FALSE (session.splitClip (clipTrack, 0, 0.5));
+    CHECK (session.duplicateClip (clipTrack, 0) < 0);
+    CHECK_FALSE (session.deleteClip (clipTrack, 0));
+    CHECK_FALSE (session.setClipGainDb (clipTrack, 0, -6.0f));
+    CHECK_FALSE (session.addMarker (0.25));
+    CHECK_FALSE (session.setMarkerName (1, "x"));
+    CHECK_FALSE (session.removeMarker (1));
+    CHECK_FALSE (session.setMasterAutomation (
+        Session::AutomationParameter::Volume,
+        { { 0.0, -3.0f, 0.0f }, { 1.0, 3.0f, 0.0f } }, mutError));
+    CHECK (mutError.contains ("A/B measurement"));
+    CHECK_FALSE (session.setTrackAutomation (0, Session::AutomationParameter::Volume,
+                                             { { 0.0, 0.0f, 0.0f } }, mutError));
+    CHECK_FALSE (session.undo());
+    CHECK_FALSE (session.redo());
+
+    CHECK (session.getEdit()->state.toXmlString() == stateXmlBefore);
+    CHECK (session.getUndoDescription() == undoBefore);
+    CHECK (session.hasUnsavedChanges() == dirtyBefore);
+    CHECK (session.getClips (clipTrack).size() == 1);
+    CHECK (session.getMarkers().empty());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).empty());
+
     session.cancelAbMeasurement();
 
     const auto deadline = juce::Time::getMillisecondCounterHiRes() + 15000.0;
@@ -40381,10 +40549,19 @@ TEST_CASE ("A/B reference: edit and save are locked while a measurement runs (M4
     CHECK_FALSE (session.isAbMeasuring());
     CHECK_FALSE (session.isEditLockedByAbMeasurement());
 
-    // Unlocked again: edits and save work normally.
+    // Unlocked again: edits (mixer, clip, marker, automation, undo) and save
+    // work normally.
     REQUIRE (session.setTrackGainDb (0, gainBefore - 6.0f));
     CHECK (session.getTrackGainDb (0) == doctest::Approx (gainBefore - 6.0f));
     REQUIRE (session.insertMasterBuiltinPlugin ("eq", mutError));
+    REQUIRE (session.moveClip (clipTrack, 0, 0.25));
+    CHECK (session.getClips (clipTrack)[0].startSeconds == doctest::Approx (0.25).epsilon (0.01));
+    REQUIRE (session.addMarker (0.5));
+    REQUIRE (session.setMasterAutomation (
+        Session::AutomationParameter::Volume,
+        { { 0.0, -3.0f, 0.0f }, { 1.0, 3.0f, 0.0f } }, mutError));
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).size() == 2);
+    REQUIRE (session.undo());
     REQUIRE (session.save());
     CHECK (session.getSaveInvocationCountForTest() > savesBefore);
 

@@ -3758,7 +3758,6 @@ namespace rrs
         void resetAbSessionStateForEditReplacement();
         bool rejectAbMeasurementMutation (const juce::String& action,
                                           juce::String* errorOut = nullptr);
-        void restoreAbMeasurementMasterVolume (AbMeasurementState&);
         void restoreAbMeasurementRenderState (AbMeasurementState&);
         /** Inserts the pre-FX tap, the post-FX makeup and the post-fader tap into
             every audio track (idempotent; keeps them at their stage positions). */

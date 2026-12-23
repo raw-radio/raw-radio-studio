@@ -117,10 +117,26 @@ namespace rrs
         ab_reference::AbMonitorMode abMonitorModeBefore = ab_reference::AbMonitorMode::mix;
         std::uint64_t abReferenceSerialBefore = 0;
 
-        // M2: master volume/pan neutralised for the pre-master mix measurement.
-        bool masterVolumeNeutralised = false;
-        float savedMasterSliderPos = 0.0f;
-        float savedMasterPan = 0.0f;
+        // M2 (option A): the reference is measured through the same static
+        // master volume/pan transform as the rendered mix; no live master
+        // parameter is ever mutated.
+        float referenceGainL = 1.0f;
+        float referenceGainR = 1.0f;
+
+        // M1: true only when Solo was actually lifted for this measurement.
+        bool soloBypassLiftedForMeasurement = false;
+
+        // WavExport's metronome suppression toggles the CLICKTRACK state child;
+        // capture its exact property value and the dirty flag so a measurement
+        // leaves no trace in the Edit state / unsaved-changes flag.
+        bool clickTrackExisted = false;
+        bool clickTrackHadActiveProperty = false;
+        juce::var clickTrackActiveBefore;
+        bool transportHadPosition = false;
+        juce::var transportPositionBefore;
+        bool editHadLastSignificantChange = false;
+        juce::var editLastSignificantChangeBefore;
+        bool editDirtyBefore = false;
 
         std::thread worker;
     };
@@ -176,7 +192,8 @@ namespace rrs
             callback). Cooperative cancel + test-hook delay. */
         AbSpanMeasureOutcome measureReferenceSpan (
             const juce::File& file, double startSeconds, double endSeconds,
-            double sessionRate, const std::function<void (float)>& onProgress,
+            double sessionRate, float leftGain, float rightGain,
+            const std::function<void (float)>& onProgress,
             const std::function<bool()>& shouldCancel)
         {
             AbSpanMeasureOutcome outcome;
@@ -325,8 +342,8 @@ namespace rrs
                         }
                     }
 
-                    block.setSample (0, i, l);
-                    block.setSample (1, i, r);
+                    block.setSample (0, i, l * leftGain);
+                    block.setSample (1, i, r * rightGain);
                 }
 
                 meter.process (block.getArrayOfReadPointers(), 2, n);
@@ -863,6 +880,8 @@ namespace rrs
     //==============================================================================
     bool Session::createNew (const juce::File& requestedFile)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         // A new session must not inherit the previous session's region selection:
         // the bounds are transient UI state, so a stale [start, end] would
         // highlight/render a region that no longer exists (FR-EXP-2).
@@ -896,6 +915,8 @@ namespace rrs
 
     bool Session::open (const juce::File& file)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (! file.existsAsFile())
         {
             lastError = "Session file does not exist:\n" + file.getFullPathName();
@@ -1716,6 +1737,8 @@ namespace rrs
 
     bool Session::setTrackInputMapping (int trackIndex, const InputMapping& mapping)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -1834,6 +1857,8 @@ namespace rrs
     // Per-input-track record gain / trim (FR-REC-4)
     bool Session::setTrackInputGainDb (int trackIndex, float db, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr || ! isInputTrack (*track))
@@ -1893,6 +1918,8 @@ namespace rrs
     // Take normalisation (peak-normalise a recorded clip, non-destructive).
     bool Session::normaliseTake (int trackIndex, float targetPeakDb, NormaliseResult* result)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -1946,6 +1973,8 @@ namespace rrs
 
     bool Session::normaliseLatestTake (float targetPeakDb, NormaliseResult* result)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
             return false;
 
@@ -2637,6 +2666,8 @@ namespace rrs
     // read-only; every write goes to `<root>/studio/`.
     bool Session::openConcertSession (const StudioProject& project, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         clearSelection();
         clearStudioWarnings();
         resetCueListenStateForEditReplacement();
@@ -3044,6 +3075,8 @@ namespace rrs
 
     bool Session::setLinkGroupGainDb (int groupIndex, float db)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (! juce::isPositiveAndBelow (groupIndex, (int) linkGroups.size()))
             return false;
 
@@ -3067,6 +3100,8 @@ namespace rrs
 
     bool Session::setLinkGroupPan (int groupIndex, float pan)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (! juce::isPositiveAndBelow (groupIndex, (int) linkGroups.size()))
             return false;
 
@@ -3188,6 +3223,8 @@ namespace rrs
 
     bool Session::addMarker (double atSeconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
         {
             lastError = "No open session.";
@@ -3330,6 +3367,8 @@ namespace rrs
 
     bool Session::setMarkerName (int markerId, const juce::String& name)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
         {
             lastError = "No open session.";
@@ -3370,6 +3409,8 @@ namespace rrs
 
     bool Session::setMarkerTime (int markerId, double startSeconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
         {
             lastError = "No open session.";
@@ -3414,6 +3455,8 @@ namespace rrs
 
     bool Session::removeMarker (int markerId)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
         {
             lastError = "No open session.";
@@ -3460,6 +3503,8 @@ namespace rrs
 
     bool Session::beginMarkerDrag (int markerId, bool fromEnd)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
         {
             lastError = "No open session.";
@@ -3510,6 +3555,8 @@ namespace rrs
 
     bool Session::updateMarkerDrag (double startSeconds, double endSeconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
         {
             lastError = "No open session.";
@@ -3625,6 +3672,8 @@ namespace rrs
 
     bool Session::endMarkerDrag (bool commit)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (! markerDrag.active)
         {
             lastError = "No marker drag is in progress.";
@@ -3951,6 +4000,8 @@ namespace rrs
 
     bool Session::setMixScene (int markerId, const juce::String& recipeJson, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -4018,6 +4069,8 @@ namespace rrs
 
     bool Session::clearMixScene (int markerId, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -4076,6 +4129,8 @@ namespace rrs
 
     bool Session::setMixScenes (const std::map<int, juce::String>& scenes, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -4158,6 +4213,8 @@ namespace rrs
                                                juce::StringArray* warnings,
                                                plugintransfer::TransferReport* reportOut)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -4321,6 +4378,8 @@ namespace rrs
                                       juce::String& error, juce::StringArray* warnings,
                                       plugintransfer::TransferReport* reportOut)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -5448,6 +5507,8 @@ namespace rrs
                                                     juce::String& error,
                                                     juce::StringArray* warnings, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -5515,6 +5576,8 @@ namespace rrs
                                                int targetTrackIndex, juce::String& error,
                                                juce::StringArray* warnings, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -5582,6 +5645,8 @@ namespace rrs
                                                     int targetTrackIndex, juce::String& error,
                                                     juce::StringArray* warnings, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -6147,6 +6212,8 @@ namespace rrs
                                      int targetTrackIndex, juce::String& error,
                                      juce::StringArray* warnings, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -6214,6 +6281,8 @@ namespace rrs
                                            int targetTrackIndex, juce::String& error,
                                            juce::StringArray* warnings, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -7247,6 +7316,8 @@ namespace rrs
                                            juce::String& error, juce::StringArray* warnings,
                                            bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -8025,6 +8096,8 @@ namespace rrs
                                                juce::String& error, bool persist,
                                                juce::StringArray* warnings)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -8062,6 +8135,8 @@ namespace rrs
     bool Session::applyMixSceneToSession (int markerId, juce::String& error, bool persist,
                                           juce::StringArray* warnings)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         const auto recipeJson = getMixSceneRecipeJson (markerId);
@@ -8291,6 +8366,8 @@ namespace rrs
     //==============================================================================
     bool Session::setTrackArmed (int trackIndex, bool shouldBeArmed)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -8428,6 +8505,8 @@ namespace rrs
 
     bool Session::setMonitoringEnabled (bool shouldMonitor, bool confirmSpeakers)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         // SAFETY (P0): monitoring live mics into the computer's built-in speakers
         // is the feedback recipe (owner: "generated signal in the left speaker").
         // Block it unless the caller confirmed (the UI shows a dialog first).
@@ -8699,6 +8778,8 @@ namespace rrs
 
     bool Session::beginConcertRecording (const ConcertSessionRequest& requestIn)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         lastError.clear();
 
         if (isRecording())
@@ -8943,6 +9024,8 @@ namespace rrs
 
     bool Session::retakeConcertRecording (juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
         lastError.clear();
 
@@ -10080,6 +10163,8 @@ namespace rrs
 
     bool Session::moveClip (int trackIndex, int clipIndex, double newStartSeconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = clipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || clip == nullptr)
@@ -10096,6 +10181,8 @@ namespace rrs
 
     bool Session::trimClipStart (int trackIndex, int clipIndex, double newStartSeconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = clipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || clip == nullptr)
@@ -10119,6 +10206,8 @@ namespace rrs
 
     bool Session::trimClipEnd (int trackIndex, int clipIndex, double newEndSeconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = clipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || clip == nullptr)
@@ -10141,6 +10230,8 @@ namespace rrs
 
     bool Session::splitClip (int trackIndex, int clipIndex, double timeSeconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
         te::Clip::Ptr original (clipAt (trackIndex, clipIndex));
 
@@ -10174,6 +10265,8 @@ namespace rrs
 
     int Session::duplicateClip (int trackIndex, int clipIndex)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return -1;
         auto* track = getTrack (trackIndex);
         te::Clip::Ptr original (clipAt (trackIndex, clipIndex));
 
@@ -10206,6 +10299,8 @@ namespace rrs
 
     bool Session::deleteClip (int trackIndex, int clipIndex)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = clipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || clip == nullptr)
@@ -10222,6 +10317,8 @@ namespace rrs
 
     bool Session::setClipLoop (int trackIndex, int clipIndex, int numLoops)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
         te::Clip::Ptr original (clipAt (trackIndex, clipIndex));
 
@@ -10351,6 +10448,8 @@ namespace rrs
 
     bool Session::setClipMuted (int trackIndex, int clipIndex, bool shouldMute)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = clipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || clip == nullptr)
@@ -10372,6 +10471,8 @@ namespace rrs
 
     bool Session::setClipGainDb (int trackIndex, int clipIndex, float db, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = audioClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || clip == nullptr || ! std::isfinite (db))
@@ -10408,6 +10509,8 @@ namespace rrs
 
     bool Session::setClipPan (int trackIndex, int clipIndex, float panValue, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = audioClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || clip == nullptr || ! std::isfinite (panValue))
@@ -10445,6 +10548,8 @@ namespace rrs
     bool Session::setClipOffsetSeconds (int trackIndex, int clipIndex, double seconds,
                                         bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = audioClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || clip == nullptr || ! std::isfinite (seconds))
@@ -10482,6 +10587,8 @@ namespace rrs
     bool Session::setClipPitchSemitones (int trackIndex, int clipIndex, float semitones,
                                          bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = audioClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || clip == nullptr || ! std::isfinite (semitones))
@@ -10512,6 +10619,8 @@ namespace rrs
 
     bool Session::setClipFadeIn (int trackIndex, int clipIndex, double seconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* audioClip = audioClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || audioClip == nullptr || seconds < 0.0)
@@ -10525,6 +10634,8 @@ namespace rrs
 
     bool Session::setClipFadeOut (int trackIndex, int clipIndex, double seconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* audioClip = audioClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || audioClip == nullptr || seconds < 0.0)
@@ -10554,6 +10665,8 @@ namespace rrs
 
     bool Session::crossfadeClipWithNext (int trackIndex, int clipIndex, double seconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
         te::Clip::Ptr left (clipAt (trackIndex, clipIndex));
 
@@ -10619,6 +10732,8 @@ namespace rrs
                             const juce::Array<double>& boundariesSeconds,
                             const juce::Array<int>& chosenTakes)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return -1;
         if (edit == nullptr || takeClipIndices.isEmpty() || chosenTakes.isEmpty())
             return -1;
 
@@ -10748,6 +10863,8 @@ namespace rrs
     bool Session::stretchClipToDuration (int trackIndex, int clipIndex, double targetSeconds,
                                          double semitones)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
         te::Clip::Ptr clip (clipAt (trackIndex, clipIndex));
 
@@ -10970,6 +11087,8 @@ namespace rrs
 
     bool Session::undo()
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
             return false;
 
@@ -11020,6 +11139,8 @@ namespace rrs
 
     bool Session::redo()
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
             return false;
 
@@ -11688,6 +11809,8 @@ namespace rrs
                                       const std::vector<AutomationPoint>& points,
                                       juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         return setTrackAutomationInternal (trackIndex, parameter, points, error, persist,
                                            /*allowLinkedPairMember*/ false);
     }
@@ -11748,6 +11871,8 @@ namespace rrs
     bool Session::clearTrackAutomation (int trackIndex, AutomationParameter parameter,
                                         juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         return clearTrackAutomationInternal (trackIndex, parameter, error, persist,
                                              /*allowLinkedPairMember*/ false);
     }
@@ -11797,6 +11922,8 @@ namespace rrs
     bool Session::offsetTrackAutomation (int trackIndex, AutomationParameter parameter,
                                          float delta, juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         return offsetTrackAutomationInternal (trackIndex, parameter, delta, error, persist,
                                               /*allowLinkedPairMember*/ false);
     }
@@ -11903,6 +12030,8 @@ namespace rrs
                                        const std::vector<AutomationPoint>& points,
                                        juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -11948,6 +12077,8 @@ namespace rrs
     bool Session::clearMasterAutomation (AutomationParameter parameter, juce::String& error,
                                          bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -11984,6 +12115,8 @@ namespace rrs
     bool Session::offsetMasterAutomation (AutomationParameter parameter, float delta,
                                           juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -12109,6 +12242,8 @@ namespace rrs
                                      const std::vector<AutomationPoint>& points,
                                      juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -12155,6 +12290,8 @@ namespace rrs
     bool Session::clearPairAutomation (int groupIndex, AutomationParameter parameter,
                                        juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -12192,6 +12329,8 @@ namespace rrs
     bool Session::offsetPairAutomation (int groupIndex, AutomationParameter parameter,
                                         float delta, juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -12694,6 +12833,8 @@ namespace rrs
                                       float value, float curve, int& newIndex,
                                       juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         newIndex = -1;
         std::vector<AutomationPoint> points;
 
@@ -12733,6 +12874,8 @@ namespace rrs
                                        double timeSeconds, float value, juce::String& error,
                                        bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         std::vector<AutomationPoint> points;
 
         if (! readAutomationTargetPoints (target, points, error))
@@ -12770,6 +12913,8 @@ namespace rrs
     bool Session::setAutomationPointCurve (const AutomationCurveTarget& target, int pointIndex,
                                            float curve, juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         std::vector<AutomationPoint> points;
 
         if (! readAutomationTargetPoints (target, points, error))
@@ -12799,6 +12944,8 @@ namespace rrs
     bool Session::deleteAutomationPoint (const AutomationCurveTarget& target, int pointIndex,
                                          juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         std::vector<AutomationPoint> points;
 
         if (! readAutomationTargetPoints (target, points, error))
@@ -12819,6 +12966,8 @@ namespace rrs
     bool Session::clearAutomationCurve (const AutomationCurveTarget& target, juce::String& error,
                                         bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         std::vector<AutomationPoint> points;
 
         if (! readAutomationTargetPoints (target, points, error))
@@ -12847,6 +12996,8 @@ namespace rrs
                                             const std::vector<VolumeAutomationPoint>& points,
                                             juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         std::vector<AutomationPoint> generic;
         generic.reserve (points.size());
 
@@ -12859,6 +13010,8 @@ namespace rrs
 
     bool Session::clearTrackVolumeAutomation (int trackIndex, juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         return clearTrackAutomationInternal (trackIndex, AutomationParameter::Volume, error,
                                              persist, /*allowLinkedPairMember*/ true);
     }
@@ -12866,12 +13019,16 @@ namespace rrs
     bool Session::offsetTrackVolumeAutomation (int trackIndex, float deltaDb, juce::String& error,
                                                bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         return offsetTrackAutomationInternal (trackIndex, AutomationParameter::Volume, deltaDb,
                                               error, persist, /*allowLinkedPairMember*/ true);
     }
 
     bool Session::beginTrackVolumeAutomationGesture (int trackIndex, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         // Legacy track-volume view of the generalized offset gesture (P2-1b): same
         // transaction name ("Offset track volume automation"), same validation and
         // error strings; a pair member stays allowed for backward compatibility.
@@ -12882,6 +13039,8 @@ namespace rrs
 
     bool Session::endTrackVolumeAutomationGesture()
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         return endAutomationOffsetGesture();
     }
 
@@ -12904,6 +13063,8 @@ namespace rrs
                                                 AutomationParameter parameter,
                                                 juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         return beginAutomationOffsetGestureInternal (scope, trackIndex, parameter, error,
                                                      /*allowLinkedPairMember*/ false);
     }
@@ -12969,6 +13130,8 @@ namespace rrs
                                     AutomationParameter parameter, float delta,
                                     juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (scope == AutomationScope::master)
             return offsetMasterAutomation (parameter, delta, error, persist);
 
@@ -12978,6 +13141,8 @@ namespace rrs
 
     bool Session::endAutomationOffsetGesture()
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (! offsetGesture.active)
             return false;
 
@@ -13088,6 +13253,8 @@ namespace rrs
     bool Session::setAutomationMode (int trackIndex, AutomationMode mode, juce::String& error,
                                      bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -13129,6 +13296,8 @@ namespace rrs
 
     bool Session::setMasterAutomationMode (AutomationMode mode, juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -13443,6 +13612,8 @@ namespace rrs
                                         AutomationParameter parameter, juce::String& error,
                                         bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -13586,6 +13757,8 @@ namespace rrs
                                          AutomationParameter parameter, float value,
                                          juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -13662,6 +13835,8 @@ namespace rrs
     bool Session::endAutomationWrite (AutomationScope scope, int trackIndex,
                                       AutomationParameter parameter, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -13727,6 +13902,8 @@ namespace rrs
     bool Session::beginPluginAutomationWrite (const PluginParameterTarget& target,
                                               juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -13843,6 +14020,8 @@ namespace rrs
     bool Session::updatePluginAutomationWrite (const PluginParameterTarget& target,
                                                float normalisedValue, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -13907,6 +14086,8 @@ namespace rrs
     bool Session::endPluginAutomationWrite (const PluginParameterTarget& target,
                                             juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -14606,6 +14787,8 @@ namespace rrs
                                           const juce::MemoryBlock& state, juce::String& error,
                                           bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         auto* track = getTrack (trackIndex);
@@ -14676,6 +14859,8 @@ namespace rrs
     bool Session::setMasterPluginState (int pluginIndex, const juce::MemoryBlock& state,
                                         juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         auto* external = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
@@ -15154,6 +15339,8 @@ namespace rrs
                                                 const std::vector<PluginAutomationPoint>& points,
                                                 juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -15204,6 +15391,8 @@ namespace rrs
     bool Session::clearPluginParameterAutomation (const PluginParameterTarget& target,
                                                   juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -15246,6 +15435,8 @@ namespace rrs
                                            float normalisedValue, juce::String& error,
                                            bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -15860,6 +16051,8 @@ namespace rrs
 
     void Session::beginBuiltinParameterGesture (const juce::String& transactionName)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return;
         builtinGestureActive = false;
         builtinGestureDirty = false;
 
@@ -15872,6 +16065,8 @@ namespace rrs
 
     void Session::endBuiltinParameterGesture()
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return;
         if (! builtinGestureActive)
             return;
 
@@ -15893,6 +16088,8 @@ namespace rrs
                                              juce::String& error, bool joinGesture,
                                              bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         auto* track = getTrack (trackIndex);
@@ -16137,6 +16334,8 @@ namespace rrs
     bool Session::moveMasterBuiltinPlugin (int fromBuiltinIndex, int toBuiltinIndex,
                                            juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -16185,6 +16384,8 @@ namespace rrs
 
     bool Session::moveMasterPlugin (int fromPluginIndex, int toPluginIndex, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -16276,6 +16477,8 @@ namespace rrs
                                                    float value, juce::String& error,
                                                    bool joinGesture, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -16415,6 +16618,8 @@ namespace rrs
                                     const juce::PluginDescription& description,
                                     juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         return insertClipPluginAtExternalOrdinal (trackIndex, clipIndex, description, -1,
                                                   error);
     }
@@ -16423,6 +16628,8 @@ namespace rrs
                                                      const juce::PluginDescription& description,
                                                      int externalOrdinal, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -16537,6 +16744,8 @@ namespace rrs
     bool Session::removeClipPlugin (int trackIndex, int clipIndex, int pluginIndex,
                                     juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -16636,6 +16845,8 @@ namespace rrs
                                       const juce::MemoryBlock& state, juce::String& error,
                                       bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         auto* clip = audioClipAt (trackIndex, clipIndex);
@@ -17016,6 +17227,8 @@ namespace rrs
     bool Session::insertClipBuiltinPlugin (int trackIndex, int clipIndex,
                                            const juce::String& typeId, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -17083,6 +17296,8 @@ namespace rrs
     bool Session::removeClipBuiltinPlugin (int trackIndex, int clipIndex, int builtinIndex,
                                            juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -17159,6 +17374,8 @@ namespace rrs
 
     void Session::beginClipBuiltinPluginParameterGesture (const juce::String& transactionName)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return;
         clipBuiltinGestureActive = false;
         clipBuiltinGestureDirty = false;
 
@@ -17171,6 +17388,8 @@ namespace rrs
 
     void Session::endClipBuiltinPluginParameterGesture()
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return;
         if (! clipBuiltinGestureActive)
             return;
 
@@ -17245,6 +17464,8 @@ namespace rrs
     bool Session::setPluginEnabled (int trackIndex, int pluginIndex, bool shouldBeEnabled,
                                     juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
         auto* external = track != nullptr ? externalPluginAt (*track, pluginIndex) : nullptr;
 
@@ -17262,6 +17483,8 @@ namespace rrs
                                            bool shouldBeEnabled, juce::String& error,
                                            bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
         auto* plugin = track != nullptr ? builtinEffectAt (*track, builtinIndex) : nullptr;
 
@@ -17278,6 +17501,8 @@ namespace rrs
     bool Session::setMasterPluginEnabled (int pluginIndex, bool shouldBeEnabled,
                                           juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* plugin = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
 
         if (plugin == nullptr)
@@ -17293,6 +17518,8 @@ namespace rrs
     bool Session::setMasterBuiltinPluginEnabled (int builtinIndex, bool shouldBeEnabled,
                                                  juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* plugin = edit != nullptr
                            ? builtinEffectInList (edit->getMasterPluginList(), builtinIndex)
                            : nullptr;
@@ -17311,6 +17538,8 @@ namespace rrs
                                         bool shouldBeEnabled, juce::String& error,
                                         bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = audioClipAt (trackIndex, clipIndex);
         auto* external = clip != nullptr ? clipExternalPluginAt (*clip, pluginIndex) : nullptr;
 
@@ -17328,6 +17557,8 @@ namespace rrs
                                                int builtinIndex, bool shouldBeEnabled,
                                                juce::String& error, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* clip = audioClipAt (trackIndex, clipIndex);
         auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
         auto* plugin = list != nullptr ? builtinEffectInList (*list, builtinIndex) : nullptr;
@@ -17564,6 +17795,8 @@ namespace rrs
                                                  float value, juce::String& error,
                                                  bool joinGesture, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         error.clear();
 
         if (edit == nullptr)
@@ -17949,6 +18182,8 @@ namespace rrs
 
     bool Session::insertInstrumentPlugin (int trackIndex, const juce::PluginDescription& description)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -18123,6 +18358,8 @@ namespace rrs
 
     bool Session::setMidiInputDeviceEnabled (int index, bool enabled)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto devices = audio.deviceManager().getMidiInDevices();
 
         if (! juce::isPositiveAndBelow (index, (int) devices.size()))
@@ -18150,6 +18387,8 @@ namespace rrs
 
     bool Session::setSelectedMidiInput (const juce::String& name)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
             return false;
 
@@ -18192,6 +18431,8 @@ namespace rrs
 
     bool Session::armMidiTrack (int trackIndex, bool shouldArm)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -18310,6 +18551,8 @@ namespace rrs
 
     int Session::createMidiClip (int trackIndex, double startSeconds, double lengthSeconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return -1;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -18448,6 +18691,8 @@ namespace rrs
     int Session::addMidiNote (int trackIndex, int clipIndex, int noteNumber,
                               double startBeats, double lengthBeats, int velocity)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return -1;
         auto* midi = midiClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || midi == nullptr)
@@ -18490,6 +18735,8 @@ namespace rrs
     bool Session::moveMidiNote (int trackIndex, int clipIndex, int noteIndex,
                                 int newNoteNumber, double newStartBeats)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* midi = midiClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || midi == nullptr)
@@ -18524,6 +18771,8 @@ namespace rrs
 
     bool Session::resizeMidiNote (int trackIndex, int clipIndex, int noteIndex, double newLengthBeats)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* midi = midiClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || midi == nullptr)
@@ -18557,6 +18806,8 @@ namespace rrs
 
     bool Session::removeMidiNote (int trackIndex, int clipIndex, int noteIndex)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* midi = midiClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || midi == nullptr)
@@ -18579,6 +18830,8 @@ namespace rrs
 
     bool Session::setMidiClipLength (int trackIndex, int clipIndex, double lengthSeconds)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* midi = midiClipAt (trackIndex, clipIndex);
 
         if (edit == nullptr || midi == nullptr || lengthSeconds <= 0.0)
@@ -18644,6 +18897,8 @@ namespace rrs
 
     bool Session::loadPluginPreset (int trackIndex, int pluginIndex, const juce::String& name)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
         auto* external = track != nullptr ? externalPluginAt (*track, pluginIndex) : nullptr;
         auto* instance = external != nullptr ? external->getAudioPluginInstance() : nullptr;
@@ -18790,6 +19045,8 @@ namespace rrs
 
     bool Session::setTrackOutputToDevice (int trackIndex, const juce::String& deviceID)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -18815,6 +19072,8 @@ namespace rrs
 
     bool Session::setTrackOutputToDefault (int trackIndex)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -18915,6 +19174,8 @@ namespace rrs
 
     bool Session::addTrackToSubmix (int trackIndex, int folderIndex)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
@@ -18941,6 +19202,8 @@ namespace rrs
 
     bool Session::removeTrackFromSubmix (int trackIndex)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr || track->getParentFolderTrack() == nullptr)
@@ -19586,6 +19849,8 @@ namespace rrs
 
     void Session::beginUndoTransaction (const juce::String& transactionName)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return;
         if (edit == nullptr || undoTransactionOverrideDepth > 0)
             return;
 
@@ -20191,6 +20456,8 @@ namespace rrs
 
     bool Session::setInputTrackModel (const InputTrackModel& model)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         // FR-CAP-31: during a concert recording all channels stay on the plan's
         // tracks/mapping until Stop; editing enabled/armed/Input/mapping or the
         // track list would stop one take file and make finalize() trim the others
@@ -20582,6 +20849,8 @@ namespace rrs
     bool Session::setRoutingModel (const routing::RoutingModel& model,
                                    const juce::String& presetName)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         // FR-RTM-6: the MODEL refuses an illegal map, not the UI. Every cell is
         // re-validated here, so a headless caller that hand-built a model (a duplicate
         // `(receiver, source)`, an illegal tap/source, an off-grid level) cannot
@@ -20634,6 +20903,8 @@ namespace rrs
 
     bool Session::updateRoutingSend (const routing::Send& send, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
         {
             lastError = "Open a session first.";
@@ -20727,6 +20998,8 @@ namespace rrs
 
     bool Session::updateMonitorLevel (routing::Source source, float gainDb, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
         {
             lastError = "Open a session first.";
@@ -20875,6 +21148,8 @@ namespace rrs
 
     bool Session::applyRoutingPreset (const juce::String& name, juce::String& error)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (name == "Concert 18ch")
         {
             std::vector<int> inputNumbers;
@@ -21059,6 +21334,8 @@ namespace rrs
 
     bool Session::removeInput (int hardwareInput)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         // FR-CAP-31: during an active concert recording every channel is part of
         // the plan; removing an input would stop its channel and trim the rest.
         if (isConcertChannelLocked())
@@ -21095,6 +21372,8 @@ namespace rrs
 
     int Session::removeUnusedInputs()
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return -1;
         if (isConcertChannelLocked())
         {
             lastError = concertguard::channelLockedMessage;
@@ -21227,11 +21506,15 @@ namespace rrs
 
     void Session::setMonitoringMode (MonitoringMode mode)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return;
         setMonitoringEnabled (mode == MonitoringMode::studio);
     }
 
     void Session::setMonitorGateEnabled (bool shouldEnable)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return;
         monitorGateEnabled = shouldEnable;
 
         if (! shouldEnable)
@@ -21287,6 +21570,8 @@ namespace rrs
 
     bool Session::applyInputTrackModelToEngine()
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         // RAII: `setTrackInputMapping` below must not run the engine->model
         // reconciliation while this function iterates the model vector (it would
         // invalidate the iteration).
@@ -21667,6 +21952,8 @@ namespace rrs
 
     void Session::setMonitorLimiterEnabled (bool shouldEnable)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return;
         ensureMasterLimiterPlugin();
 
         if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
@@ -21686,6 +21973,8 @@ namespace rrs
 
     void Session::setMonitorLimiterCeilingDb (float db)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return;
         ensureMasterLimiterPlugin();
 
         if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
@@ -22176,28 +22465,6 @@ namespace rrs
         return abMeasurement != nullptr;
     }
 
-    void Session::restoreAbMeasurementMasterVolume (AbMeasurementState& state)
-    {
-        if (! state.masterVolumeNeutralised)
-            return;
-
-        state.masterVolumeNeutralised = false;
-
-        if (edit == nullptr)
-            return;
-
-        if (auto mv = edit->getMasterVolumePlugin())
-        {
-            if (mv->volParam != nullptr)
-                mv->volParam->setParameter (state.savedMasterSliderPos,
-                                            juce::dontSendNotification);
-
-            if (mv->panParam != nullptr)
-                mv->panParam->setParameter (state.savedMasterPan,
-                                            juce::dontSendNotification);
-        }
-    }
-
     void Session::restoreAbMeasurementRenderState (AbMeasurementState& state)
     {
         if (! state.renderIsolated)
@@ -22209,9 +22476,10 @@ namespace rrs
             return;
 
         // Same restore order as beginWavExport/finishWavExport: solo listening
-        // aids back, A/B monitor restored, master volume/pan restored, then the
-        // live playback context and transport rebuilt.
-        setSoloBypassForRender (state.soloBypassWasActive);
+        // aids back, A/B monitor restored, then the live playback context and
+        // transport rebuilt.
+        if (state.soloBypassLiftedForMeasurement)
+            setSoloBypassForRender (state.soloBypassWasActive);
 
         if (auto* plugin = dynamic_cast<AbReferencePlugin*> (masterAbPlugin.get()))
         {
@@ -22233,10 +22501,7 @@ namespace rrs
             abMonitorMode = ab_reference::AbMonitorMode::mix;
         }
 
-        restoreAbMeasurementMasterVolume (state);
-
-        if (state.transportContextWasAllocated || state.transportWasPlaying
-            || state.transportWasRecording)
+        if (state.transportWasPlaying || state.transportWasRecording)
         {
             OfflineRenderTransportState ts;
             ts.edit = state.transportEdit;
@@ -22246,6 +22511,53 @@ namespace rrs
             ts.positionSeconds = state.transportPositionSeconds;
             restoreTransportAfterOfflineRender (ts);
         }
+        else if (state.transportContextWasAllocated)
+        {
+            // Monitoring/graph context back without moving the stopped transport
+            // or arming a deferred restart timer (no state/dirty side effects).
+            edit->getTransport().ensureContextAllocated();
+        }
+
+        // Remove WavExport's metronome-suppression / render ephemeral traces from
+        // the Edit state and restore the unsaved-changes flag (no observable
+        // side effects from a measurement).
+        auto click = edit->state.getChildWithName (te::IDs::CLICKTRACK);
+
+        if (state.clickTrackExisted)
+        {
+            if (click.isValid())
+            {
+                if (state.clickTrackHadActiveProperty)
+                    click.setProperty (te::IDs::active, state.clickTrackActiveBefore, nullptr);
+                else
+                    click.removeProperty (te::IDs::active, nullptr);
+            }
+        }
+        else if (click.isValid())
+        {
+            edit->state.removeChild (click, nullptr);
+        }
+
+        auto transportChild = edit->state.getChildWithName (te::IDs::TRANSPORT);
+
+        if (transportChild.isValid())
+        {
+            const juce::Identifier positionId ("position");
+
+            if (state.transportHadPosition)
+                transportChild.setProperty (positionId, state.transportPositionBefore, nullptr);
+            else
+                transportChild.removeProperty (positionId, nullptr);
+        }
+
+        if (state.editHadLastSignificantChange)
+            edit->state.setProperty (te::IDs::lastSignificantChange,
+                                     state.editLastSignificantChangeBefore, nullptr);
+        else
+            edit->state.removeProperty (te::IDs::lastSignificantChange, nullptr);
+
+        if (! state.editDirtyBefore)
+            edit->resetChangedStatus();
     }
 
     void Session::resetAbSessionStateForEditReplacement()
@@ -22315,11 +22627,76 @@ namespace rrs
             || sampleRate <= 0.0)
             sampleRate = AudioEngine::defaultSampleRate;
 
+        // M2 (option A): the mix temp render is measured WITH the live static
+        // master volume/pan (no live parameter is touched); the reference is
+        // measured through the exact same static master transform, so the
+        // comparison is post-master on both sides and the matched gain (applied
+        // pre-master in the monitor plugin) equalises the monitored output.
+        // Master volume/pan automation makes that equivalence impossible: refuse
+        // BEFORE any mutation (no undo/state/dirty/parameter changes on refusal).
+        float referenceGainL = 1.0f;
+        float referenceGainR = 1.0f;
+
+        if (auto mv = edit->getMasterVolumePlugin())
+        {
+            const bool volCurve = mv->volParam != nullptr && mv->volParam->hasAutomationPoints();
+            const bool panCurve = mv->panParam != nullptr && mv->panParam->hasAutomationPoints();
+            const bool masterAutomationMode = automationModeFor (AutomationScope::master, -1)
+                                              != AutomationMode::read;
+            const bool masterRecording = isMasterAutomationRecording();
+            const bool volPoints = ! getMasterAutomation (AutomationParameter::Volume).empty();
+            const bool panPoints = ! getMasterAutomation (AutomationParameter::Pan).empty();
+
+            if (volCurve || panCurve || masterAutomationMode || masterRecording
+                || volPoints || panPoints)
+            {
+                error = lastError = "Disable master volume/pan automation before an A/B measurement.";
+                return false;
+            }
+
+            if (mv->isEnabled())
+            {
+                const float sliderPos = mv->volParam != nullptr
+                                            ? mv->volParam->getCurrentValue()
+                                            : te::decibelsToVolumeFaderPosition (0.0f);
+                const float pan = mv->panParam != nullptr
+                                      ? mv->panParam->getCurrentValue()
+                                      : 0.0f;
+                te::getGainsFromVolumeFaderPositionAndPan (sliderPos, pan, mv->getPanLaw(),
+                                                           referenceGainL, referenceGainR);
+            }
+        }
+
         const auto tempWav = juce::File::getSpecialLocation (juce::File::tempDirectory)
                                  .getChildFile ("raw-radio-studio-ab-" + juce::Uuid().toString()
                                                 + ".wav");
 
         auto state = std::make_shared<AbMeasurementState>();
+        state->referenceGainL = referenceGainL;
+        state->referenceGainR = referenceGainR;
+
+        if (edit != nullptr)
+        {
+            const auto click = edit->state.getChildWithName (te::IDs::CLICKTRACK);
+            state->clickTrackExisted = click.isValid();
+
+            if (click.isValid())
+            {
+                state->clickTrackHadActiveProperty = click.hasProperty (te::IDs::active);
+                state->clickTrackActiveBefore = click.getProperty (te::IDs::active);
+            }
+
+            const auto transportChild = edit->state.getChildWithName (te::IDs::TRANSPORT);
+            state->transportHadPosition = transportChild.isValid()
+                                          && transportChild.hasProperty (juce::Identifier ("position"));
+            state->transportPositionBefore = transportChild.isValid()
+                                                 ? transportChild.getProperty (juce::Identifier ("position"))
+                                                 : juce::var {};
+
+            state->editHadLastSignificantChange = edit->state.hasProperty (te::IDs::lastSignificantChange);
+            state->editLastSignificantChangeBefore = edit->state.getProperty (te::IDs::lastSignificantChange);
+            state->editDirtyBefore = edit->hasChangedSinceSaved();
+        }
         state->referenceFile = abReference->file;
         state->startSeconds = startSeconds;
         state->endSeconds = effectiveEnd;
@@ -22344,6 +22721,7 @@ namespace rrs
             state->transportWasRecording = transportState.wasRecording;
             state->transportPositionSeconds = transportState.positionSeconds;
             state->soloBypassWasActive = soloBypassForRender;
+            state->soloBypassLiftedForMeasurement = (! soloBypassForRender && hasSoloedTrack());
             state->abMonitorModeBefore = abMonitorMode;
             state->abReferenceSerialBefore = abReferenceSerial;
             state->renderIsolated = true;
@@ -22351,35 +22729,9 @@ namespace rrs
             clearCueMixListening();
             clearMonitoringBypass();
             stopAbForRender();
-            setSoloBypassForRender (true);
-        }
 
-        // M2: the temp mix render is measured PRE master volume/pan so it is
-        // comparable with the raw reference; the master fader/pan then applies
-        // equally to both sides in monitoring (never double-attenuating the
-        // reference). Restored on every exit path.
-        if (auto mv = edit->getMasterVolumePlugin())
-        {
-            const float neutralPos = te::decibelsToVolumeFaderPosition (0.0f);
-            const float savedPos = mv->volParam != nullptr
-                                       ? mv->volParam->getCurrentValue()
-                                       : neutralPos;
-            const float savedPan = mv->panParam != nullptr
-                                       ? mv->panParam->getCurrentValue()
-                                       : 0.0f;
-
-            if (std::abs (savedPos - neutralPos) > 1.0e-6f || std::abs (savedPan) > 1.0e-6f)
-            {
-                state->savedMasterSliderPos = savedPos;
-                state->savedMasterPan = savedPan;
-                state->masterVolumeNeutralised = true;
-
-                if (mv->volParam != nullptr)
-                    mv->volParam->setParameter (neutralPos, juce::dontSendNotification);
-
-                if (mv->panParam != nullptr)
-                    mv->panParam->setParameter (0.0f, juce::dontSendNotification);
-            }
+            if (state->soloBypassLiftedForMeasurement)
+                setSoloBypassForRender (true);
         }
 
         // Plain render (no LUFS normalisation) into the OS temp directory — never
@@ -22420,9 +22772,11 @@ namespace rrs
         const auto rate = sampleRate;
         const auto effectiveStart = startSeconds;
         const auto effectiveEndCopy = effectiveEnd;
+        const auto refGainL = referenceGainL;
+        const auto refGainR = referenceGainR;
 
         state->worker = std::thread ([this, state, done, fileName, rate, effectiveStart,
-                                      effectiveEndCopy]()
+                                      effectiveEndCopy, refGainL, refGainR]()
         {
             const auto shouldCancel = [state]
             {
@@ -22508,7 +22862,7 @@ namespace rrs
             state->progress.store (0.05f, std::memory_order_release);
 
             const auto refOutcome = measureReferenceSpan (
-                fileName, effectiveStart, effectiveEndCopy, rate,
+                fileName, effectiveStart, effectiveEndCopy, rate, refGainL, refGainR,
                 [state] (float progress)
                 {
                     state->progress.store (0.05f + 0.45f * progress,
@@ -22818,6 +23172,8 @@ namespace rrs
 
     bool Session::setInputTrimDb (int hardwareInput, float db, bool confirmPositive, bool persist)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         // SAFETY (P0): a positive input trim raises the monitor level too. Above
         // 0 dB it needs an explicit confirmation from the user.
         if (db > 0.01f && ! confirmPositive)
@@ -23406,6 +23762,8 @@ namespace rrs
 
     bool Session::renameInputTrack (int modelTrackIndex, const juce::String& name)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr)
         {
             lastError = "Open a session first.";
@@ -23471,6 +23829,8 @@ namespace rrs
 
     int Session::createTrackFromInput (int afterTrackIndex, int hardwareInput)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return -1;
         if (edit == nullptr)
         {
             lastError = "Open a session first.";
@@ -23525,6 +23885,8 @@ namespace rrs
 
     bool Session::rebuildFromRecordingJson()
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr || editFile == juce::File())
         {
             lastError = "Open the concert project first.";
@@ -24132,6 +24494,8 @@ namespace rrs
 
     bool Session::remapConcertClipsToCanonical (const std::vector<StudioProject::Channel>& channels)
     {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
         if (edit == nullptr || channels.empty())
             return false;
 
