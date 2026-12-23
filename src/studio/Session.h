@@ -820,6 +820,12 @@ namespace rrs
         bool isRoutingSavePendingForTest() const noexcept { return routingSavePending; }
         /** Runs the real autosave temp-version path (lift/restore transient states). */
         bool runAutosaveForTest();
+        /** P4-3c B1: whether a track/master meter client is currently attached. */
+        bool hasTrackMeterClientForTests (int trackIndex) const noexcept;
+        bool hasMasterMeterClientForTests() const noexcept;
+        /** P4-3c B1: force buildConcertEdit to fail after the first inserted track. */
+        static void setConcertBuildFailForTests (bool shouldFail);
+        static void clearConcertBuildFailForTests();
 #endif
 
         /** Renames a MODEL track (inline editor). Narrow on purpose: only the name

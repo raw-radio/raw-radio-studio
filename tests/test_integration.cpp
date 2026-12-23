@@ -41433,35 +41433,66 @@ TEST_CASE ("meters: track deletion paths detach and re-attach meter clients (P4-
         AudioEngine audio (false);
         Session session (audio);
         REQUIRE (session.createNew (dir.getChildFile ("MetersDelete.tracktionedit")));
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
 
         REQUIRE (session.addAudioTrack() >= 0);
         REQUIRE (session.addAudioTrack() >= 0);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        // M1: wait for the 10 Hz Session timer so the meter clients are really
+        // attached before the deletion paths run (the test must fail without the
+        // detach-before-delete fixes, not pass vacuously).
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+        REQUIRE (session.hasTrackMeterClientForTests (0));
+        REQUIRE (session.hasTrackMeterClientForTests (1));
+        REQUIRE (session.hasMasterMeterClientForTests());
         (void) session.readTrackMeter (0);
 
         // removeAudioTrack: delete a middle track, then read the remaining meters.
         REQUIRE (session.removeAudioTrack (1));
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+        REQUIRE (session.hasTrackMeterClientForTests (0));
+        REQUIRE (session.hasTrackMeterClientForTests (1));
+        REQUIRE (session.hasMasterMeterClientForTests());
         (void) session.readTrackMeter (0);
         (void) session.readTrackMeter (1);
+
+        // m1: moving a track into/out of a submix reorders tracks; meters must
+        // follow the new order immediately.
+        const int folder = session.createSubmixFolder ("Sub B1");
+        REQUIRE (folder >= 0);
+        REQUIRE (session.addTrackToSubmix (0, folder));
+        int inSubmix = -1;
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+            if (session.getTrackSubmixFolder (i) >= 0)
+            {
+                inSubmix = i;
+                break;
+            }
+        REQUIRE (inSubmix >= 0);
+        REQUIRE (session.hasTrackMeterClientForTests (inSubmix));
+        (void) session.readTrackMeter (inSubmix);
+        REQUIRE (session.removeTrackFromSubmix (inSubmix));
+        REQUIRE (session.hasTrackMeterClientForTests (0));
+        (void) session.readTrackMeter (0);
 
         // removeCueMix: delete a cue-return track, then read the remaining meters.
         const int cueIndex = session.createCueMix ("Cue B1");
         REQUIRE (cueIndex >= 0);
         const auto cueInfo = session.getCueMix (cueIndex);
         REQUIRE (cueInfo.returnTrackIndex >= 0);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+        REQUIRE (session.hasTrackMeterClientForTests (cueInfo.returnTrackIndex));
         (void) session.readTrackMeter (cueInfo.returnTrackIndex);
         REQUIRE (session.removeCueMix (cueIndex));
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        REQUIRE (session.hasTrackMeterClientForTests (0));
+        REQUIRE (session.hasMasterMeterClientForTests());
         (void) session.readTrackMeter (0);
 
         // discardNewInstrumentTrack: a failed instrument insert rolls back the
         // auto-created MIDI track; meters must still be valid afterwards.
         session.clearLastError();
         CHECK_FALSE (session.insertBuiltInInstrument (0, "not-a-real-instrument"));
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        REQUIRE (session.hasTrackMeterClientForTests (0));
+        REQUIRE (session.hasMasterMeterClientForTests());
         (void) session.readTrackMeter (0);
 
         session.close();
@@ -41489,10 +41520,70 @@ TEST_CASE ("meters: track deletion paths detach and re-attach meter clients (P4-
         request.concert = "Meters B1";
         request.roles = { "kick", "snare" };
         REQUIRE (session.beginConcertRecording (request));
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+        REQUIRE (session.hasTrackMeterClientForTests (0));
+        REQUIRE (session.hasTrackMeterClientForTests (1));
+        REQUIRE (session.hasMasterMeterClientForTests());
         (void) session.readTrackMeter (0);
         (void) session.readTrackMeter (1);
 
+        session.close();
+    }
+
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P4-3c B1: buildConcertEdit early failure must not leave attached meter
+// clients pointing at a partial Edit that openConcertSession then frees.
+TEST_CASE ("concert session: build failure leaves meters detached and close is safe (P4-3c B1)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    auto dir = scratchDirectory ("concert-build-fail");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "mic_2" }, "", true, 0.4);
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    struct BuildFailCleanup
+    {
+        BuildFailCleanup() { Session::clearConcertBuildFailForTests(); }
+        ~BuildFailCleanup() { Session::clearConcertBuildFailForTests(); }
+    } cleanup;
+
+    Session::setConcertBuildFailForTests (true);
+
+    // Read-only path (persist=false): the partial Edit stays alive, meters stay
+    // detached (metersTrackCount == -1); a later timer refresh/close is safe.
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        CHECK_FALSE (session.openConcertSession (*loaded.project, /*persist*/ false));
+        REQUIRE (session.getEdit() != nullptr);
+        CHECK (session.getNumAudioTracks() == 1);
+        CHECK_FALSE (session.hasTrackMeterClientForTests (0));
+        CHECK_FALSE (session.hasMasterMeterClientForTests());
+        (void) session.readTrackMeter (0);
+
+        // The live partial Edit may be refreshed later (timer); it must attach
+        // to the live track and close cleanly.
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+        CHECK (session.hasTrackMeterClientForTests (0));
+        CHECK (session.hasMasterMeterClientForTests());
+        (void) session.readTrackMeter (0);
+        session.close();
+        CHECK (session.getEdit() == nullptr);
+    }
+
+    // Persist path: the failure branch detaches before edit.reset().
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        CHECK_FALSE (session.openConcertSession (*loaded.project, /*persist*/ true));
+        CHECK (session.getEdit() == nullptr);
+        CHECK_FALSE (session.hasTrackMeterClientForTests (0));
+        CHECK_FALSE (session.hasMasterMeterClientForTests());
         session.close();
     }
 
