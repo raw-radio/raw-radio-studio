@@ -17721,7 +17721,8 @@ TEST_CASE ("Mastering settings: defaults, validation, numeric parse, JSON round-
     }
 
     // Strict numeric parsing: comma accepted as decimal separator, no silent
-    // clamping, no exponent/nan/inf/trailing garbage/trailing dot.
+    // clamping, no exponent/nan/inf/trailing garbage/trailing dot; locale-free
+    // (ASCII digits by hand only).
     double value = 0.0;
     CHECK (parseNumeric ("-13.5", value));
     CHECK (value == doctest::Approx (-13.5));
@@ -17733,14 +17734,57 @@ TEST_CASE ("Mastering settings: defaults, validation, numeric parse, JSON round-
     CHECK (value == doctest::Approx (0.0));
     CHECK (parseNumeric ("+0.0", value));
     CHECK (value == doctest::Approx (0.0));
+    CHECK (parseNumeric ("-0", value));
+    CHECK (value == doctest::Approx (0.0));
+
+    {
+        // Very deep fractional digits are accepted (no exponent, no locale).
+        CHECK (parseNumeric ("-0.000000000000000000000000000001", value));
+        CHECK (value <= 0.0);
+        CHECK (value > -1.0e-20);
+    }
+    {
+        // A value beyond the double range is rejected, not clamped.
+        const juce::String huge (juce::String::repeatedString ("9", 400));
+        CHECK_FALSE (parseNumeric (huge, value));
+        CHECK_FALSE (parseNumeric ("-" + huge, value));
+    }
 
     for (const char* bad : { "", "   ", "abc", "-14,", "14.", "nan", "inf", "-inf",
-                             "1e-3", "-.5", "1,2,3", "1.2,3", "-14 5", "--1", "12x" })
+                             "1e-3", "-.5", "1,2,3", "1.2,3", "-14 5", "--1", "12x",
+                             "1e", "+", "-", ".", ",", "1e3", "1..2", "1,,2" })
     {
         INFO ("input: " << bad);
         value = 123.0;
         CHECK_FALSE (parseNumeric (juce::String (bad), value));
         CHECK (value == doctest::Approx (123.0));
+    }
+
+    // Canonical stored precision: 0.1 dB grid (what the dialog displays/JSON writes).
+    {
+        auto raw = defaults;
+        raw.normaliseToLevelDb = -13.54f;
+        raw.truePeakCeilingDb = -1.54f;
+        const auto canon = canonicalize (raw);
+        CHECK (canon.normaliseToLevelDb == doctest::Approx (-13.5f));
+        CHECK (canon.truePeakCeilingDb == doctest::Approx (-1.5f));
+        raw.normaliseToLevelDb = -13.56f;
+        raw.truePeakCeilingDb = -1.56f;
+        const auto canon2 = canonicalize (raw);
+        CHECK (canon2.normaliseToLevelDb == doctest::Approx (-13.6f));
+        CHECK (canon2.truePeakCeilingDb == doctest::Approx (-1.6f));
+        CHECK_FALSE (canon2.dither);
+
+        const auto quantizedJson = toJson (raw);
+        const auto quantizedBack = fromJson (quantizedJson);
+        CHECK (quantizedBack.normaliseToLevelDb == doctest::Approx (-13.6f));
+        CHECK (quantizedBack.truePeakCeilingDb == doctest::Approx (-1.6f));
+
+        // A legacy/partial JSON with extra precision is canonicalised on read.
+        const auto legacy = fromJson ("{ \"normaliseToLevelDb\": -13.54,"
+                                      " \"truePeakCeilingDb\": -1.54 }");
+        CHECK (legacy.normaliseToLevelDb == doctest::Approx (-13.5f));
+        CHECK (legacy.truePeakCeilingDb == doctest::Approx (-1.5f));
     }
 
     // JSON round-trip: exactly five keys, dither always false.
@@ -17839,16 +17883,28 @@ TEST_CASE ("Mastering settings: defaults, validation, numeric parse, JSON round-
         CHECK (onlyTruePeak.limitTruePeak);
         CHECK (onlyTruePeak.truePeakCeilingDb == doctest::Approx (-0.5f));
 
-        // On a plain session --true-peak overrides only its own fields (limit
-        // stays stored; normalise remains false; the render is still plain).
+        // On a plain session --true-peak overrides its own fields AND turns
+        // normalisation on (UX §7.4/§10.1: the ceiling is inert without LUFS
+        // mode, and a flag must never silently do nothing). The target stays the
+        // session/default one.
         auto plainBase = base;
         plainBase.normaliseByLUFS = false;
         plainBase.limitTruePeak = false;
         const auto plainTruePeak = applyCliOverrides (plainBase, truePeak);
-        CHECK_FALSE (plainTruePeak.normaliseByLUFS);
+        CHECK (plainTruePeak.normaliseByLUFS);
         CHECK (plainTruePeak.limitTruePeak);
+        CHECK (plainTruePeak.normaliseToLevelDb == doctest::Approx (-15.0f));
         CHECK (plainTruePeak.truePeakCeilingDb == doctest::Approx (-0.5f));
-        CHECK_FALSE (plainTruePeak.isMastering());
+        CHECK (plainTruePeak.isMastering());
+
+        // --normalise-lufs alone also turns LUFS mode on (ceiling stays stored).
+        CliOverrides normaliseOnly;
+        normaliseOnly.hasNormalise = true;
+        normaliseOnly.normaliseTarget = -12.0f;
+        const auto plainNormalise = applyCliOverrides (plainBase, normaliseOnly);
+        CHECK (plainNormalise.normaliseByLUFS);
+        CHECK_FALSE (plainNormalise.limitTruePeak);
+        CHECK (plainNormalise.normaliseToLevelDb == doctest::Approx (-12.0f));
 
         CliOverrides plain;
         plain.plainRender = true;

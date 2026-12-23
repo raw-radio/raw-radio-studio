@@ -41894,6 +41894,44 @@ TEST_CASE ("mastering settings: CLI override beats session targets")
     const auto base = masteringtargets::applyCliOverrides (session.getMasteringSettings(), {});
     CHECK (masteringtargets::sameSettings (base, sessionTargets));
 
+    // M1: --true-peak on a plain session must not stay inert: it turns LUFS mode
+    // on and renders normalised to the session target with the override ceiling.
+    {
+        REQUIRE (session.setMasteringSettings (customTargets (-15.0f, -2.0f, false, false), error));
+        CHECK_FALSE (session.getMasteringSettings().normaliseByLUFS);
+        const auto plainSessionBase = session.getMasteringSettings();
+
+        masteringtargets::CliOverrides truePeakOnly;
+        truePeakOnly.hasTruePeak = true;
+        truePeakOnly.truePeakCeiling = -0.5f;
+        const auto applied = masteringtargets::applyCliOverrides (plainSessionBase,
+                                                                  truePeakOnly);
+        CHECK (applied.normaliseByLUFS);
+        CHECK (applied.limitTruePeak);
+        CHECK (applied.normaliseToLevelDb == doctest::Approx (-15.0f));
+        CHECK (applied.truePeakCeilingDb == doctest::Approx (-0.5f));
+
+        const auto truePeakDest = dir.getChildFile ("cli-true-peak-plain.wav");
+        REQUIRE (renderSessionToFile (session, truePeakDest, applied, error));
+        const auto truePeakReport = juce::JSON::parse (
+            WavExport::reportFileFor (truePeakDest).loadFileAsString());
+        const auto truePeakTargets = reportProperty (truePeakReport, "targets");
+        CHECK ((bool) reportProperty (truePeakTargets, "normaliseByLUFS"));
+        CHECK ((bool) reportProperty (truePeakTargets, "limitTruePeak"));
+        CHECK ((double) reportProperty (truePeakTargets, "normaliseToLevelDb")
+               == doctest::Approx (-15.0));
+        CHECK ((double) reportProperty (truePeakTargets, "truePeakCeilingDb")
+               == doctest::Approx (-0.5));
+        CHECK_FALSE ((bool) reportProperty (truePeakTargets, "dither"));
+
+        // The session stays plain (CLI never writes back).
+        CHECK_FALSE (session.getMasteringSettings().normaliseByLUFS);
+        CHECK (session.getMasteringSettings().limitTruePeak == false);
+
+        // Restore the baseline targets for the remaining checks.
+        REQUIRE (session.setMasteringSettings (sessionTargets, error));
+    }
+
     // --plain-render wins for the render: both modes off in the report.
     masteringtargets::CliOverrides plain;
     plain.plainRender = true;
@@ -41981,6 +42019,15 @@ TEST_CASE ("mastering settings: invalid targets refused without mutation")
     REQUIRE (storedJson.getDynamicObject() != nullptr);
     CHECK (storedJson.getDynamicObject()->getProperty ("dither").isBool());
     CHECK_FALSE ((bool) storedJson.getDynamicObject()->getProperty ("dither"));
+
+    // Stored targets are canonicalised to the dialog/JSON 0.1 dB grid (so the
+    // dialog display, dirty check and no-op equality always agree).
+    CHECK (session.setMasteringSettings (customTargets (-13.54f, -1.54f), error));
+    CHECK (session.getMasteringSettings().normaliseToLevelDb == doctest::Approx (-13.5f));
+    CHECK (session.getMasteringSettings().truePeakCeilingDb == doctest::Approx (-1.5f));
+    CHECK (session.setMasteringSettings (customTargets (-13.56f, -1.56f), error));
+    CHECK (session.getMasteringSettings().normaliseToLevelDb == doctest::Approx (-13.6f));
+    CHECK (session.getMasteringSettings().truePeakCeilingDb == doctest::Approx (-1.6f));
 
     session.close();
     dir.deleteRecursively();
@@ -42130,10 +42177,75 @@ TEST_CASE ("mastering settings: dialog states, validation, reset, cancel and acc
         CHECK (dialog.isResetButtonEnabled());
         CHECK_FALSE (dialog.isClosed());
 
+        // Lifecycle / focus / keyboard contract (headless hooks; the real window
+        // visuals are the manual checklist item [4-4]).
+        CHECK (dialog.getWantsKeyboardFocus());
+        CHECK_FALSE (dialog.isInitialFocusTakenForTests());   // no desktop peer yet
+        CHECK (dialog.isFocusOrderSpecifiedForTests());
+        CHECK_FALSE (dialog.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)));
+        CHECK_FALSE (dialog.isClosed());
+        CHECK_FALSE (dialog.keyPressed (juce::KeyPress (juce::KeyPress::tabKey)));
+
         // No-change OK: closes without callback or transaction.
         CHECK (dialog.pressOk());
         CHECK (dialog.isClosed());
         CHECK (accepts == 0);
+    }
+
+    // launch() is a no-op without a desktop peer (headless tests call the
+    // Session API / construct the dialog directly).
+    {
+        int accepts = 0;
+        MasteringSettingsDialog::launch (nullptr, defaultMastering(),
+                                         [&] (const WavExportMastering&, juce::String&)
+                                         {
+                                             ++accepts;
+                                             return true;
+                                         });
+        juce::Component peerless;
+        MasteringSettingsDialog::launch (&peerless, defaultMastering(),
+                                         [&] (const WavExportMastering&, juce::String&)
+                                         {
+                                             ++accepts;
+                                             return true;
+                                         });
+        CHECK (accepts == 0);
+    }
+
+    // Display-precision contract: the dialog shows/compares on the 0.1 grid;
+    // typing a value that rounds to the stored one is a no-change (no callback),
+    // while a value that differs on the grid is saved as the rounded value.
+    {
+        int accepts = 0;
+        WavExportMastering accepted;
+        MasteringSettingsDialog dialog (customTargets (-15.0f, -2.0f),
+                                        [&] (const WavExportMastering& targets, juce::String&)
+                                        {
+                                            ++accepts;
+                                            accepted = targets;
+                                            return true;
+                                        });
+        CHECK (dialog.getTargetText() == "-15.0");
+        CHECK (dialog.getPhase() == masteringui::DialogPhase::defaults);
+        dialog.setTargetText ("-15.04");
+        CHECK (dialog.getPhase() == masteringui::DialogPhase::defaults);
+        CHECK (dialog.pressOk());
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 0);   // no-change: no transaction/status
+
+        int accepts2 = 0;
+        MasteringSettingsDialog dialog2 (customTargets (-15.0f, -2.0f),
+                                         [&] (const WavExportMastering& targets, juce::String&)
+                                         {
+                                             ++accepts2;
+                                             accepted = targets;
+                                             return true;
+                                         });
+        dialog2.setTargetText ("-15.06");
+        CHECK (dialog2.getPhase() == masteringui::DialogPhase::dirty);
+        CHECK (dialog2.pressOk());
+        CHECK (accepts2 == 1);
+        CHECK (accepted.normaliseToLevelDb == doctest::Approx (-15.1f));
     }
 
     // Dirty text, comma decimal and Enter key -> callback with parsed values.
@@ -42376,4 +42488,66 @@ TEST_CASE ("mastering settings: dialog states, validation, reset, cancel and acc
         CHECK (masteringui::savedStatusText (targets)
                == "Mastering: plain render (normalise off)");
     }
+}
+
+TEST_CASE ("mastering settings: failed save rolls back targets without undo/redo debris")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-save-fail");
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("SaveFail.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+
+    juce::String error;
+    const auto baseline = customTargets (-15.0f, -2.0f);
+    REQUIRE (session.setMasteringSettings (baseline, error));
+    INFO (error.toStdString());
+    const auto baselineJson = session.getEdit()->state.getProperty ("rrsMasteringTargets").toString();
+    const auto undoBefore = session.getUndoDescription();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto dirtyBefore = session.hasUnsavedChanges();
+    const auto canRedoBefore = session.canRedo();
+    CHECK (undoBefore == "Mastering settings");
+    CHECK_FALSE (dirtyBefore);
+    CHECK_FALSE (canRedoBefore);
+
+    // Make the session path a non-empty directory: `moveFileTo` cannot replace it
+    // (the old file is gone and the target is not a writable file). `saveInternal
+    // (false)` reports it without attempting a modal alert in headless runs.
+    REQUIRE (editFile.deleteFile());
+    REQUIRE (editFile.createDirectory());
+    REQUIRE (editFile.getChildFile ("keep").replaceWithText ("x"));
+
+    const auto failedTargets = customTargets (-14.0f, -1.5f);
+    error.clear();
+    CHECK_FALSE (session.setMasteringSettings (failedTargets, error));
+    INFO (error.toStdString());
+    CHECK (error.isNotEmpty());
+    CHECK (error.containsIgnoreCase ("save"));
+    CHECK (session.getLastError() == error);
+
+    // State rolled back: previous targets, property, dirty flag, undo/redo stack.
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), baseline));
+    CHECK (session.getEdit()->state.getProperty ("rrsMasteringTargets").toString()
+           == baselineJson);
+    CHECK (session.hasUnsavedChanges() == dirtyBefore);
+    CHECK (session.canUndo());
+    CHECK (session.getUndoDescription() == undoBefore);
+    CHECK (session.canRedo() == canRedoBefore);
+    CHECK_FALSE (session.redo());   // the failed step never landed on the redo stack
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), baseline));
+    CHECK (session.getSaveInvocationCountForTest() > savesBefore);   // the attempt ran
+
+    // A normal save works again once the path is valid (rollback left no debris).
+    REQUIRE (editFile.deleteRecursively());
+    error.clear();
+    CHECK (session.setMasteringSettings (failedTargets, error));
+    INFO (error.toStdString());
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), failedTargets));
+    CHECK_FALSE (session.hasUnsavedChanges());
+
+    session.close();
+    dir.deleteRecursively();
 }

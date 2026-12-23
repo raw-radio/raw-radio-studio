@@ -2569,17 +2569,28 @@ namespace rrs
             return;
 
         juce::Component::SafePointer<MainComponent> safe (this);
+        const int serialAtOpen = session.getSessionSerial();
+
         MasteringSettingsDialog::launch (
             this, masteringForSession (session),
-            [safe] (const WavExportMastering& targets, juce::String& error) -> bool
+            [safe, serialAtOpen] (const WavExportMastering& targets, juce::String& error) -> bool
             {
                 auto* self = safe.getComponent();
 
-                if (self == nullptr || self->session.getEdit() == nullptr)
+                if (self == nullptr)
+                    return false;
+
+                if (self->session.getEdit() == nullptr)
                 {
                     error = tr (TextKey::Common_NoOpenSession);
                     return false;
                 }
+
+                // The modal dialog is tied to the session it was opened for: if
+                // the session was replaced while it was open, drop the edit
+                // quietly (never apply targets to another session).
+                if (self->session.getSessionSerial() != serialAtOpen)
+                    return true;
 
                 if (! self->session.setMasteringSettings (targets, error))
                 {

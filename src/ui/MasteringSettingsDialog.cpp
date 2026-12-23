@@ -430,7 +430,9 @@ namespace rrs
             out.truePeakCeilingDb = ceiling;
         }
 
-        return out;
+        // Match the stored/JSON canonical grid (0.1 dB) so the status text and
+        // the Session save agree with what the dialog displays.
+        return masteringtargets::canonicalize (out);
     }
 
     void MasteringSettingsDialog::accept()
@@ -583,8 +585,20 @@ namespace rrs
         if (! ok)
             return masteringui::DialogPhase::dirty;
 
-        return masteringui::masteringTargetsEqual (stored, current)
+        return masteringui::masteringTargetsEqual (
+                   stored, masteringtargets::canonicalize (current))
                    ? masteringui::DialogPhase::defaults
                    : masteringui::DialogPhase::dirty;
+    }
+
+    bool MasteringSettingsDialog::isFocusOrderSpecifiedForTests() const
+    {
+        return normaliseToggle.getExplicitFocusOrder() == 1
+               && targetEditor.getExplicitFocusOrder() == 2
+               && ceilingToggle.getExplicitFocusOrder() == 3
+               && ceilingEditor.getExplicitFocusOrder() == 4
+               && resetButton.getExplicitFocusOrder() == 5
+               && cancelButton.getExplicitFocusOrder() == 6
+               && okButton.getExplicitFocusOrder() == 7;
     }
 }

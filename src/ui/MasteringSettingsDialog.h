@@ -69,6 +69,7 @@ namespace rrs
         bool isOkButtonEnabled() const { return okButton.isEnabled(); }
         bool isCancelButtonEnabled() const { return cancelButton.isEnabled(); }
         MessageKind getMessageKind() const noexcept { return messageKind; }
+        bool isFocusOrderSpecifiedForTests() const;
         juce::String getMessageText() const { return messageLabel.getText(); }
         bool isMessageError() const noexcept { return messageIsError; }
         masteringui::DialogPhase getPhase() const;

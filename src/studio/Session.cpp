@@ -3869,12 +3869,19 @@ namespace rrs
             return false;
         }
 
+        // Stored targets are canonicalised to the dialog/JSON precision (0.1 dB),
+        // so the dialog display, the equality check (no-op) and the property
+        // always agree. CLI overrides never go through this step (the report
+        // records the exact override value that was rendered).
+        settings = masteringtargets::canonicalize (settings);
+
         if (masteringtargets::sameSettings (getMasteringSettings(), settings))
         {
             clearLastError();
             return true;   // no change: no transaction, no save
         }
 
+        const bool wasDirty = edit->hasChangedSinceSaved();
         const auto previous = edit->state.getProperty (idMasteringTargets);
 
         beginUndoTransaction ("Mastering settings");
@@ -3882,21 +3889,30 @@ namespace rrs
                                  masteringtargets::toJson (settings),
                                  &edit->getUndoManager());
 
-        if (! save())
-        {
-            // Roll the property back and drop the failed step when possible.
-            if (edit->getUndoManager().canUndo()
-                && edit->getUndoManager().getUndoDescription() == "Mastering settings")
-            {
-                edit->getUndoManager().undo();
-            }
-            else
-            {
-                edit->state.setProperty (idMasteringTargets, previous, nullptr);
-            }
+        // Write without a modal: success requires BOTH the file to exist AND the
+        // Edit to be marked clean afterwards (a failed temp-file rename leaves the
+        // old file in place and the Edit dirty, which `save()` alone cannot see).
+        bool saved = saveInternal (/*warnOfFailure*/ false);
 
-            error = lastError.isNotEmpty() ? lastError
-                                           : juce::String ("Could not save the session.");
+        if (saved && edit->hasChangedSinceSaved())
+            saved = false;
+
+        if (! saved)
+        {
+            // Roll back ONLY this transaction: removes the failed step from the
+            // undo history and never leaves it on the redo stack (a redo must not
+            // be able to apply targets that were never written).
+            const bool rolledBack = edit->getUndoManager().undoCurrentTransactionOnly();
+
+            if (! rolledBack)
+                edit->state.setProperty (idMasteringTargets, previous, nullptr);
+
+            if (! wasDirty)
+                edit->resetChangedStatus();
+
+            error = lastError.isNotEmpty()
+                        ? lastError
+                        : "Could not save the session: " + editFile.getFullPathName();
             lastError = error;
             return false;
         }

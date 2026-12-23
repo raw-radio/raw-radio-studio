@@ -16,12 +16,8 @@
 
 #include <juce_core/juce_core.h>
 
-#include <cerrno>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <string>
 
 namespace rrs
 {
@@ -100,93 +96,99 @@ namespace rrs
 
         /** Strict ASCII decimal parser used by the dialog editors: trims, accepts
             `,` as the decimal separator, requires at least one digit before/after
-            a decimal point, rejects exponent/`nan`/`inf`/trailing garbage. Returns
-            the parsed finite value WITHOUT range clamping (the caller validates
-            the range so an out-of-range entry is an explicit error). */
+            a decimal point, rejects exponent/`nan`/`inf`/trailing garbage.
+            Locale-independent: parses digits by hand (never `strtod`/the global
+            locale decimal point). Returns the parsed finite value WITHOUT range
+            clamping (the caller validates the range so out-of-range input is an
+            explicit error); a value that overflows a double is rejected. */
         inline bool parseNumeric (const juce::String& text, double& out)
         {
             const auto trimmed = text.trim();
+            const auto length = (size_t) trimmed.length();
 
-            if (trimmed.isEmpty())
+            if (length == 0)
                 return false;
-
-            std::string bytes;
-            int separators = 0;
-
-            for (int i = 0; i < trimmed.length(); ++i)
-            {
-                const auto c = trimmed[i];
-
-                if (c == ',' || c == '.')
-                {
-                    ++separators;
-
-                    if (separators > 1)
-                        return false;
-
-                    bytes.push_back ('.');
-                }
-                else
-                {
-                    bytes.push_back ((char) c);
-                }
-            }
 
             size_t index = 0;
+            bool negative = false;
 
-            if (index < bytes.size() && (bytes[index] == '+' || bytes[index] == '-'))
-                ++index;
-
-            bool digitBeforeDot = false;
-            bool digitAfterDot = false;
-            bool sawDot = false;
-            bool anyDigit = false;
-
-            for (; index < bytes.size(); ++index)
+            if (index < length && (trimmed[(int) index] == '+' || trimmed[(int) index] == '-'))
             {
-                const auto c = bytes[index];
-
-                if (c >= '0' && c <= '9')
-                {
-                    anyDigit = true;
-
-                    if (sawDot)
-                        digitAfterDot = true;
-                    else
-                        digitBeforeDot = true;
-                }
-                else if (c == '.' && ! sawDot)
-                {
-                    sawDot = true;
-                }
-                else
-                {
-                    return false;
-                }
+                negative = trimmed[(int) index] == '-';
+                ++index;
             }
 
-            if (! anyDigit)
+            const auto isAsciiDigit = [] (juce::juce_wchar c)
+            {
+                return c >= '0' && c <= '9';
+            };
+
+            bool sawIntDigit = false;
+            double value = 0.0;
+
+            while (index < length && isAsciiDigit (trimmed[(int) index]))
+            {
+                sawIntDigit = true;
+                value = value * 10.0 + (double) ((int) trimmed[(int) index] - '0');
+
+                if (! std::isfinite (value))
+                    return false;
+
+                ++index;
+            }
+
+            if (! sawIntDigit)
                 return false;
 
-            if (sawDot && (! digitBeforeDot || ! digitAfterDot))
+            if (index < length && (trimmed[(int) index] == '.' || trimmed[(int) index] == ','))
+            {
+                ++index;
+                bool sawFracDigit = false;
+                double place = 0.1;
+
+                while (index < length && isAsciiDigit (trimmed[(int) index]))
+                {
+                    sawFracDigit = true;
+                    value += (double) ((int) trimmed[(int) index] - '0') * place;
+                    place *= 0.1;
+                    ++index;
+                }
+
+                if (! sawFracDigit)
+                    return false;
+            }
+
+            if (index != length || ! std::isfinite (value))
                 return false;
 
-            char* end = nullptr;
-            errno = 0;
-            const double value = std::strtod (bytes.c_str(), &end);
-
-            if (end == bytes.c_str() || *end != '\0' || errno == ERANGE
-                || ! std::isfinite (value))
-                return false;
-
-            out = value;
+            out = negative ? -value : value;
             return true;
         }
 
-        /** Canonical JSON string for the `rrsMasteringTargets` root property:
-            exactly five keys, `dither` always false (R6-9). */
-        inline juce::String toJson (const WavExportMastering& settings)
+        /** Rounds a stored target to the dialog/JSON display precision (0.1 dB). */
+        inline float quantizeValue (float value) noexcept
         {
+            return (float) (std::round ((double) value * 10.0) / 10.0);
+        }
+
+        /** Canonical stored form: the two numbers on the 0.1 dB grid (what the
+            dialog displays and what `rrsMasteringTargets` writes), dither false.
+            CLI overrides are NOT passed through this (a CLI render uses the exact
+            value the operator gave and the report records that exact value). */
+        inline WavExportMastering canonicalize (WavExportMastering settings) noexcept
+        {
+            settings.normaliseToLevelDb = quantizeValue (settings.normaliseToLevelDb);
+            settings.truePeakCeilingDb = quantizeValue (settings.truePeakCeilingDb);
+            settings.dither = false;
+            return settings;
+        }
+
+        /** Canonical JSON string for the `rrsMasteringTargets` root property:
+            exactly five keys, values on the 0.1 dB grid, `dither` always false
+            (R6-9). */
+        inline juce::String toJson (const WavExportMastering& settingsIn)
+        {
+            const auto settings = canonicalize (settingsIn);
             juce::DynamicObject::Ptr object (new juce::DynamicObject());
             object->setProperty (jsonKeyNormaliseByLUFS, settings.normaliseByLUFS);
             object->setProperty (jsonKeyNormaliseToLevelDb,
@@ -246,8 +248,7 @@ namespace rrs
             result.truePeakCeilingDb = readNumber (jsonKeyTruePeakCeilingDb,
                                                    minCeilingDb, maxCeilingDb,
                                                    result.truePeakCeilingDb);
-            result.dither = false;
-            return result;
+            return canonicalize (result);
         }
 
         /** Bit-tolerant equality of the stored fields (`dither` is never compared:
@@ -269,9 +270,11 @@ namespace rrs
             return out;
         }
 
-        /** CLI overrides for one render (P4-4, decision 1): each flag overrides
-            only its own fields; `--plain-render` clears both modes. Nothing is
-            written back into the session. */
+        /** CLI overrides for one render (P4-4, UX §7.4/§10.1): each flag overrides
+            only its own fields; `--plain-render` clears both modes. Both
+            `--normalise-lufs` and `--true-peak` enable LUFS mode (the ceiling is
+            inert without normalisation, so `--true-peak` on a plain session must
+            not silently do nothing). Nothing is written back into the session. */
         struct CliOverrides
         {
             bool plainRender = false;
@@ -303,6 +306,10 @@ namespace rrs
 
             if (cli.hasTruePeak)
             {
+                // Canon (UX §10.1): the ceiling only acts in LUFS mode, so
+                // --true-peak also turns normalisation on (the target stays the
+                // session/default one).
+                base.normaliseByLUFS = true;
                 base.limitTruePeak = true;
                 base.truePeakCeilingDb = cli.truePeakCeiling;
             }
