@@ -31,6 +31,7 @@
 #include "ui/LiveTakeThumbnails.h"
 #include "ui/MeterBallistics.h"
 #include "ui/MixerPanel.h"
+#include "ui/ReferenceAbPanel.h"
 #include "ui/PianoRollPanel.h"
 #include "ui/InputsTracksPanel.h"
 #include "ui/EditActionLock.h"
@@ -456,6 +457,12 @@ namespace rrs
             recording/monitoring, master during playback, collapsed when idle. */
         MeterPanel meterPanel { session };
         MixerPanel mixerPanel { session };
+        /** P4-3c: compact reference A/B bar (56 px) above the bottom panel.
+            Deliberately NOT part of MixerPanel (220 px budget untouched) and NOT
+            in `editlock::lockedPanels` — it owns the measurement lock and keeps
+            Cancel active; foreign exports reach it via `setExportBusy`. */
+        ReferenceAbPanel referencePanel { session };
+        bool abBarHasRoom = false;
 
         /** Compact Audacity-style IN/OUT meters in the transport row (always on);
             the big right-hand MeterPanel is opt-in via the Layout menu. */
@@ -495,6 +502,9 @@ namespace rrs
         int savedFxWindowY = -1;
         bool fxWindowGeometryInitialised = false;
         void layoutFxPanel();
+        /** P4-3c: reference A/B panel actions (file dialog + default load). */
+        void loadDefaultAbReference();
+        void chooseAbReference();
         void fxPanelResizeRequested (int x, int y, int width, int height, bool isFinal,
                                      bool cancelled);
         void persistFxWindowGeometry();

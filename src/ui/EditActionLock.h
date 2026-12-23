@@ -14,6 +14,11 @@
 //     insert/remove/parameter edits + save) - see `lockedPanels`;
 //   * the timeline, mixer, device panel and the transport controls are disabled too.
 //
+// EXCEPTION (P4-3c): `ReferenceAbPanel` is deliberately NOT in `lockedPanels`.
+// It owns the A/B measurement lock itself and must keep `Cancel` clickable while
+// `isEditLockedByAbMeasurement()` is true; foreign offline renders reach it via
+// `setExportBusy(...)` (it is inert for those, values stay visible).
+//
 // The decision is a pure function so it is unit-tested (the GUI components are not
 // part of any test binary) and every call site shares ONE definition:
 //

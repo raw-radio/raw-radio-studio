@@ -150,6 +150,15 @@ namespace rrs
         }
 
        #if RRS_STUDIO_TEST_HOOKS
+        namespace concert_build_test_hooks
+        {
+            std::atomic<bool>& failFlag() noexcept
+            {
+                static std::atomic<bool> flag { false };
+                return flag;
+            }
+        }
+
         namespace ab_test_hooks
         {
             std::mutex& mutex()
@@ -2546,6 +2555,9 @@ namespace rrs
         // holds a reference into the tracks vector).
         // C3: a track deletion destroys its plugins; drop any in-window editor first.
         releaseEmbeddedEditor();
+        // B1: detach meter clients before the track (and its LevelMeasurer) is
+        // destroyed; configureTracks() below re-attaches to the remaining tracks.
+        detachMeters();
         edit->deleteTrack (track);
 
         // Reconcile against the ENGINE (the review's note: the sync may ADOPT rows and
@@ -2680,7 +2692,13 @@ namespace rrs
                 return false;
 
             if (! buildConcertEdit (project))
+            {
+                // B1: the partial Edit stays alive on this read-only path; keep
+                // the meters detached (metersTrackCount == -1) so no stale client
+                // can outlive a later refresh/close.
+                detachMeters();
                 return false;
+            }
 
             setMasterGainDb (0.0f);
         }
@@ -2715,6 +2733,8 @@ namespace rrs
 
                 if (! buildConcertEdit (project))
                 {
+                    // B1: detach before the partial Edit (and its measurers) is freed.
+                    detachMeters();
                     resetAbSessionStateForEditReplacement();
                     masterLimiterPlugin = nullptr;
                     masterLoudnessPlugin = nullptr;
@@ -2834,6 +2854,14 @@ namespace rrs
     {
         resetCueListenStateForEditReplacement();
 
+        // P4-3c (LevelMeasurer UAF): `createOrOpenEdit` already attached the
+        // track meter client to the default track that `createEmptyEdit` added.
+        // That track is deleted below, so detach the clients FIRST — otherwise
+        // `trackMeters` keeps a dangling `LevelMeasurer*` (the imported track
+        // count is still 1, so `refreshMetersIfNeeded` would not re-attach) and
+        // `Session::close()`/meter reads touch freed memory.
+        detachMeters();
+
         // `createEmptyEdit` adds one default (input) track. A concert session is
         // playback-only, so start from an empty track list.
         for (auto* track : te::getAudioTracks (*edit))
@@ -2847,8 +2875,18 @@ namespace rrs
             if (track == nullptr)
             {
                 lastError = "Could not create a track for channel \"" + channel.role + "\".";
+                // B1: keep meters detached; the caller either resets the Edit or
+                // leaves it live with metersTrackCount == -1 (safe to refresh later).
                 return false;
             }
+
+           #if RRS_STUDIO_TEST_HOOKS
+            if (concert_build_test_hooks::failFlag().load (std::memory_order_acquire))
+            {
+                lastError = "Forced concert build failure (test hook).";
+                return false;
+            }
+           #endif
 
             // Playback-only: no hardware input, never armable/input-mappable.
             // The channel index is the stable identity (cm roles may repeat and
@@ -2867,6 +2905,7 @@ namespace rrs
             if (clip == nullptr)
             {
                 lastError = "Could not reference the channel audio:\n" + channel.file.getFullPathName();
+                // B1: meters stay detached (see track == nullptr above).
                 return false;
             }
 
@@ -2926,6 +2965,9 @@ namespace rrs
             }
         }
 
+        // Re-attach the meters to the imported tracks (detachMeters above reset
+        // the track-count cache, so this builds fresh clients for the new tracks).
+        refreshMetersIfNeeded();
         edit->restartPlayback();
         return true;
     }
@@ -8885,6 +8927,10 @@ namespace rrs
 
         setMasterGainDb (0.0f);
 
+        // B1: createOrOpenEdit() attached the meter client to the default track;
+        // detach before deleting it (configureTracks() below re-attaches).
+        detachMeters();
+
         // One mono input track per channel, in channel order. Track order IS the
         // channel identity (the namer maps track index -> channel index).
         for (auto* track : te::getAudioTracks (*edit))
@@ -8898,6 +8944,7 @@ namespace rrs
             if (track == nullptr)
             {
                 lastError = "Could not create the track for channel \"" + channel.role + "\".";
+                detachMeters();
                 resetAbSessionStateForEditReplacement();
                 masterLimiterPlugin = nullptr;
                 masterLoudnessPlugin = nullptr;
@@ -18190,7 +18237,11 @@ namespace rrs
             return;
 
         if (auto* track = getTrack (trackIndex))
+        {
+            detachMeters();
             edit->deleteTrack (track);
+            refreshMetersIfNeeded();
+        }
 
         // A rolled-back insert leaves the model row it declared behind: drop it by
         // identity (never an unbound row), so the panel does not show a track the
@@ -19222,6 +19273,9 @@ namespace rrs
 
         te::Track::Ptr trackPtr (track);
         edit->moveTrack (trackPtr, te::TrackInsertPoint (folders[folderIndex]->itemID, {}));
+        // m1: moving a track changes the track order; re-bind the meter clients
+        // immediately so readTrackMeter never reads another track's meter.
+        refreshMetersIfNeeded();
 
         commitStructural();
         clearLastError();
@@ -19242,6 +19296,8 @@ namespace rrs
 
         te::Track::Ptr trackPtr (track);
         edit->moveTrack (trackPtr, te::TrackInsertPoint::getEndOfTracks (*edit));
+        // m1: track order changed — re-bind the meter clients now.
+        refreshMetersIfNeeded();
 
         commitStructural();
         clearLastError();
@@ -19347,7 +19403,9 @@ namespace rrs
         // host an embedded FX editor — drop it before the track (and plugins) go.
         releaseEmbeddedEditor();
         beginUndoTransaction ("Remove bus");
+        detachMeters();
         edit->deleteTrack (returns[(size_t) cueIndex].track);
+        refreshMetersIfNeeded();
         commitStructural();
         clearLastError();
         return true;
@@ -23057,6 +23115,28 @@ namespace rrs
     }
 
    #if RRS_STUDIO_TEST_HOOKS
+    bool Session::hasTrackMeterClientForTests (int trackIndex) const noexcept
+    {
+        return juce::isPositiveAndBelow (trackIndex, (int) trackMeters.size())
+               && trackMeters[(size_t) trackIndex] != nullptr
+               && trackMeters[(size_t) trackIndex]->measurer != nullptr;
+    }
+
+    bool Session::hasMasterMeterClientForTests() const noexcept
+    {
+        return masterMeter != nullptr && masterMeter->measurer != nullptr;
+    }
+
+    void Session::setConcertBuildFailForTests (bool shouldFail)
+    {
+        concert_build_test_hooks::failFlag().store (shouldFail, std::memory_order_release);
+    }
+
+    void Session::clearConcertBuildFailForTests()
+    {
+        concert_build_test_hooks::failFlag().store (false, std::memory_order_release);
+    }
+
     void Session::setAbMeasurementTestDelayMsForTests (int totalDelayMs)
     {
         const std::lock_guard<std::mutex> lock (ab_test_hooks::mutex());
@@ -24943,15 +25023,48 @@ namespace rrs
     // we read+clear them on the UI timer (never the audio thread).
     void Session::detachMeters()
     {
+        // B1 defensive: only call removeClient on a measurer that still belongs
+        // to a live track/master plugin. If a path ever freed a plugin before
+        // detaching, the old pointer is dangling and must not be dereferenced.
+        const auto isLiveTrackMeasurer = [this] (const te::LevelMeasurer* measurer)
+        {
+            if (edit == nullptr || measurer == nullptr)
+                return false;
+
+            for (auto* track : te::getAudioTracks (*edit))
+            {
+                auto* plugin = track != nullptr ? track->getLevelMeterPlugin() : nullptr;
+
+                if (plugin != nullptr && &plugin->measurer == measurer)
+                    return true;
+            }
+
+            return false;
+        };
+
         for (auto& meter : trackMeters)
-            if (meter != nullptr && meter->measurer != nullptr)
+            if (meter != nullptr && meter->measurer != nullptr
+                && isLiveTrackMeasurer (meter->measurer))
                 meter->measurer->removeClient (meter->client);
 
         trackMeters.clear();
         metersTrackCount = -1;
 
         if (masterMeter != nullptr && masterMeter->measurer != nullptr)
-            masterMeter->measurer->removeClient (masterMeter->client);
+        {
+            bool masterLive = false;
+
+            if (edit != nullptr && masterMeterPlugin != nullptr)
+                for (auto p : edit->getMasterPluginList().getPlugins())
+                    if (p == masterMeterPlugin)
+                    {
+                        masterLive = (&masterMeterPlugin->measurer == masterMeter->measurer);
+                        break;
+                    }
+
+            if (masterLive)
+                masterMeter->measurer->removeClient (masterMeter->client);
+        }
 
         masterMeter.reset();
         masterMeterPlugin = nullptr;
@@ -25110,6 +25223,56 @@ namespace rrs
         return true;
     }
 
+    bool Session::metersMatchCurrentTracks() const
+    {
+        if (edit == nullptr)
+            return metersTrackCount == -1 && trackMeters.empty();
+
+        const auto tracks = te::getAudioTracks (*edit);
+
+        if ((int) tracks.size() != metersTrackCount
+            || trackMeters.size() != (size_t) tracks.size())
+            return false;
+
+        for (int i = 0; i < tracks.size(); ++i)
+        {
+            auto* plugin = tracks[i] != nullptr ? tracks[i]->getLevelMeterPlugin() : nullptr;
+            const auto& meter = trackMeters[(size_t) i];
+
+            if (plugin == nullptr)
+            {
+                if (meter != nullptr)
+                    return false;
+            }
+            else if (meter == nullptr || meter->measurer != &plugin->measurer)
+            {
+                return false;
+            }
+        }
+
+        // m2: the master meter client must belong to the current master meter
+        // plugin (protected system insert; never removed without detachMeters).
+        if (masterMeter != nullptr)
+        {
+            if (masterMeterPlugin == nullptr)
+                return false;
+
+            bool present = false;
+
+            for (auto p : edit->getMasterPluginList().getPlugins())
+                if (p == masterMeterPlugin)
+                {
+                    present = true;
+                    break;
+                }
+
+            if (! present || masterMeter->measurer != &masterMeterPlugin->measurer)
+                return false;
+        }
+
+        return true;
+    }
+
     void Session::refreshMetersIfNeeded()
     {
         if (edit == nullptr)
@@ -25120,7 +25283,7 @@ namespace rrs
             return;
         }
 
-        if ((int) te::getAudioTracks (*edit).size() != metersTrackCount)
+        if (! metersMatchCurrentTracks())
             attachMeters();
         else
             // Self-heal: the master client is (re)created on the session tick, so a

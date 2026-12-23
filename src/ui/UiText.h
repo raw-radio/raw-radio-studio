@@ -901,7 +901,45 @@
     X(Auto_MasterPluginNoWrite) \
     X(Auto_FxViewEditor) \
     X(Auto_FxViewAutomation) \
-    X(Auto_FxParamsEmpty)
+    X(Auto_FxParamsEmpty) \
+    X(Ab_Badge) \
+    X(Ab_BadgeTip) \
+    X(Ab_SourceMaster) \
+    X(Ab_SourceMix) \
+    X(Ab_SourceUser) \
+    X(Ab_LoadDefault) \
+    X(Ab_LoadDefaultTip) \
+    X(Ab_NoProjectTip) \
+    X(Ab_Choose) \
+    X(Ab_ChooseEmpty) \
+    X(Ab_ChooseTip) \
+    X(Ab_ChooseTitle) \
+    X(Ab_ScopeSession) \
+    X(Ab_ScopeSelection) \
+    X(Ab_ScopeTip) \
+    X(Ab_ToggleMix) \
+    X(Ab_ToggleRef) \
+    X(Ab_ToggleTip) \
+    X(Ab_Measure) \
+    X(Ab_MeasureTip) \
+    X(Ab_CancelTip) \
+    X(Ab_Clear) \
+    X(Ab_ClearTip) \
+    X(Ab_EmptyHint) \
+    X(Ab_NotMeasured) \
+    X(Ab_Meta) \
+    X(Ab_MeasuredLine) \
+    X(Ab_DeltasLine) \
+    X(Ab_DeltasTip) \
+    X(Ab_Measuring) \
+    X(Ab_Cancelling) \
+    X(Ab_Failed) \
+    X(Ab_LoadFailed) \
+    X(Ab_LoadedStatus) \
+    X(Ab_ClearedStatus) \
+    X(Ab_MeasuredStatus) \
+    X(Ab_CancelledStatus) \
+    X(Ab_ProvTip)
 
 namespace rrs
 {
