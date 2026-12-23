@@ -40249,6 +40249,94 @@ TEST_CASE ("A/B reference: master gain/pan does not skew comparison or double-at
 
     REQUIRE (session.setMasterPan (0.0f));
 
+    // --- asymmetric stereo + pan: the reference receives the SAME L/R gains --
+    {
+        // We need our own Edit so the asymmetric mix can be imported.
+        const auto asymMix = dir.getChildFile ("asym-mix.wav");
+        const auto asymRef = dir.getChildFile ("asym-ref.wav");
+        const auto writeAsym = [] (const juce::File& file)
+        {
+            file.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            auto writer = wav.createWriterFor (stream,
+                juce::AudioFormatWriterOptions{}
+                    .withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (24));
+            if (writer == nullptr)
+                return false;
+            const int n = 48000;
+            juce::AudioBuffer<float> buffer (2, n);
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = (double) i / 48000.0;
+                buffer.setSample (0, i, 0.15f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 330.0 * t));
+                buffer.setSample (1, i, 0.65f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 770.0 * t));
+            }
+            const bool ok = writer->writeFromAudioSampleBuffer (buffer, 0, n);
+            writer.reset();
+            return ok;
+        };
+        REQUIRE (writeAsym (asymMix));
+        REQUIRE (writeAsym (asymRef));
+
+        Session asymSession (audio);
+        REQUIRE (asymSession.createNew (dir.getChildFile ("AbM2Asym.tracktionedit")));
+        REQUIRE (asymSession.importAudioFile (asymMix));
+        juce::String asymError;
+        REQUIRE (asymSession.loadAbReference (asymRef, asymError));
+        REQUIRE (asymSession.setMasterGainDb (-3.0f));
+        REQUIRE (asymSession.setMasterPan (-0.6f));
+        REQUIRE (asymSession.save());
+
+        auto* asymMv = asymSession.getEdit()->getMasterVolumePlugin().get();
+        REQUIRE (asymMv != nullptr);
+        const auto beforeVol = (double) asymMv->getVolumeDb();
+        const auto beforePan = asymMv->getPan();
+        const auto undoBefore = asymSession.getUndoDescription();
+
+        juce::String startError, doneError;
+        REQUIRE (runAbMeasurement (asymSession, 0.0, 1.0, startError, doneError));
+        INFO (doneError.toStdString());
+        const auto asymComparison = asymSession.getAbComparison();
+        REQUIRE (asymComparison.valid);
+        INFO ("asymmetric stereo pan -0.6: deltaLufs=" << asymComparison.deltaLufs
+                                                       << " matched=" << asymComparison.matchedGainDb);
+        CHECK (std::abs (asymComparison.deltaLufs) < 0.25);
+        CHECK (std::abs (asymComparison.matchedGainDb) < 0.25);
+        CHECK (asymComparison.mixMeasured.valid);
+        CHECK (asymComparison.referenceMeasured.valid);
+        CHECK (asymMv->getVolumeDb() == doctest::Approx (beforeVol).epsilon (1.0e-4));
+        CHECK (asymMv->getPan() == doctest::Approx (beforePan).epsilon (1.0e-4));
+        CHECK (asymSession.getUndoDescription() == undoBefore);
+        CHECK_FALSE (asymSession.hasUnsavedChanges());
+        asymSession.close();
+    }
+
+    // --- mono reference + pan: mono is mapped to L+R then transformed --------
+    {
+        const auto monoRef = dir.getChildFile ("mono-ref.wav");
+        REQUIRE (writeSineWav (monoRef, 48000.0, 1.0, 0.2f, 440.0, 1).existsAsFile());
+
+        Session monoSession (audio);
+        REQUIRE (monoSession.createNew (dir.getChildFile ("AbM2Mono.tracktionedit")));
+        REQUIRE (monoSession.importAudioFile (mixFile));   // stereo dual-mono 0.2, 440 Hz
+        juce::String monoError;
+        REQUIRE (monoSession.loadAbReference (monoRef, monoError));
+        REQUIRE (monoSession.setMasterPan (0.5f));
+        REQUIRE (monoSession.save());
+
+        juce::String startError, doneError;
+        REQUIRE (runAbMeasurement (monoSession, 0.0, 1.0, startError, doneError));
+        INFO (doneError.toStdString());
+        const auto monoComparison = monoSession.getAbComparison();
+        REQUIRE (monoComparison.valid);
+        INFO ("mono reference pan +0.5: deltaLufs=" << monoComparison.deltaLufs);
+        CHECK (std::abs (monoComparison.deltaLufs) < 0.25);
+        CHECK (std::abs (monoComparison.matchedGainDb) < 0.25);
+        CHECK (monoSession.getMasterPan() == doctest::Approx (0.5f).epsilon (0.02));
+        monoSession.close();
+    }
+
     // --- master volume automation: refused BEFORE any mutation ----------------
     {
         REQUIRE (session.setMasterAutomation (
@@ -40494,10 +40582,17 @@ TEST_CASE ("A/B reference: edit and save are locked while a measurement runs (M4
     CHECK (session.getTrackGainDb (0) == doctest::Approx (gainBefore));
     CHECK (session.getLastError().contains ("A/B measurement"));
 
-    juce::String mutError;
+    const auto requireGuardError = [&] (const juce::String& outError, const char* what)
+    {
+        INFO (what);
+        CHECK (outError.contains ("A/B measurement"));
+        CHECK (session.getLastError().contains ("A/B measurement"));
+        CHECK (outError == session.getLastError());
+    };
+
+    juce::String mutError = "sentinel";
     CHECK_FALSE (session.insertMasterBuiltinPlugin ("eq", mutError));
-    CHECK (mutError.contains ("A/B measurement"));
-    CHECK (session.getMasterBuiltinPlugins().empty());
+    requireGuardError (mutError, "insertMasterBuiltinPlugin");
 
     CHECK_FALSE (session.setMasterGainDb (-3.0f));
     CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
@@ -40509,6 +40604,10 @@ TEST_CASE ("A/B reference: edit and save are locked while a measurement runs (M4
     const auto stateXmlBefore = session.getEdit()->state.toXmlString();
     const auto undoBefore = session.getUndoDescription();
     const auto dirtyBefore = session.hasUnsavedChanges();
+    const auto makeupBefore = session.getTrackMakeupDb (clipTrack);
+    const auto metronomeBefore = session.isMetronomeEnabled();
+    const auto metronomeVolBefore = session.getMetronomeVolume();
+    const auto countInBefore = session.getCountInMode();
 
     CHECK_FALSE (session.moveClip (clipTrack, 0, 0.25));
     CHECK (session.getLastError().contains ("A/B measurement"));
@@ -40520,14 +40619,55 @@ TEST_CASE ("A/B reference: edit and save are locked while a measurement runs (M4
     CHECK_FALSE (session.addMarker (0.25));
     CHECK_FALSE (session.setMarkerName (1, "x"));
     CHECK_FALSE (session.removeMarker (1));
+
+    mutError = "sentinel";
     CHECK_FALSE (session.setMasterAutomation (
         Session::AutomationParameter::Volume,
         { { 0.0, -3.0f, 0.0f }, { 1.0, 3.0f, 0.0f } }, mutError));
-    CHECK (mutError.contains ("A/B measurement"));
+    requireGuardError (mutError, "setMasterAutomation");
+
+    mutError = "sentinel";
     CHECK_FALSE (session.setTrackAutomation (0, Session::AutomationParameter::Volume,
                                              { { 0.0, 0.0f, 0.0f } }, mutError));
+    requireGuardError (mutError, "setTrackAutomation");
+
+    mutError = "sentinel";
+    CHECK_FALSE (session.setMixScene (1, "{}", mutError));
+    requireGuardError (mutError, "setMixScene");
+
+    mutError = "sentinel";
+    CHECK_FALSE (session.applyMixRecipeJsonToSession ("{}", mutError));
+    requireGuardError (mutError, "applyMixRecipeJsonToSession");
+
     CHECK_FALSE (session.undo());
     CHECK_FALSE (session.redo());
+
+    // Previously missed mutators: instrument/track graph, cues, monitoring
+    // bypass, makeup, metronome. All refused / no-op with the Edit untouched.
+    CHECK_FALSE (session.removeInstrument (clipTrack));
+    CHECK (session.getLastError().contains ("A/B measurement"));
+    CHECK_FALSE (session.insertBuiltInInstrument (clipTrack, "reverb"));
+    CHECK (session.getLastError().contains ("A/B measurement"));
+    CHECK_FALSE (session.convertTrackToMidi (clipTrack));
+    CHECK (session.createCueMix ("Cue 1") < 0);
+    CHECK_FALSE (session.removeCueMix (0));
+    CHECK_FALSE (session.setCueMixName (0, "x"));
+    CHECK_FALSE (session.setCueMixOutputDevice (0, "device"));
+    CHECK_FALSE (session.setCueSendEnabled (clipTrack, 0, true));
+    CHECK_FALSE (session.setCueSendLevelDb (clipTrack, 0, -6.0f));
+    CHECK_FALSE (session.setCueMixListening (0, true));
+    CHECK_FALSE (session.setMonitoringBypass (Session::MonitoringBypassScope::masterFx));
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    session.setTrackMakeupDb (clipTrack, 6.0f);
+    CHECK (session.getTrackMakeupDb (clipTrack) == doctest::Approx (makeupBefore));
+    session.setMetronomeEnabled (! metronomeBefore);
+    CHECK (session.isMetronomeEnabled() == metronomeBefore);
+    session.setMetronomeRecordingOnly (true);
+    session.setCountInMode (te::Edit::CountIn::oneBar);
+    session.setMetronomeVolume (metronomeVolBefore + 0.3f);
+    CHECK (session.getCountInMode() == countInBefore);
+    CHECK (session.getMetronomeVolume() == doctest::Approx (metronomeVolBefore));
+    CHECK (session.isEditLockedByAbMeasurement());
 
     CHECK (session.getEdit()->state.toXmlString() == stateXmlBefore);
     CHECK (session.getUndoDescription() == undoBefore);
@@ -40535,6 +40675,8 @@ TEST_CASE ("A/B reference: edit and save are locked while a measurement runs (M4
     CHECK (session.getClips (clipTrack).size() == 1);
     CHECK (session.getMarkers().empty());
     CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).empty());
+    CHECK (session.getNumCueMixes() == 0);
+    CHECK_FALSE (session.isMonitoringBypassActive());
 
     session.cancelAbMeasurement();
 
@@ -40553,6 +40695,7 @@ TEST_CASE ("A/B reference: edit and save are locked while a measurement runs (M4
     // work normally.
     REQUIRE (session.setTrackGainDb (0, gainBefore - 6.0f));
     CHECK (session.getTrackGainDb (0) == doctest::Approx (gainBefore - 6.0f));
+    mutError.clear();
     REQUIRE (session.insertMasterBuiltinPlugin ("eq", mutError));
     REQUIRE (session.moveClip (clipTrack, 0, 0.25));
     CHECK (session.getClips (clipTrack)[0].startSeconds == doctest::Approx (0.25).epsilon (0.01));
