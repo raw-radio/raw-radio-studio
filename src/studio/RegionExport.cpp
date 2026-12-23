@@ -385,6 +385,7 @@ namespace rrs::regionexport
 
         // A transient monitoring bypass (A/B) is never part of a render.
         session.clearMonitoringBypass();
+        session.stopAbForRender();
 
         // The offline renderer frees the live playback context (and with it input
         // monitoring) and never rebuilds it; capture once for the whole batch and
@@ -465,6 +466,7 @@ namespace rrs::regionexport
         }
 
         session.setSoloBypassForRender (false);
+        session.clearAbForRender();
 
         // A headless open (or a session that never played) has no live context to
         // rebuild, so restoring would allocate one for nothing.

@@ -48,6 +48,9 @@ int main (int argc, char** argv)
 #include <tracktion_engine/testing/tracktion_EnginePlayer.h>
 
 #include "studio/AppPaths.h"
+#include "studio/AbCrossfade.h"
+#include "studio/AbReference.h"
+#include "studio/AbReferencePlugin.h"
 #include "studio/AudioEngine.h"
 #include "studio/AudioImport.h"
 #include "studio/DeviceError.h"
@@ -38745,4 +38748,2102 @@ TEST_CASE ("region export: cancel during single region render leaves no partial 
     runCase ("measure", /*midMeasurement*/ true);
 
     session.close();
+}
+
+
+//==============================================================================
+// P4-3 (FR-AB-1..5, Epic 9 R6-6): reference A/B against the frozen `cm` master.
+namespace
+{
+    rrs::AbReferencePlugin* findAbPlugin (Session& session)
+    {
+        if (session.getEdit() == nullptr)
+            return nullptr;
+
+        for (auto* plugin : session.getEdit()->getMasterPluginList())
+            if (plugin != nullptr
+                && plugin->getPluginType() == rrs::AbReferencePlugin::xmlTypeName)
+                return dynamic_cast<rrs::AbReferencePlugin*> (plugin);
+
+        return nullptr;
+    }
+
+    struct AbFileFingerprintInt
+    {
+        juce::String path;
+        juce::int64 size = 0;
+        juce::int64 modifiedMs = 0;
+        juce::String md5;
+
+        bool operator== (const AbFileFingerprintInt& other) const
+        {
+            return path == other.path && size == other.size
+                   && modifiedMs == other.modifiedMs && md5 == other.md5;
+        }
+    };
+
+    std::vector<AbFileFingerprintInt> fingerprintTreeInt (const juce::File& root)
+    {
+        std::vector<AbFileFingerprintInt> result;
+        juce::Array<juce::File> files;
+        root.findChildFiles (files, juce::File::findFiles, true);
+        files.sort();
+
+        for (const auto& file : files)
+            result.push_back ({ file.getFullPathName(), file.getSize(),
+                                file.getLastModificationTime().toMilliseconds(),
+                                juce::MD5 (file).toHexString() });
+
+        return result;
+    }
+
+    juce::StringArray tempAbEntries()
+    {
+        juce::StringArray names;
+        juce::Array<juce::File> files;
+        juce::File::getSpecialLocation (juce::File::tempDirectory)
+            .findChildFiles (files, juce::File::findFiles, false, "raw-radio-studio-ab-*");
+
+        for (const auto& file : files)
+            names.add (file.getFileName());
+
+        names.sort (true);
+        return names;
+    }
+
+    struct AbTestHooksCleanup
+    {
+        AbTestHooksCleanup()
+        {
+            Session::clearAbMeasurementTestHooksForTests();
+            rrs::AbReferencePlugin::clearLoaderTestHooksForTests();
+        }
+
+        ~AbTestHooksCleanup()
+        {
+            Session::clearAbMeasurementTestHooksForTests();
+            rrs::AbReferencePlugin::clearLoaderTestHooksForTests();
+        }
+    };
+
+    /** Runs a background A/B measurement and pumps the message loop until the
+        completion callback fires. Returns true on a successful comparison. */
+    bool runAbMeasurement (Session& session, double startSeconds, double endSeconds,
+                           juce::String& startError, juce::String& doneError)
+    {
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String error;
+        };
+        const auto state = std::make_shared<State>();
+
+        if (! session.startAbMeasurement (
+                startSeconds, endSeconds, startError,
+                [state] (bool ok, const juce::String& message)
+                {
+                    state->ok = ok;
+                    state->error = message;
+                    state->finished.store (true);
+                }))
+            return false;
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+        while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        if (! state->finished.load())
+        {
+            doneError = "timeout";
+            return false;
+        }
+
+        if (! state->ok)
+        {
+            doneError = state->error;
+            return false;
+        }
+
+        return true;
+    }
+
+    /** Renders one block through the A/B plugin at the given edit-time start. */
+    void applyAbBlock (rrs::AbReferencePlugin& plugin, juce::AudioBuffer<float>& buffer,
+                       juce::int64 startSample, double sampleRate, bool playing = true,
+                       bool rendering = false)
+    {
+        const double t0 = (double) startSample / sampleRate;
+        const double t1 = (double) (startSample + buffer.getNumSamples()) / sampleRate;
+        te::PluginRenderContext rc (&buffer, 0, buffer.getNumSamples(), nullptr, 0.0,
+                                    te::TimeRange (te::TimePosition::fromSeconds (t0),
+                                                   te::TimePosition::fromSeconds (t1)),
+                                    playing, false, rendering, false);
+        plugin.applyToBuffer (rc);
+    }
+
+    void fillSineBlock (juce::AudioBuffer<float>& buffer, juce::int64 startSample,
+                        double sampleRate, double frequency, float amplitude)
+    {
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+        {
+            const auto k = (double) (startSample + i);
+            const auto v = amplitude
+                           * (float) std::sin (2.0 * juce::MathConstants<double>::pi
+                                               * frequency * k / sampleRate);
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                buffer.setSample (ch, i, v);
+        }
+    }
+
+    double referenceExpectedSample (juce::int64 sampleIndex, double sampleRate,
+                                    double frequency, float amplitude)
+    {
+        return (double) amplitude
+               * std::sin (2.0 * juce::MathConstants<double>::pi * frequency
+                           * (double) sampleIndex / sampleRate);
+    }
+}
+
+TEST_CASE ("A/B reference: load is read-only and leaves cm root untouched (FR-AB-1)")
+{
+    auto dir = scratchDirectory ("ab-readonly");
+    auto cmRoot = dir.getChildFile ("cm-project");
+    REQUIRE (cmRoot.getChildFile ("master").createDirectory());
+    REQUIRE (cmRoot.getChildFile ("mix").createDirectory());
+    REQUIRE (cmRoot.getChildFile ("raw").getChildFile ("tracks").createDirectory());
+
+    const auto masterRef = cmRoot.getChildFile ("master").getChildFile ("show-master.wav");
+    REQUIRE (writeSineWav (masterRef, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (cmRoot.getChildFile ("mix").getChildFile ("show-mix.wav"),
+                           48000.0, 1.0, 0.3f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (cmRoot.getChildFile ("raw").getChildFile ("tracks")
+                               .getChildFile ("01_lead.wav"), 48000.0, 1.0, 0.2f, 220.0)
+                 .existsAsFile());
+
+    const auto before = fingerprintTreeInt (cmRoot);
+    REQUIRE (before.size() == 3);
+
+    juce::String error;
+    rrs::ab_reference::AbSource source = rrs::ab_reference::AbSource::userFile;
+    const auto resolved = rrs::ab_reference::findDefaultAbReference (cmRoot, &source, &error);
+    REQUIRE (resolved == masterRef);
+    CHECK (source == rrs::ab_reference::AbSource::projectMaster);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbReadOnly.tracktionedit")));
+
+    REQUIRE (session.loadAbReference (resolved, error, source));
+    INFO (error.toStdString());
+    CHECK (error.isEmpty());
+    CHECK (session.hasAbReference());
+    const auto info = session.getAbReferenceInfo();
+    REQUIRE (info.isValid());
+    CHECK (info.file == masterRef);
+    CHECK (info.source == rrs::ab_reference::AbSource::projectMaster);
+    CHECK (info.sampleRate == doctest::Approx (48000.0));
+    CHECK (info.channels == 2);
+    CHECK (info.durationSeconds == doctest::Approx (1.0).epsilon (0.01));
+    CHECK (findAbPlugin (session) != nullptr);
+    CHECK (findAbPlugin (session)->hasReference());
+    CHECK (masterListCountType (session, rrs::AbReferencePlugin::xmlTypeName) == 1);
+
+    // Read-only: the reference is opened, never copied; the cm root is untouched.
+    const auto after = fingerprintTreeInt (cmRoot);
+    CHECK (after == before);
+    CHECK (after.size() == 3);
+
+    // Loading a missing/invalid file fails cleanly and leaves the previous state.
+    const auto junk = dir.getChildFile ("junk.wav");
+    REQUIRE (junk.replaceWithText ("not a wav"));
+    juce::String badError;
+    CHECK_FALSE (session.loadAbReference (junk, badError));
+    CHECK (badError.isNotEmpty());
+    CHECK (session.hasAbReference());
+    CHECK (session.getAbReferenceInfo().file == masterRef);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: switching mix/reference is sample-aligned and click-free (FR-AB-2)")
+{
+    auto dir = scratchDirectory ("ab-playback");
+    const auto refFile = dir.getChildFile ("ab-ref.wav");
+    // 1.0 s, 1 kHz sine, amplitude 0.4 (distinct from the mix sine below).
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 1000.0, 1).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbPlayback.tracktionedit")));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+    INFO (error.toStdString());
+
+    auto* plugin = findAbPlugin (session);
+    REQUIRE (plugin != nullptr);
+    REQUIRE (plugin->hasReference());
+    plugin->initialise ({ te::TimePosition(), 48000.0, 256 });
+    REQUIRE (plugin->waitForReferenceReadyForTests (5000));
+
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 256;
+    constexpr float mixAmp = 0.3f;
+    constexpr double mixFreq = 440.0;
+    constexpr float refAmp = 0.4f;
+    constexpr double refFreq = 1000.0;
+
+    float maxAdjacentJump = 0.0f;
+    float previousOutput = 0.0f;
+    float jumpPrevValue = 0.0f;
+    float jumpCurValue = 0.0f;
+    juce::int64 jumpSampleIndex = -1;
+    juce::int64 renderedSamples = 0;
+    bool havePrevious = false;
+
+    const auto trackBuffer = [&] (const juce::AudioBuffer<float>& buffer)
+    {
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+        {
+            const float v = buffer.getSample (0, i);
+
+            if (havePrevious)
+            {
+                const auto jump = std::abs (v - previousOutput);
+
+                if (jump > maxAdjacentJump)
+                {
+                    maxAdjacentJump = jump;
+                    jumpPrevValue = previousOutput;
+                    jumpCurValue = v;
+                    jumpSampleIndex = renderedSamples;
+                }
+            }
+
+            previousOutput = v;
+            havePrevious = true;
+            ++renderedSamples;
+        }
+    };
+
+    const auto renderBlock = [&] (juce::int64 startSample, float& outLast,
+                                  juce::AudioBuffer<float>& buffer) -> juce::int64
+    {
+        fillSineBlock (buffer, startSample, sampleRate, mixFreq, mixAmp);
+        applyAbBlock (*plugin, buffer, startSample, sampleRate);
+        trackBuffer (buffer);
+        outLast = buffer.getSample (0, buffer.getNumSamples() - 1);
+        return startSample + buffer.getNumSamples();
+    };
+
+    juce::AudioBuffer<float> block (2, blockSize);
+    juce::int64 position = 0;
+    float lastOut = 0.0f;
+
+    // --- mix pass: the mix is untouched and the reference stays silent --------
+    for (int b = 0; b < 20; ++b)
+        position = renderBlock (position, lastOut, block);
+
+    for (int i = 0; i < block.getNumSamples(); ++i)
+    {
+        const auto expected = mixAmp
+                              * (float) std::sin (2.0 * juce::MathConstants<double>::pi
+                                                  * mixFreq * (double) (position - block.getNumSamples() + i)
+                                                  / sampleRate);
+        CHECK (block.getSample (0, i) == doctest::Approx (expected).epsilon (1.0e-5));
+    }
+
+    CHECK (plugin->getConsumedReferenceSamples() > 0);   // reference stays in sync even in mix mode
+
+    // --- switch to the reference: ~10 ms equal-gain crossfade ---------------
+    REQUIRE (session.setAbMonitorMode (rrs::ab_reference::AbMonitorMode::reference));
+    CHECK (session.getAbMonitorMode() == rrs::ab_reference::AbMonitorMode::reference);
+
+    for (int b = 0; b < 60; ++b)
+        position = renderBlock (position, lastOut, block);
+
+    // After the crossfade the output IS the reference at the same sample index.
+    {
+        const auto blockStart = position - block.getNumSamples();
+
+        for (int i = 0; i < block.getNumSamples(); ++i)
+        {
+            const auto expected = referenceExpectedSample (blockStart + i, sampleRate,
+                                                           refFreq, refAmp);
+            CHECK (std::abs (block.getSample (0, i) - expected) < 0.005);
+        }
+
+        // Stereo duplicated to both channels for a mono reference.
+        for (int i = 0; i < block.getNumSamples(); ++i)
+            CHECK (block.getSample (1, i) == doctest::Approx (block.getSample (0, i)));
+    }
+
+    INFO ("max adjacent jump after mix->reference " << maxAdjacentJump
+          << " at sample " << jumpSampleIndex << " prev=" << jumpPrevValue
+          << " cur=" << jumpCurValue);
+    CHECK (maxAdjacentJump < 0.09f);   // click-free switch (true slopes < 0.07)
+    CHECK (maxAdjacentJump > 0.01f);
+
+    // --- seek forward: fade out, resync, fade in, still sample-aligned -------
+    position = 24000;   // 0.5 s
+    fillSineBlock (block, position, sampleRate, mixFreq, mixAmp);
+    applyAbBlock (*plugin, block, position, sampleRate);   // triggers the resync (silence/fade)
+    trackBuffer (block);
+    position += block.getNumSamples();
+
+    REQUIRE (plugin->waitForReferenceReadyForTests (3000));
+    CHECK (plugin->getResyncCount() > 0);
+
+    for (int b = 0; b < 40; ++b)
+        position = renderBlock (position, lastOut, block);
+
+    {
+        const auto blockStart = position - block.getNumSamples();
+
+        for (int i = 0; i < block.getNumSamples(); ++i)
+        {
+            const auto expected = referenceExpectedSample (blockStart + i, sampleRate,
+                                                           refFreq, refAmp);
+            CHECK (std::abs (block.getSample (0, i) - expected) < 0.005);
+        }
+    }
+
+    // --- loop/back-seek: same resync path, aligned again ---------------------
+    position = 4800;   // 0.1 s
+    fillSineBlock (block, position, sampleRate, mixFreq, mixAmp);
+    applyAbBlock (*plugin, block, position, sampleRate);
+    trackBuffer (block);
+    position += block.getNumSamples();
+    REQUIRE (plugin->waitForReferenceReadyForTests (3000));
+
+    for (int b = 0; b < 30; ++b)
+        position = renderBlock (position, lastOut, block);
+
+    {
+        const auto blockStart = position - block.getNumSamples();
+
+        for (int i = 0; i < block.getNumSamples(); ++i)
+        {
+            const auto expected = referenceExpectedSample (blockStart + i, sampleRate,
+                                                           refFreq, refAmp);
+            CHECK (std::abs (block.getSample (0, i) - expected) < 0.005);
+        }
+    }
+
+    // --- transport stop/start: resync without a click ------------------------
+    {
+        juce::AudioBuffer<float> stopped (2, blockSize);
+        fillSineBlock (stopped, position, sampleRate, mixFreq, mixAmp);
+        applyAbBlock (*plugin, stopped, position, sampleRate, /*playing*/ false);
+        // Stopped transport passes the mix through untouched (no reference drain).
+        CHECK (stopped.getSample (0, 0)
+               == doctest::Approx (mixAmp
+                                   * (float) std::sin (2.0 * juce::MathConstants<double>::pi
+                                                       * mixFreq * (double) position / sampleRate))
+                       .epsilon (1.0e-5));
+
+        // A transport stop is not a continuous signal: restart the continuity
+        // tracker across the stop/start boundary (the player output would be
+        // silent/changed there anyway).
+        havePrevious = false;
+
+        fillSineBlock (block, position, sampleRate, mixFreq, mixAmp);
+        applyAbBlock (*plugin, block, position, sampleRate);   // play-start resync
+        trackBuffer (block);
+        position += block.getNumSamples();
+        REQUIRE (plugin->waitForReferenceReadyForTests (3000));
+
+        for (int b = 0; b < 30; ++b)
+            position = renderBlock (position, lastOut, block);
+
+        const auto blockStart = position - block.getNumSamples();
+
+        for (int i = 0; i < block.getNumSamples(); ++i)
+        {
+            const auto expected = referenceExpectedSample (blockStart + i, sampleRate,
+                                                           refFreq, refAmp);
+            CHECK (std::abs (block.getSample (0, i) - expected) < 0.005);
+        }
+    }
+
+    INFO ("max adjacent jump overall " << maxAdjacentJump);
+    CHECK (maxAdjacentJump < 0.09f);
+
+    // --- master mute silences the reference too (master mute path) -----------
+    {
+        REQUIRE (session.setMasterMute (true));
+        juce::AudioBuffer<float> muted (2, blockSize);
+        fillSineBlock (muted, position, sampleRate, mixFreq, mixAmp);
+        applyAbBlock (*plugin, muted, position, sampleRate);
+
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < muted.getNumSamples(); ++i)
+                CHECK (std::abs (muted.getSample (ch, i)) < 1.0e-6f);
+
+        position += muted.getNumSamples();
+        REQUIRE (session.setMasterMute (false));
+
+        // Unmuting restores the reference at the correct (advancing) position.
+        fillSineBlock (block, position, sampleRate, mixFreq, mixAmp);
+        applyAbBlock (*plugin, block, position, sampleRate);
+
+        for (int i = 0; i < block.getNumSamples(); ++i)
+        {
+            const auto expected = referenceExpectedSample (position + i, sampleRate,
+                                                           refFreq, refAmp);
+            CHECK (std::abs (block.getSample (0, i) - expected) < 0.005);
+        }
+
+        position += block.getNumSamples();
+    }
+
+    // --- render safety: stopAbForRender suspends the reference, clear lifts it -
+    session.stopAbForRender();
+    CHECK (session.getAbMonitorMode() == rrs::ab_reference::AbMonitorMode::mix);
+    CHECK (plugin->isSuspendedForRender());
+    session.clearAbForRender();
+    CHECK_FALSE (plugin->isSuspendedForRender());
+    CHECK (session.hasAbReference());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: matched loudness equalises integrated readings and reports deltas (FR-AB-3)")
+{
+    auto dir = scratchDirectory ("ab-loudness");
+    const auto mixFile = dir.getChildFile ("mix-tone.wav");
+    const auto refFile = dir.getChildFile ("ref-tone.wav");
+    // Mix at -0.2 amplitude, reference +6 dB louder at 0.4 (same frequency).
+    REQUIRE (writeSineWav (mixFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbLoudness.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+    INFO (error.toStdString());
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = false;
+        juce::String error;
+    };
+    const auto state = std::make_shared<State>();
+    REQUIRE (session.startAbMeasurement (
+        0.0, 1.0, error,
+        [state] (bool ok, const juce::String& message)
+        {
+            state->ok = ok;
+            state->error = message;
+            state->finished.store (true);
+        }));
+    INFO (error.toStdString());
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+    while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    REQUIRE (state->finished.load());
+    INFO ("measurement error: " << state->error.toStdString());
+    REQUIRE (state->ok);
+    CHECK (state->error.isEmpty());
+    CHECK_FALSE (session.isAbMeasuring());
+
+    const auto comparison = session.getAbComparison();
+    REQUIRE (comparison.valid);
+    CHECK (comparison.mixMeasured.valid);
+    CHECK (comparison.referenceMeasured.valid);
+    CHECK (comparison.matchedGainDb <= 0.0);                 // attenuation-only
+    CHECK (comparison.deltaLufs < -4.5);                     // mix is ~6 dB quieter than reference
+    CHECK (comparison.deltaLufs > -7.5);
+    CHECK (comparison.deltaTruePeakDb < -4.5);
+    CHECK (comparison.deltaTruePeakDb > -7.5);
+    CHECK (std::abs (comparison.matchedGainDb - comparison.deltaLufs) < 0.02);
+    CHECK (comparison.evaluated.startSeconds == doctest::Approx (0.0));
+    CHECK (comparison.evaluated.endSeconds == doctest::Approx (1.0));
+
+    // Report snapshot only for the matching scope/span, with the caller's label.
+    const auto snapshot = session.getAbReportSnapshot ({ 0.0, 1.0, "Region A" });
+    REQUIRE (snapshot.valid);
+    CHECK (snapshot.evaluated.label == "Region A");
+    CHECK (snapshot.reference.file == refFile);
+    CHECK (snapshot.reference.source == rrs::ab_reference::AbSource::userFile);
+    CHECK (snapshot.reference.measured.valid);
+    CHECK (snapshot.mixMeasured.integratedLufs
+           == doctest::Approx (comparison.mixMeasured.integratedLufs));
+    CHECK (snapshot.deltaLufs == doctest::Approx (comparison.deltaLufs));
+    CHECK (snapshot.matchedGainDb <= 0.0);
+    CHECK_FALSE (session.getAbReportSnapshot ({ 0.0, 0.5, "" }).valid);
+    CHECK_FALSE (session.getAbReportSnapshot ({ 0.25, 1.0, "" }).valid);
+    REQUIRE (snapshot.toReportVar().getDynamicObject() != nullptr);
+
+    // Minor 3: non-finite bounds reject the snapshot; the label is NFC-normalised.
+    CHECK_FALSE (session.getAbReportSnapshot (
+                     { std::numeric_limits<double>::quiet_NaN(), 1.0, "" })
+                     .valid);
+    CHECK_FALSE (session.getAbReportSnapshot (
+                     { 0.0, std::numeric_limits<double>::quiet_NaN(), "" })
+                     .valid);
+    CHECK_FALSE (session.getAbReportSnapshot (
+                     { -std::numeric_limits<double>::infinity(), 1.0, "" })
+                     .valid);
+
+    const auto nfdLabel = juce::String::charToString (0x0438)
+                          + juce::String::charToString (0x0306);
+    const auto nfcSnapshot = session.getAbReportSnapshot ({ 0.0, 1.0, nfdLabel });
+    REQUIRE (nfcSnapshot.valid);
+    CHECK (nfcSnapshot.evaluated.label == juce::String::charToString (0x0439));
+
+    // The attenuation-only matching is applied to the monitor plugin: the
+    // louder side (the reference here) is attenuated, the mix stays at unity.
+    auto* plugin = findAbPlugin (session);
+    REQUIRE (plugin != nullptr);
+    CHECK (plugin->getMixMatchGainDb() == doctest::Approx (0.0).epsilon (1.0e-3));
+    CHECK (plugin->getReferenceMatchGainDb()
+           == doctest::Approx (comparison.matchedGainDb).epsilon (0.05));
+    CHECK (plugin->getReferenceMatchGainDb() <= 0.0);
+
+    // Equalised readings: render both sides through the plugin and measure them
+    // with the engine meter — both integrated readings agree.
+    plugin->initialise ({ te::TimePosition(), 48000.0, 256 });
+    REQUIRE (plugin->waitForReferenceReadyForTests (5000));
+
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 256;
+    constexpr int totalBlocks = 188;   // ~1.0027 s
+
+    const auto renderPass = [&] (rrs::ab_reference::AbMonitorMode mode, float inputAmp,
+                                 bool rewind) -> double
+    {
+        plugin->setMonitorMode (mode);
+        juce::int64 position = 0;
+
+        if (rewind)
+        {
+            juce::AudioBuffer<float> trigger (2, blockSize);
+            trigger.clear();
+            applyAbBlock (*plugin, trigger, 0, sampleRate);
+            REQUIRE (plugin->waitForReferenceReadyForTests (3000));
+        }
+
+        te::LoudnessMeter meter;
+        meter.prepare (sampleRate, 2, blockSize);
+
+        for (int b = 0; b < totalBlocks; ++b)
+        {
+            juce::AudioBuffer<float> block (2, blockSize);
+            fillSineBlock (block, position, sampleRate, 440.0, inputAmp);
+            applyAbBlock (*plugin, block, position, sampleRate);
+            meter.process (block.getArrayOfReadPointers(), 2, blockSize);
+            position += blockSize;
+        }
+
+        meter.flush();
+        const auto readings = meter.getReadings();
+        REQUIRE (readings.integratedValid);
+        return (double) readings.integratedLufs;
+    };
+
+    const double mixLufs = renderPass (rrs::ab_reference::AbMonitorMode::mix, 0.2f, false);
+    const double refLufs = renderPass (rrs::ab_reference::AbMonitorMode::reference, 0.0f, true);
+    INFO ("plugin output LUFS mix=" << mixLufs << " ref=" << refLufs);
+    CHECK (std::abs (mixLufs - refLufs) <= 0.5);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: never enters render, stems, recipe or scene (FR-AB-4)")
+{
+    auto dir = scratchDirectory ("ab-no-leak");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    // Mix amplitude 0.2; the reference is much louder and a different frequency
+    // so any leak into a render is obvious in the measurement.
+    REQUIRE (writeSineWav (mixFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+    const auto refFile = dir.getChildFile ("unique-ref-master-xyz.wav");
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.9f, 1200.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbNoLeak.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+
+    const auto renderToFile = [&] (const juce::File& dest) -> rrs::WavFileMeasurements
+    {
+        dest.deleteFile();
+        std::atomic<bool> finished { false };
+        bool ok = false;
+        juce::String message;
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), dest,
+            [&finished, &ok, &message] (bool success, juce::File, juce::String error)
+            {
+                ok = success;
+                message = error;
+                finished.store (true);
+            },
+            true, {}, rrs::WavExportMastering {});
+
+        REQUIRE (handle != nullptr);
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+        while (! finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        REQUIRE (finished.load());
+        INFO (message.toStdString());
+        REQUIRE (ok);
+        handle.reset();
+
+        const auto measured = rrs::WavExport::measureFile (dest);
+        REQUIRE (measured.valid);
+        return measured;
+    };
+
+    const auto baseline = renderToFile (dir.getChildFile ("baseline.wav"));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+    REQUIRE (session.setAbMonitorMode (rrs::ab_reference::AbMonitorMode::reference));
+    CHECK (session.getAbMonitorMode() == rrs::ab_reference::AbMonitorMode::reference);
+
+    // 1) Offline render (WavExport): the reference never leaks into the render,
+    //    even with the monitor in Reference mode.
+    const auto rendered = renderToFile (dir.getChildFile ("with-ab.wav"));
+    INFO ("baseline LUFS=" << baseline.integratedLufs << " with A/B="
+                           << rendered.integratedLufs);
+    CHECK (rendered.integratedLufs == doctest::Approx (baseline.integratedLufs).epsilon (0.02));
+    CHECK (rendered.truePeakDb == doctest::Approx (baseline.truePeakDb).epsilon (0.02));
+    CHECK (rendered.durationSeconds == doctest::Approx (baseline.durationSeconds).epsilon (0.01));
+
+    // 2) The A/B plugin is not a user plugin, a built-in or mix data.
+    CHECK (session.getMasterPlugins().empty());
+    CHECK (session.getMasterBuiltinPlugins().empty());
+
+    juce::String recipeSparse;
+    REQUIRE (session.captureMixStateAsRecipeJson (recipeSparse, error));
+    CHECK_FALSE (recipeSparse.contains ("rrsAbReference"));
+    CHECK_FALSE (recipeSparse.contains (refFile.getFileName()));
+    CHECK_FALSE (recipeSparse.contains ("unique-ref-master-xyz"));
+
+    rrs::CaptureOptions fullOptions;
+    fullOptions.fullChains = true;
+    juce::String recipeFull;
+    REQUIRE (session.captureMixStateAsRecipeJson (recipeFull, error, nullptr, fullOptions));
+    CHECK_FALSE (recipeFull.contains ("rrsAbReference"));
+    CHECK_FALSE (recipeFull.contains ("unique-ref-master-xyz"));
+
+    // 3) Region scenes: capturing/applying a scene neither records A/B nor
+    //    removes the monitor plugin / its mode.
+    REQUIRE (session.addRegion (0.0, 1.0));
+    const auto markerId = session.getMarkers().back().markerId;
+    juce::String sceneJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneJson, error, nullptr, fullOptions));
+    REQUIRE (session.setMixScene (markerId, sceneJson, error));
+    CHECK_FALSE (sceneJson.contains ("rrsAbReference"));
+    CHECK_FALSE (sceneJson.contains ("unique-ref-master-xyz"));
+
+    juce::String recipeAfterScene;
+    REQUIRE (session.captureMixStateAsRecipeJson (recipeAfterScene, error, nullptr, fullOptions));
+    CHECK_FALSE (recipeAfterScene.contains ("rrsAbReference"));
+    CHECK_FALSE (recipeAfterScene.contains ("unique-ref-master-xyz"));
+
+    CHECK (masterListCountType (session, rrs::AbReferencePlugin::xmlTypeName) == 1);
+    CHECK (session.hasAbReference());
+    CHECK (session.getAbMonitorMode() == rrs::ab_reference::AbMonitorMode::reference);
+
+    // 4) Stems (pre-master track renders) carry no reference either: the master
+    //    mix stem uses useMasterPlugins=true and still bypasses A/B in render.
+    {
+        const auto stemDir = dir.getChildFile ("stems-out");
+        std::atomic<bool> stemsDone { false };
+        bool stemsOk = false;
+        juce::String stemsError;
+        auto stemsHandle = rrs::StemsExport::start (
+            *session.getEdit(), stemDir,
+            [&stemsDone, &stemsOk, &stemsError] (bool ok, juce::File, int, juce::String err)
+            {
+                stemsOk = ok;
+                stemsError = err;
+                stemsDone.store (true);
+            },
+            /*includeMaster*/ true);
+        REQUIRE (stemsHandle != nullptr);
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+        while (! stemsDone.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        REQUIRE (stemsDone.load());
+        INFO (stemsError.toStdString());
+        REQUIRE (stemsOk);
+        stemsHandle.reset();
+
+        juce::Array<juce::File> stemFiles;
+        stemDir.findChildFiles (stemFiles, juce::File::findFiles, false, "*.wav");
+        REQUIRE (! stemFiles.isEmpty());
+
+        for (const auto& stem : stemFiles)
+        {
+            const auto measured = rrs::WavExport::measureFile (stem);
+            REQUIRE (measured.valid);
+            // No stem reaches the reference's much higher level (+13 dB vs mix).
+            CHECK (measured.integratedLufs < baseline.integratedLufs + 1.0f);
+        }
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: state is not persisted across save/open (FR-AB-4)")
+{
+    auto dir = scratchDirectory ("ab-persist");
+    const auto editFile = dir.getChildFile ("AbPersist.tracktionedit");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    REQUIRE (writeSineWav (mixFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+    const auto refFile = dir.getChildFile ("unique-persist-ref-42.wav");
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.importAudioFile (mixFile));
+
+        juce::String error;
+        REQUIRE (session.loadAbReference (refFile, error));
+        REQUIRE (session.setAbMonitorMode (rrs::ab_reference::AbMonitorMode::reference));
+        REQUIRE (session.save());
+
+        const auto text = editFile.loadFileAsString();
+        CHECK_FALSE (text.contains (refFile.getFullPathName()));
+        CHECK_FALSE (text.contains ("unique-persist-ref-42"));
+        CHECK_FALSE (text.contains ("abMonitorMode"));
+        CHECK_FALSE (text.contains ("abReference"));
+
+        juce::String recipe;
+        REQUIRE (session.captureMixStateAsRecipeJson (recipe, error));
+        CHECK_FALSE (recipe.contains (refFile.getFullPathName()));
+        CHECK_FALSE (recipe.contains ("rrsAbReference"));
+
+        session.close();
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (editFile));
+
+        // A/B is transient: reopened session is on Mix with no reference loaded.
+        CHECK_FALSE (session.hasAbReference());
+        CHECK_FALSE (session.getAbReferenceInfo().isValid());
+        CHECK (session.getAbMonitorMode() == rrs::ab_reference::AbMonitorMode::mix);
+        CHECK_FALSE (session.getAbComparison().valid);
+        CHECK_FALSE (session.getAbReportSnapshot ({ 0.0, 1.0, "" }).valid);
+
+        // The protected system insert round-trips (like the loudness meter) with
+        // a neutral, empty state (no path/mode/measurements).
+        auto* plugin = findAbPlugin (session);
+        REQUIRE (plugin != nullptr);
+        CHECK (masterListCountType (session, rrs::AbReferencePlugin::xmlTypeName) == 1);
+        CHECK_FALSE (plugin->hasReference());
+        CHECK (plugin->getMonitorMode() == rrs::ab_reference::AbMonitorMode::mix);
+        CHECK (plugin->getMixMatchGainDb() == doctest::Approx (0.0).epsilon (1.0e-3));
+        CHECK (plugin->getReferenceMatchGainDb() == doctest::Approx (0.0).epsilon (1.0e-3));
+
+        juce::String error;
+        juce::String recipe;
+        REQUIRE (session.captureMixStateAsRecipeJson (recipe, error));
+        CHECK_FALSE (recipe.contains ("rrsAbReference"));
+
+        session.close();
+    }
+
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: render report includes ab block only for matching scope (FR-MST-6/FR-AB-3)")
+{
+    auto dir = scratchDirectory ("ab-report");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (mixFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbReport.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = false;
+        juce::String error;
+    };
+    const auto state = std::make_shared<State>();
+    REQUIRE (session.startAbMeasurement (
+        0.0, 1.0, error,
+        [state] (bool ok, const juce::String& message)
+        {
+            state->ok = ok;
+            state->error = message;
+            state->finished.store (true);
+        }));
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+    while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    REQUIRE (state->finished.load());
+    INFO (state->error.toStdString());
+    REQUIRE (state->ok);
+
+    const auto snapshot = session.getAbReportSnapshot ({ 0.0, 1.0, "Region A" });
+    REQUIRE (snapshot.valid);
+    CHECK_FALSE (session.getAbReportSnapshot ({ 0.0, 0.5, "" }).valid);
+
+    const auto runExport = [&] (const juce::File& dest, rrs::WavExportRange range) -> juce::var
+    {
+        dest.deleteFile();
+        std::atomic<bool> finished { false };
+        bool ok = false;
+        juce::String message;
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), dest,
+            [&finished, &ok, &message] (bool success, juce::File, juce::String err)
+            {
+                ok = success;
+                message = err;
+                finished.store (true);
+            },
+            true, range, rrs::WavExportMastering {});
+
+        REQUIRE (handle != nullptr);
+
+        const auto exportDeadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+        while (! finished.load() && juce::Time::getMillisecondCounterHiRes() < exportDeadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        REQUIRE (finished.load());
+        INFO (message.toStdString());
+        REQUIRE (ok);
+        handle.reset();
+
+        const auto report = juce::JSON::parse (
+            rrs::WavExport::reportFileFor (dest).loadFileAsString());
+        REQUIRE (report.getDynamicObject() != nullptr);
+        return report;
+    };
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    // With an explicitly passed valid snapshot matching the rendered span: `ab` is written.
+    rrs::WavExportRange withAb;
+    withAb.startSeconds = 0.0;
+    withAb.endSeconds = 1.0;
+    withAb.label = "Region A";
+    withAb.abReport = snapshot;
+
+    const auto reportWithAb = runExport (dir.getChildFile ("with-ab.wav"), withAb);
+    const auto abVar = prop (reportWithAb, "ab");
+    REQUIRE (abVar.getDynamicObject() != nullptr);
+    CHECK (prop (prop (abVar, "reference"), "file").toString() == refFile.getFullPathName());
+    CHECK (prop (prop (abVar, "reference"), "source").toString() == "user");
+    CHECK ((double) prop (abVar, "deltaLufs")
+           == doctest::Approx (snapshot.deltaLufs));
+    CHECK ((double) prop (abVar, "matchedGainDb")
+           == doctest::Approx (snapshot.matchedGainDb));
+    CHECK (prop (prop (abVar, "evaluated"), "label").toString() == "Region A");
+
+    // The master chain in the report has no A/B plugin entry.
+    const auto chain = prop (reportWithAb, "masterChain");
+    REQUIRE (chain.isArray());
+
+    for (int i = 0; i < chain.size(); ++i)
+    {
+        CHECK (prop (chain[i], "name").toString() != "A/B Reference");
+        CHECK (prop (chain[i], "version").toString().isNotEmpty());
+    }
+
+    // Without a snapshot (or with an invalid one) there is no `ab` field.
+    rrs::WavExportRange withoutAb;
+    withoutAb.startSeconds = 0.0;
+    withoutAb.endSeconds = 1.0;
+    withoutAb.label = "Region A";
+
+    const auto reportWithoutAb = runExport (dir.getChildFile ("without-ab.wav"), withoutAb);
+    CHECK (prop (reportWithoutAb, "ab").isVoid());
+
+    rrs::WavExportRange invalidAb = withoutAb;
+    invalidAb.abReport = session.getAbReportSnapshot ({ 0.0, 0.5, "" });   // mismatched: invalid
+    CHECK_FALSE (invalidAb.abReport.valid);
+
+    const auto reportInvalidAb = runExport (dir.getChildFile ("invalid-ab.wav"), invalidAb);
+    CHECK (prop (reportInvalidAb, "ab").isVoid());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: master chain full refuses A/B loading cleanly (FR-AB-4)")
+{
+    auto dir = scratchDirectory ("ab-chain-full");
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (refFile, 48000.0, 0.5, 0.4f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbFull.tracktionedit")));
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+    auto& list = edit->getMasterPluginList();
+    const int limit = edit->engine.getEngineBehaviour().getEditLimits().maxNumMasterPlugins;
+
+    juce::String error;
+
+    // Simulate a master chain with no free slot and NO A/B monitor installed
+    // (an older 16-plugin project): drop the system insert and fill every slot.
+    CHECK (masterListCountType (session, rrs::AbReferencePlugin::xmlTypeName) == 1);
+
+    for (auto* plugin : list.getPlugins())
+        if (plugin != nullptr
+            && plugin->getPluginType() == rrs::AbReferencePlugin::xmlTypeName)
+        {
+            plugin->removeFromParent();
+            break;
+        }
+
+    CHECK (masterListCountType (session, rrs::AbReferencePlugin::xmlTypeName) == 0);
+    const int userSlots = limit - (int) list.size();
+    REQUIRE (userSlots > 0);
+
+    for (int i = 0; i < userSlots; ++i)
+    {
+        REQUIRE (session.insertMasterBuiltinPlugin ("eq", error));
+        INFO ("insert #" << i << " error: " << error.toStdString());
+    }
+
+    CHECK (list.size() == limit);
+    const auto builtinsBefore = session.getMasterBuiltinPlugins().size();
+
+    // Fail-closed: no free slot -> loading refuses with a clear error and the
+    // chain/project stays intact.
+    error.clear();
+    CHECK_FALSE (session.loadAbReference (refFile, error));
+    CHECK (error.containsIgnoreCase ("master chain"));
+    CHECK (error.containsIgnoreCase ("full"));
+    CHECK_FALSE (session.hasAbReference());
+    CHECK_FALSE (session.getAbReferenceInfo().isValid());
+    CHECK (list.size() == limit);
+    CHECK (masterListCountType (session, rrs::AbReferencePlugin::xmlTypeName) == 0);
+    CHECK ((int) session.getMasterBuiltinPlugins().size() == builtinsBefore);
+    CHECK (masterListCountType (session, rrs::MonitorLimiterPlugin::xmlTypeName) == 1);
+    CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+
+    // Freeing a slot lets A/B install its system insert and load cleanly again.
+    REQUIRE (session.removeMasterBuiltinPlugin (0, error));
+    CHECK (list.size() == limit - 1);
+    error.clear();
+    REQUIRE (session.loadAbReference (refFile, error));
+    INFO (error.toStdString());
+    CHECK (session.hasAbReference());
+    CHECK (masterListCountType (session, rrs::AbReferencePlugin::xmlTypeName) == 1);
+    CHECK (list.size() == limit);
+
+    session.close();
+
+    // --- persisted legacy project at the 16-plugin cap opens without A/B ------
+    const auto legacyFile = dir.getChildFile ("LegacyFull.tracktionedit");
+    {
+        Session legacy (audio);
+        REQUIRE (legacy.createNew (legacyFile));
+
+        auto* legacyEdit = legacy.getEdit();
+        REQUIRE (legacyEdit != nullptr);
+        auto& legacyList = legacyEdit->getMasterPluginList();
+
+        for (auto* plugin : legacyList.getPlugins())
+            if (plugin != nullptr
+                && plugin->getPluginType() == rrs::AbReferencePlugin::xmlTypeName)
+            {
+                plugin->removeFromParent();
+                break;
+            }
+
+        const int legacyLimit = legacyEdit->engine.getEngineBehaviour()
+                                    .getEditLimits().maxNumMasterPlugins;
+
+        while (legacyList.size() < legacyLimit)
+        {
+            REQUIRE (legacy.insertMasterBuiltinPlugin ("eq", error));
+            INFO (error.toStdString());
+        }
+
+        CHECK (legacyList.size() == legacyLimit);
+        REQUIRE (legacy.save());
+        legacy.close();
+    }
+
+    {
+        Session reopened (audio);
+        REQUIRE (reopened.open (legacyFile));
+        CHECK_FALSE (reopened.hasAbReference());
+        CHECK (masterListCountType (reopened, rrs::AbReferencePlugin::xmlTypeName) == 0);
+        CHECK ((int) reopened.getEdit()->getMasterPluginList().size() == limit);
+        const auto warnings = reopened.getStudioWarnings().joinIntoString ("\n");
+        INFO (warnings.toStdString());
+        CHECK (warnings.contains ("reference A/B monitor"));
+
+        error.clear();
+        CHECK_FALSE (reopened.loadAbReference (refFile, error));
+        CHECK (error.containsIgnoreCase ("master chain"));
+        CHECK_FALSE (reopened.hasAbReference());
+        CHECK ((int) reopened.getEdit()->getMasterPluginList().size() == limit);
+
+        reopened.close();
+    }
+
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: cancel/timeout of measurement leaves no temporary deliverable (FR-AB-4)")
+{
+    AbTestHooksCleanup hooks;
+
+    auto dir = scratchDirectory ("ab-cancel");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (mixFile, 48000.0, 2.0, 0.2f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refFile, 48000.0, 2.0, 0.4f, 440.0).existsAsFile());
+
+    // A sentinel next to the session's studio area: measurement must never touch
+    // `studio/Renders` (the deliverable folder).
+    const auto rendersDir = dir.getChildFile ("studio").getChildFile ("Renders");
+    REQUIRE (rendersDir.createDirectory());
+    const auto sentinel = rendersDir.getChildFile ("existing-render.wav");
+    REQUIRE (sentinel.replaceWithText ("OLD DELIVERABLE"));
+    const auto rendersBefore = fingerprintTreeInt (dir.getChildFile ("studio"));
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbCancel.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+
+    const auto tempBefore = tempAbEntries();
+
+    // Minor 4 fixture: a corrupt file whose invalid load must NOT cancel the
+    // measurement that is already running.
+    const auto junkRef = dir.getChildFile ("junk-during-measure.wav");
+    REQUIRE (junkRef.replaceWithText ("not a wav"));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String error;
+    };
+    const auto state = std::make_shared<State>();
+
+    // Slow the reference measurement so the cancel lands in the middle of it.
+    Session::setAbMeasurementTestDelayMsForTests (4000);
+
+    REQUIRE (session.startAbMeasurement (
+        0.0, 2.0, error,
+        [state] (bool ok, const juce::String& message)
+        {
+            state->ok = ok;
+            state->error = message;
+            state->finished.store (true);
+        }));
+    CHECK (session.isAbMeasuring());
+
+    // Minor 4: validating a bad reference fails without disturbing the running
+    // measurement; it is only a VALID new reference that cancels it.
+    {
+        juce::String badError;
+        CHECK_FALSE (session.loadAbReference (junkRef, badError));
+        CHECK (badError.isNotEmpty());
+        CHECK (session.isAbMeasuring());
+        CHECK (session.getAbReferenceInfo().file == refFile);
+    }
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    session.cancelAbMeasurement();
+    CHECK_FALSE (session.isAbMeasuring());
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 15000.0;
+
+    while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    REQUIRE (state->finished.load());
+    CHECK_FALSE (state->ok);
+    CHECK (state->error.isNotEmpty());
+    INFO ("cancel error: " << state->error.toStdString());
+    CHECK (state->error.containsIgnoreCase ("cancel"));
+
+    // No temporary OS files left behind and the deliverable folder is untouched.
+    CHECK (tempAbEntries() == tempBefore);
+    CHECK (fingerprintTreeInt (dir.getChildFile ("studio")) == rendersBefore);
+    CHECK (sentinel.existsAsFile());
+    CHECK (sentinel.loadFileAsString() == "OLD DELIVERABLE");
+    CHECK_FALSE (session.getAbComparison().valid);
+
+    // The session is not stuck: a fresh measurement completes normally and
+    // leaves no temp files either.
+    Session::clearAbMeasurementTestHooksForTests();
+    const auto state2 = std::make_shared<State>();
+    REQUIRE (session.startAbMeasurement (
+        0.0, 2.0, error,
+        [state2] (bool ok, const juce::String& message)
+        {
+            state2->ok = ok;
+            state2->error = message;
+            state2->finished.store (true);
+        }));
+
+    const auto deadline2 = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+    while (! state2->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline2)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    REQUIRE (state2->finished.load());
+    INFO ("retry error: " << state2->error.toStdString());
+    REQUIRE (state2->ok);
+    CHECK (session.getAbComparison().valid);
+    CHECK (tempAbEntries() == tempBefore);
+    CHECK (fingerprintTreeInt (dir.getChildFile ("studio")) == rendersBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P4-3b review fixes (M1–M4 + minors).
+
+TEST_CASE ("A/B reference: measurement restores the live playback context and transport (M1)")
+{
+    auto dir = scratchDirectory ("ab-m1-playback");
+
+    auto dirTone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.2f, 440.0);
+    REQUIRE (dirTone.existsAsFile());
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbM1Playback.tracktionedit")));
+    REQUIRE (session.importAudioFile (dirTone));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+
+    // Hosted in-process device: gives the Session a real live playback context
+    // without physical hardware (same setup as the offline-export restore test).
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+    CHECK (edit->getTransport().isPlayContextActive());
+
+    edit->getTransport().setPosition (te::TimePosition {});
+    session.play();
+
+    for (int i = 0; i < 40; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+    CHECK (session.isPlaying());
+    CHECK (edit->getTransport().isPlayContextActive());
+
+    juce::String startError;
+    juce::String doneError;
+    REQUIRE (runAbMeasurement (session, 0.0, 1.0, startError, doneError));
+    INFO (doneError.toStdString());
+    CHECK (session.getAbComparison().valid);
+    CHECK_FALSE (session.isEditLockedByAbMeasurement());
+
+    // M1: the temp render tore the live context down; the measurement restore
+    // brings the playback graph/monitoring and the playing transport back.
+    CHECK (edit->getTransport().isPlayContextActive());
+    CHECK (session.isPlaying());
+
+    session.stop();
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: measurement renders the full mix regardless of Solo (M1)")
+{
+    auto dir = scratchDirectory ("ab-m1-solo");
+    const auto quietTone = writeSineWav (dir.getChildFile ("quiet.wav"), 48000.0, 1.0, 0.1f, 440.0);
+    const auto loudTone = writeSineWav (dir.getChildFile ("loud.wav"), 48000.0, 1.0, 0.8f, 880.0);
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbM1Solo.tracktionedit")));
+    REQUIRE (session.importAudioFile (quietTone));
+    const int quietTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (session.importAudioFile (loudTone));
+    const int loudTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (quietTrack != loudTrack);
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+
+    juce::String startError, doneError;
+    REQUIRE (runAbMeasurement (session, 0.0, 1.0, startError, doneError));
+    INFO (doneError.toStdString());
+    const auto fullMix = session.getAbComparison();
+    REQUIRE (fullMix.valid);
+
+    // Solo the QUIET track: if the temp render honoured Solo it would measure
+    // ~18 dB below the full mix.
+    REQUIRE (session.setTrackSolo (quietTrack, true));
+    CHECK (session.isTrackSolo (quietTrack));
+
+    REQUIRE (runAbMeasurement (session, 0.0, 1.0, startError, doneError));
+    INFO (doneError.toStdString());
+    const auto withSolo = session.getAbComparison();
+    REQUIRE (withSolo.valid);
+
+    INFO ("full mix LUFS=" << fullMix.mixMeasured.integratedLufs
+                           << " solo-active measurement="
+                           << withSolo.mixMeasured.integratedLufs);
+    CHECK (std::abs (withSolo.mixMeasured.integratedLufs
+                     - fullMix.mixMeasured.integratedLufs) < 0.5);
+
+    // The transient solo-bypass restores the real solo state afterwards.
+    CHECK (session.isTrackSolo (quietTrack));
+    CHECK (session.getTrack (loudTrack) != nullptr);
+    CHECK (session.getTrack (loudTrack)->isMuted (false));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: measurement includes monitoring-bypassed effects (M1)")
+{
+    auto dir = scratchDirectory ("ab-m1-bypass");
+    const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbM1Bypass.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+
+    juce::String startError, doneError;
+    REQUIRE (runAbMeasurement (session, 0.0, 1.0, startError, doneError));
+    INFO (doneError.toStdString());
+    const auto raw = session.getAbComparison();
+    REQUIRE (raw.valid);
+
+    // A brutal master compressor from the built-in catalogue (same settings as
+    // the mastering tests): pulls the steady state down many LU.
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+    REQUIRE (session.setMasterBuiltinPluginParameter (0, "threshold", 0.05f, error));
+    REQUIRE (session.setMasterBuiltinPluginParameter (0, "ratio", 0.1f, error));
+
+    REQUIRE (runAbMeasurement (session, 0.0, 1.0, startError, doneError));
+    INFO (doneError.toStdString());
+    const auto compressed = session.getAbComparison();
+    REQUIRE (compressed.valid);
+    CHECK (raw.mixMeasured.integratedLufs > compressed.mixMeasured.integratedLufs + 1.0);
+
+    // With monitoring bypass active the temp render must STILL apply the
+    // compressor (the bypass is listening-only and lifted like an export).
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::masterFx));
+    CHECK (session.isMonitoringBypassActive());
+
+    REQUIRE (runAbMeasurement (session, 0.0, 1.0, startError, doneError));
+    INFO (doneError.toStdString());
+    const auto bypassed = session.getAbComparison();
+    REQUIRE (bypassed.valid);
+
+    INFO ("raw=" << raw.mixMeasured.integratedLufs
+                 << " compressed=" << compressed.mixMeasured.integratedLufs
+                 << " bypass-active measurement=" << bypassed.mixMeasured.integratedLufs);
+    CHECK (std::abs (bypassed.mixMeasured.integratedLufs
+                     - compressed.mixMeasured.integratedLufs) < 0.3);
+    CHECK_FALSE (session.isMonitoringBypassActive());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: master gain/pan does not skew comparison or double-attenuate (M2)")
+{
+    auto dir = scratchDirectory ("ab-m2-master-gain");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (mixFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbM2Gain.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+
+    const auto measure = [&] () -> ab_reference::AbComparison
+    {
+        juce::String startError, doneError;
+        REQUIRE (runAbMeasurement (session, 0.0, 1.0, startError, doneError));
+        INFO (doneError.toStdString());
+        const auto comparison = session.getAbComparison();
+        REQUIRE (comparison.valid);
+        return comparison;
+    };
+
+    auto* plugin = findAbPlugin (session);
+    REQUIRE (plugin != nullptr);
+    // Raw pointer (not a ref-counted Ptr copy): the Edit owns the plugin and
+    // must outlive the local; holding a Ptr across close() delays destruction.
+    auto* mv = session.getEdit()->getMasterVolumePlugin().get();
+    REQUIRE (mv != nullptr);
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+
+    struct Snapshot
+    {
+        // Master-owned state (part of edit->state): the master volume/pan plugin
+        // subtree and the Session master-state properties. (The Tracktion
+        // renderer may reorder unrelated child nodes of the Edit tree, which is
+        // not a master-parameter side effect.)
+        juce::String masterPluginStateXml;
+        juce::String masterGainProperty;
+        juce::String masterMutedProperty;
+        juce::String undo;
+        bool dirty = false;
+        double volumeDb = 0.0;
+        float pan = 0.0f;
+        size_t volumeAutomationPoints = 0;
+        size_t panAutomationPoints = 0;
+    };
+
+    const auto snapshot = [&] () -> Snapshot
+    {
+        Snapshot snap;
+        snap.masterPluginStateXml = mv->state.toXmlString();
+        snap.masterGainProperty = edit->state.getProperty (juce::Identifier ("rrsMasterGainDb")).toString();
+        snap.masterMutedProperty = edit->state.getProperty (juce::Identifier ("rrsMasterMuted")).toString();
+        snap.undo = session.getUndoDescription();
+        snap.dirty = session.hasUnsavedChanges();
+        snap.volumeDb = (double) mv->getVolumeDb();
+        snap.pan = mv->getPan();
+        snap.volumeAutomationPoints = session.getMasterAutomation (Session::AutomationParameter::Volume).size();
+        snap.panAutomationPoints = session.getMasterAutomation (Session::AutomationParameter::Pan).size();
+        return snap;
+    };
+
+    const auto expectNoSideEffects = [&] (const Snapshot& before, const char* what)
+    {
+        INFO (what);
+        CHECK (mv->state.toXmlString() == before.masterPluginStateXml);
+        CHECK (edit->state.getProperty (juce::Identifier ("rrsMasterGainDb")).toString()
+               == before.masterGainProperty);
+        CHECK (edit->state.getProperty (juce::Identifier ("rrsMasterMuted")).toString()
+               == before.masterMutedProperty);
+        CHECK (session.getUndoDescription() == before.undo);
+        CHECK (session.hasUnsavedChanges() == before.dirty);
+        CHECK (mv->getVolumeDb() == doctest::Approx (before.volumeDb).epsilon (1.0e-4));
+        CHECK (mv->getPan() == doctest::Approx (before.pan).epsilon (1.0e-4));
+        CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).size()
+               == before.volumeAutomationPoints);
+        CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).size()
+               == before.panAutomationPoints);
+    };
+
+    // Equal pre-master material: the comparison must be ~0 dB regardless of the
+    // master fader; the match gain stays ~0 so the reference is not attenuated
+    // twice in monitoring. No live master parameter is touched at all (option A).
+    for (const float gainDb : { -6.0f, 6.0f })
+    {
+        REQUIRE (session.setMasterGainDb (gainDb));
+        REQUIRE (session.save());
+        const auto before = snapshot();
+        const auto comparison = measure();
+        INFO ("master gain " << gainDb << " dB: deltaLufs=" << comparison.deltaLufs
+                             << " matchedGainDb=" << comparison.matchedGainDb);
+        CHECK (std::abs (comparison.deltaLufs) < 0.25);
+        CHECK (std::abs (comparison.matchedGainDb) < 0.25);
+        CHECK (std::abs (plugin->getMixMatchGainDb()) < 0.25);
+        CHECK (std::abs (plugin->getReferenceMatchGainDb()) < 0.25);
+        expectNoSideEffects (before, "static master gain measurement");
+
+        // The master fader itself is untouched and still reads the user value.
+        CHECK (session.getMasterGainDb() == doctest::Approx (gainDb).epsilon (0.01));
+        CHECK (mv->getVolumeDb() == doctest::Approx (gainDb).epsilon (0.05));
+    }
+
+    // Pan is applied identically to the reference measurement and restored nowhere
+    // (never mutated); the comparison stays ~0 and pan itself is preserved.
+    REQUIRE (session.setMasterGainDb (0.0f));
+    REQUIRE (session.setMasterPan (-0.5f));
+    REQUIRE (session.save());
+    {
+        const auto before = snapshot();
+        const auto panComparison = measure();
+        INFO ("pan -0.5: deltaLufs=" << panComparison.deltaLufs);
+        CHECK (std::abs (panComparison.deltaLufs) < 0.25);
+        CHECK (std::abs (panComparison.matchedGainDb) < 0.25);
+        expectNoSideEffects (before, "static master pan measurement");
+    }
+    CHECK (session.getMasterPan() == doctest::Approx (-0.5f).epsilon (0.02));
+    CHECK (mv->getPan() == doctest::Approx (-0.5f).epsilon (0.02));
+
+    REQUIRE (session.setMasterPan (0.0f));
+
+    // --- asymmetric stereo + pan: the reference receives the SAME L/R gains --
+    {
+        // We need our own Edit so the asymmetric mix can be imported.
+        const auto asymMix = dir.getChildFile ("asym-mix.wav");
+        const auto asymRef = dir.getChildFile ("asym-ref.wav");
+        const auto writeAsym = [] (const juce::File& file)
+        {
+            file.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            auto writer = wav.createWriterFor (stream,
+                juce::AudioFormatWriterOptions{}
+                    .withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (24));
+            if (writer == nullptr)
+                return false;
+            const int n = 48000;
+            juce::AudioBuffer<float> buffer (2, n);
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = (double) i / 48000.0;
+                buffer.setSample (0, i, 0.15f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 330.0 * t));
+                buffer.setSample (1, i, 0.65f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 770.0 * t));
+            }
+            const bool ok = writer->writeFromAudioSampleBuffer (buffer, 0, n);
+            writer.reset();
+            return ok;
+        };
+        REQUIRE (writeAsym (asymMix));
+        REQUIRE (writeAsym (asymRef));
+
+        Session asymSession (audio);
+        REQUIRE (asymSession.createNew (dir.getChildFile ("AbM2Asym.tracktionedit")));
+        REQUIRE (asymSession.importAudioFile (asymMix));
+        juce::String asymError;
+        REQUIRE (asymSession.loadAbReference (asymRef, asymError));
+        REQUIRE (asymSession.setMasterGainDb (-3.0f));
+        REQUIRE (asymSession.setMasterPan (-0.6f));
+        REQUIRE (asymSession.save());
+
+        auto* asymMv = asymSession.getEdit()->getMasterVolumePlugin().get();
+        REQUIRE (asymMv != nullptr);
+        const auto beforeVol = (double) asymMv->getVolumeDb();
+        const auto beforePan = asymMv->getPan();
+        const auto undoBefore = asymSession.getUndoDescription();
+
+        juce::String startError, doneError;
+        REQUIRE (runAbMeasurement (asymSession, 0.0, 1.0, startError, doneError));
+        INFO (doneError.toStdString());
+        const auto asymComparison = asymSession.getAbComparison();
+        REQUIRE (asymComparison.valid);
+        INFO ("asymmetric stereo pan -0.6: deltaLufs=" << asymComparison.deltaLufs
+                                                       << " matched=" << asymComparison.matchedGainDb);
+        CHECK (std::abs (asymComparison.deltaLufs) < 0.25);
+        CHECK (std::abs (asymComparison.matchedGainDb) < 0.25);
+        CHECK (asymComparison.mixMeasured.valid);
+        CHECK (asymComparison.referenceMeasured.valid);
+        CHECK (asymMv->getVolumeDb() == doctest::Approx (beforeVol).epsilon (1.0e-4));
+        CHECK (asymMv->getPan() == doctest::Approx (beforePan).epsilon (1.0e-4));
+        CHECK (asymSession.getUndoDescription() == undoBefore);
+        CHECK_FALSE (asymSession.hasUnsavedChanges());
+        asymSession.close();
+    }
+
+    // --- mono reference + pan: mono is mapped to L+R then transformed --------
+    {
+        const auto monoRef = dir.getChildFile ("mono-ref.wav");
+        REQUIRE (writeSineWav (monoRef, 48000.0, 1.0, 0.2f, 440.0, 1).existsAsFile());
+
+        Session monoSession (audio);
+        REQUIRE (monoSession.createNew (dir.getChildFile ("AbM2Mono.tracktionedit")));
+        REQUIRE (monoSession.importAudioFile (mixFile));   // stereo dual-mono 0.2, 440 Hz
+        juce::String monoError;
+        REQUIRE (monoSession.loadAbReference (monoRef, monoError));
+        REQUIRE (monoSession.setMasterPan (0.5f));
+        REQUIRE (monoSession.save());
+
+        juce::String startError, doneError;
+        REQUIRE (runAbMeasurement (monoSession, 0.0, 1.0, startError, doneError));
+        INFO (doneError.toStdString());
+        const auto monoComparison = monoSession.getAbComparison();
+        REQUIRE (monoComparison.valid);
+        INFO ("mono reference pan +0.5: deltaLufs=" << monoComparison.deltaLufs);
+        CHECK (std::abs (monoComparison.deltaLufs) < 0.25);
+        CHECK (std::abs (monoComparison.matchedGainDb) < 0.25);
+        CHECK (monoSession.getMasterPan() == doctest::Approx (0.5f).epsilon (0.02));
+        monoSession.close();
+    }
+
+    // --- master volume automation: refused BEFORE any mutation ----------------
+    {
+        REQUIRE (session.setMasterAutomation (
+            Session::AutomationParameter::Volume,
+            { { 0.0, -3.0f, 0.0f }, { 1.0, 3.0f, 0.5f } }, error));
+        const auto pointsBefore = session.getMasterAutomation (Session::AutomationParameter::Volume);
+        REQUIRE (pointsBefore.size() == 2);
+        const auto before = snapshot();
+
+        juce::String measError;
+        bool doneCalled = false;
+        CHECK_FALSE (session.startAbMeasurement (0.0, 1.0, measError,
+                                                 [&doneCalled] (bool, const juce::String&)
+                                                 {
+                                                     doneCalled = true;
+                                                 }));
+        INFO (measError.toStdString());
+        CHECK (measError.containsIgnoreCase ("master volume/pan automation"));
+        CHECK_FALSE (session.isAbMeasuring());
+        CHECK_FALSE (session.isEditLockedByAbMeasurement());
+        CHECK_FALSE (doneCalled);
+
+        expectNoSideEffects (before, "volume automation refusal");
+        const auto pointsAfter = session.getMasterAutomation (Session::AutomationParameter::Volume);
+        REQUIRE (pointsAfter.size() == pointsBefore.size());
+        for (size_t i = 0; i < pointsAfter.size(); ++i)
+        {
+            CHECK (pointsAfter[i].timeSeconds == doctest::Approx (pointsBefore[i].timeSeconds));
+            CHECK (pointsAfter[i].value == doctest::Approx (pointsBefore[i].value));
+        }
+    }
+
+    REQUIRE (session.clearMasterAutomation (Session::AutomationParameter::Volume, error));
+
+    // --- master pan automation: same explicit refusal -------------------------
+    {
+        REQUIRE (session.setMasterAutomation (
+            Session::AutomationParameter::Pan,
+            { { 0.0, -0.5f, 0.0f }, { 1.0, 0.5f, 0.5f } }, error));
+        const auto before = snapshot();
+        juce::String measError;
+        CHECK_FALSE (session.startAbMeasurement (0.0, 1.0, measError, {}));
+        INFO (measError.toStdString());
+        CHECK (measError.containsIgnoreCase ("master volume/pan automation"));
+        CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).size() == 2);
+        expectNoSideEffects (before, "pan automation refusal");
+    }
+
+    REQUIRE (session.clearMasterAutomation (Session::AutomationParameter::Pan, error));
+
+    // --- active master automation write mode: same refusal --------------------
+    {
+        REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::write, error));
+        const auto before = snapshot();
+        juce::String measError;
+        CHECK_FALSE (session.startAbMeasurement (0.0, 1.0, measError, {}));
+        INFO (measError.toStdString());
+        CHECK (measError.containsIgnoreCase ("master volume/pan automation"));
+        expectNoSideEffects (before, "master write-mode refusal");
+        REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::read, error));
+    }
+
+    // With automation disabled the measurement works again and still leaves no
+    // side effects on the Edit/undo stack/master parameters.
+    {
+        const auto before = snapshot();
+        (void) measure();
+        expectNoSideEffects (before, "measurement after automation cleared");
+    }
+
+    // Minor 2: a muted master refuses a measurement instead of measuring silence.
+    REQUIRE (session.setMasterMute (true));
+    juce::String muteError;
+    bool refusedDone = false;
+    CHECK_FALSE (session.startAbMeasurement (0.0, 1.0, muteError,
+                                             [&refusedDone] (bool, const juce::String&)
+                                             {
+                                                 refusedDone = true;
+                                             }));
+    CHECK (muteError.containsIgnoreCase ("muted"));
+    CHECK_FALSE (session.isAbMeasuring());
+    CHECK_FALSE (refusedDone);
+    REQUIRE (session.setMasterMute (false));
+    (void) measure();
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: sample-rate changes resample and resync the stream (M3)")
+{
+    auto dir = scratchDirectory ("ab-m3-sample-rate");
+    const auto refFile = dir.getChildFile ("ref-48k.wav");
+    // Reference is a 48 kHz, 1 kHz sine at 0.4; rendered at any session rate the
+    // monitor must play the same pitch and stay sample-aligned (time -> time).
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 1000.0, 1).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbM3Rate.tracktionedit")));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+    REQUIRE (session.setAbMonitorMode (ab_reference::AbMonitorMode::reference));
+
+    auto* plugin = findAbPlugin (session);
+    REQUIRE (plugin != nullptr);
+
+    constexpr int blockSize = 256;
+    constexpr int numBlocks = 24;   // 6144 samples > the 10 ms fade at all rates
+
+    const auto renderAtRate = [&] (double rate)
+    {
+        plugin->initialise ({ te::TimePosition(), rate, blockSize });
+
+        // The rate change asks the loader to regenerate the stream at the new
+        // rate; wait for it, then render from the stream start.
+        REQUIRE (plugin->waitForReferenceReadyForTests (5000));
+
+        juce::AudioBuffer<float> block (2, blockSize);
+        juce::int64 position = 0;
+
+        for (int b = 0; b < numBlocks; ++b)
+        {
+            fillSineBlock (block, position, rate, 440.0, 0.3f);
+            applyAbBlock (*plugin, block, position, rate);
+            position += blockSize;
+        }
+
+        const auto blockStart = position - blockSize;
+        INFO ("rate=" << rate << " blockStart=" << blockStart);
+        CHECK (plugin->getConsumedReferenceSamples() > 0);
+
+        for (int i = 0; i < blockSize; ++i)
+        {
+            const double t = (double) (blockStart + i) / rate;
+            const double expected = 0.4 * std::sin (2.0 * juce::MathConstants<double>::pi
+                                                    * 1000.0 * t);
+            CHECK (std::abs (block.getSample (0, i) - expected) < 0.006);
+        }
+    };
+
+    // Loaded at the default 48k, then switched to 44.1k -> 96k -> 44.1k.
+    renderAtRate (44100.0);
+    renderAtRate (96000.0);
+    renderAtRate (44100.0);
+
+    session.close();
+
+    // Reverse order: initialise to 96 kHz BEFORE loading the 48 kHz reference.
+    {
+        Session session2 (audio);
+        REQUIRE (session2.createNew (dir.getChildFile ("AbM3RateReverse.tracktionedit")));
+        auto* plugin2 = findAbPlugin (session2);
+        REQUIRE (plugin2 != nullptr);
+        plugin2->initialise ({ te::TimePosition(), 96000.0, blockSize });
+
+        REQUIRE (session2.loadAbReference (refFile, error));
+        REQUIRE (session2.setAbMonitorMode (ab_reference::AbMonitorMode::reference));
+        REQUIRE (plugin2->waitForReferenceReadyForTests (5000));
+
+        juce::AudioBuffer<float> block (2, blockSize);
+        juce::int64 position = 0;
+
+        for (int b = 0; b < numBlocks; ++b)
+        {
+            fillSineBlock (block, position, 96000.0, 440.0, 0.3f);
+            applyAbBlock (*plugin2, block, position, 96000.0);
+            position += blockSize;
+        }
+
+        const auto blockStart = position - blockSize;
+
+        for (int i = 0; i < blockSize; ++i)
+        {
+            const double t = (double) (blockStart + i) / 96000.0;
+            const double expected = 0.4 * std::sin (2.0 * juce::MathConstants<double>::pi
+                                                    * 1000.0 * t);
+            CHECK (std::abs (block.getSample (0, i) - expected) < 0.006);
+        }
+
+        session2.close();
+    }
+
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: edit and save are locked while a measurement runs (M4)")
+{
+    AbTestHooksCleanup hooks;
+
+    auto dir = scratchDirectory ("ab-m4-lock");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (mixFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbM4Lock.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+    const int clipTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String error;
+    };
+    const auto state = std::make_shared<State>();
+
+    // Slow the reference measurement so the lock window is deterministic.
+    Session::setAbMeasurementTestDelayMsForTests (4000);
+
+    REQUIRE (session.startAbMeasurement (
+        0.0, 1.0, error,
+        [state] (bool ok, const juce::String& message)
+        {
+            state->ok = ok;
+            state->error = message;
+            state->finished.store (true);
+        }));
+
+    CHECK (session.isAbMeasuring());
+    CHECK (session.isEditLockedByAbMeasurement());
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    // save()/saveAs() refuse with an explicit contract.
+    CHECK_FALSE (session.save());
+    CHECK (session.getLastError().contains ("A/B measurement"));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK_FALSE (session.saveAs (dir.getChildFile ("Other.tracktionedit")));
+    CHECK (session.getLastError().contains ("A/B measurement"));
+    CHECK_FALSE (dir.getChildFile ("Other.tracktionedit").existsAsFile());
+
+    // Mutations are refused and do not change the Edit.
+    const auto gainBefore = session.getTrackGainDb (0);
+    CHECK_FALSE (session.setTrackGainDb (0, gainBefore - 6.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (gainBefore));
+    CHECK (session.getLastError().contains ("A/B measurement"));
+
+    const auto requireGuardError = [&] (const juce::String& outError, const char* what)
+    {
+        INFO (what);
+        CHECK (outError.contains ("A/B measurement"));
+        CHECK (session.getLastError().contains ("A/B measurement"));
+        CHECK (outError == session.getLastError());
+    };
+
+    juce::String mutError = "sentinel";
+    CHECK_FALSE (session.insertMasterBuiltinPlugin ("eq", mutError));
+    requireGuardError (mutError, "insertMasterBuiltinPlugin");
+
+    CHECK_FALSE (session.setMasterGainDb (-3.0f));
+    CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+    CHECK_FALSE (session.addRegion (0.0, 0.5));
+    CHECK (session.getLastError().contains ("A/B measurement"));
+
+    // Broader M4 coverage: clips, markers, automation and undo/redo are refused
+    // and do not change the Edit.
+    const auto stateXmlBefore = session.getEdit()->state.toXmlString();
+    const auto undoBefore = session.getUndoDescription();
+    const auto dirtyBefore = session.hasUnsavedChanges();
+    const auto makeupBefore = session.getTrackMakeupDb (clipTrack);
+    const auto metronomeBefore = session.isMetronomeEnabled();
+    const auto metronomeVolBefore = session.getMetronomeVolume();
+    const auto countInBefore = session.getCountInMode();
+
+    CHECK_FALSE (session.moveClip (clipTrack, 0, 0.25));
+    CHECK (session.getLastError().contains ("A/B measurement"));
+    CHECK_FALSE (session.trimClipEnd (clipTrack, 0, 0.5));
+    CHECK_FALSE (session.splitClip (clipTrack, 0, 0.5));
+    CHECK (session.duplicateClip (clipTrack, 0) < 0);
+    CHECK_FALSE (session.deleteClip (clipTrack, 0));
+    CHECK_FALSE (session.setClipGainDb (clipTrack, 0, -6.0f));
+    CHECK_FALSE (session.addMarker (0.25));
+    CHECK_FALSE (session.setMarkerName (1, "x"));
+    CHECK_FALSE (session.removeMarker (1));
+
+    mutError = "sentinel";
+    CHECK_FALSE (session.setMasterAutomation (
+        Session::AutomationParameter::Volume,
+        { { 0.0, -3.0f, 0.0f }, { 1.0, 3.0f, 0.0f } }, mutError));
+    requireGuardError (mutError, "setMasterAutomation");
+
+    mutError = "sentinel";
+    CHECK_FALSE (session.setTrackAutomation (0, Session::AutomationParameter::Volume,
+                                             { { 0.0, 0.0f, 0.0f } }, mutError));
+    requireGuardError (mutError, "setTrackAutomation");
+
+    mutError = "sentinel";
+    CHECK_FALSE (session.setMixScene (1, "{}", mutError));
+    requireGuardError (mutError, "setMixScene");
+
+    mutError = "sentinel";
+    CHECK_FALSE (session.applyMixRecipeJsonToSession ("{}", mutError));
+    requireGuardError (mutError, "applyMixRecipeJsonToSession");
+
+    CHECK_FALSE (session.undo());
+    CHECK_FALSE (session.redo());
+
+    // Previously missed mutators: instrument/track graph, cues, monitoring
+    // bypass, makeup, metronome. All refused / no-op with the Edit untouched.
+    CHECK_FALSE (session.removeInstrument (clipTrack));
+    CHECK (session.getLastError().contains ("A/B measurement"));
+    CHECK_FALSE (session.insertBuiltInInstrument (clipTrack, "reverb"));
+    CHECK (session.getLastError().contains ("A/B measurement"));
+    CHECK_FALSE (session.convertTrackToMidi (clipTrack));
+    CHECK (session.createCueMix ("Cue 1") < 0);
+    CHECK_FALSE (session.removeCueMix (0));
+    CHECK_FALSE (session.setCueMixName (0, "x"));
+    CHECK_FALSE (session.setCueMixOutputDevice (0, "device"));
+    CHECK_FALSE (session.setCueSendEnabled (clipTrack, 0, true));
+    CHECK_FALSE (session.setCueSendLevelDb (clipTrack, 0, -6.0f));
+    CHECK_FALSE (session.setCueMixListening (0, true));
+    CHECK_FALSE (session.setMonitoringBypass (Session::MonitoringBypassScope::masterFx));
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    session.setTrackMakeupDb (clipTrack, 6.0f);
+    CHECK (session.getTrackMakeupDb (clipTrack) == doctest::Approx (makeupBefore));
+    session.setMetronomeEnabled (! metronomeBefore);
+    CHECK (session.isMetronomeEnabled() == metronomeBefore);
+    session.setMetronomeRecordingOnly (true);
+    session.setCountInMode (te::Edit::CountIn::oneBar);
+    session.setMetronomeVolume (metronomeVolBefore + 0.3f);
+    CHECK (session.getCountInMode() == countInBefore);
+    CHECK (session.getMetronomeVolume() == doctest::Approx (metronomeVolBefore));
+    CHECK (session.isEditLockedByAbMeasurement());
+
+    CHECK (session.getEdit()->state.toXmlString() == stateXmlBefore);
+    CHECK (session.getUndoDescription() == undoBefore);
+    CHECK (session.hasUnsavedChanges() == dirtyBefore);
+    CHECK (session.getClips (clipTrack).size() == 1);
+    CHECK (session.getMarkers().empty());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).empty());
+    CHECK (session.getNumCueMixes() == 0);
+    CHECK_FALSE (session.isMonitoringBypassActive());
+
+    session.cancelAbMeasurement();
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 15000.0;
+
+    while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    REQUIRE (state->finished.load());
+    CHECK_FALSE (state->ok);
+    CHECK (state->error.containsIgnoreCase ("cancel"));
+    CHECK_FALSE (session.isAbMeasuring());
+    CHECK_FALSE (session.isEditLockedByAbMeasurement());
+
+    // Unlocked again: edits (mixer, clip, marker, automation, undo) and save
+    // work normally.
+    REQUIRE (session.setTrackGainDb (0, gainBefore - 6.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (gainBefore - 6.0f));
+    mutError.clear();
+    REQUIRE (session.insertMasterBuiltinPlugin ("eq", mutError));
+    REQUIRE (session.moveClip (clipTrack, 0, 0.25));
+    CHECK (session.getClips (clipTrack)[0].startSeconds == doctest::Approx (0.25).epsilon (0.01));
+    REQUIRE (session.addMarker (0.5));
+    REQUIRE (session.setMasterAutomation (
+        Session::AutomationParameter::Volume,
+        { { 0.0, -3.0f, 0.0f }, { 1.0, 3.0f, 0.0f } }, mutError));
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).size() == 2);
+    REQUIRE (session.undo());
+    REQUIRE (session.save());
+    CHECK (session.getSaveInvocationCountForTest() > savesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: late-installed monitor inherits master mute (minor 1)")
+{
+    auto dir = scratchDirectory ("ab-minor1-late-mute");
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 1000.0, 1).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbMinor1.tracktionedit")));
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+    auto& list = edit->getMasterPluginList();
+    const int limit = edit->engine.getEngineBehaviour().getEditLimits().maxNumMasterPlugins;
+
+    // Start from the "chain was full at open, monitor could not be installed"
+    // situation: drop the A/B system insert, fill every slot, mute the master.
+    for (auto* plugin : list.getPlugins())
+        if (plugin != nullptr
+            && plugin->getPluginType() == rrs::AbReferencePlugin::xmlTypeName)
+        {
+            plugin->removeFromParent();
+            break;
+        }
+
+    juce::String error;
+
+    while (list.size() < limit)
+    {
+        REQUIRE (session.insertMasterBuiltinPlugin ("eq", error));
+        INFO (error.toStdString());
+    }
+
+    REQUIRE (session.setMasterMute (true));
+
+    // Free one slot and load the reference: the monitor plugin is created now
+    // and must inherit the already-active master mute.
+    REQUIRE (session.removeMasterBuiltinPlugin (0, error));
+    error.clear();
+    REQUIRE (session.loadAbReference (refFile, error));
+    INFO (error.toStdString());
+
+    auto* plugin = findAbPlugin (session);
+    REQUIRE (plugin != nullptr);
+
+    plugin->initialise ({ te::TimePosition(), 48000.0, 256 });
+    REQUIRE (plugin->waitForReferenceReadyForTests (5000));
+    REQUIRE (session.setAbMonitorMode (ab_reference::AbMonitorMode::reference));
+
+    juce::AudioBuffer<float> block (2, 256);
+
+    // Muted: the late-installed monitor silences the reference.
+    fillSineBlock (block, 0, 48000.0, 440.0, 0.3f);
+    applyAbBlock (*plugin, block, 0, 48000.0);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < block.getNumSamples(); ++i)
+            CHECK (std::abs (block.getSample (ch, i)) < 1.0e-6f);
+
+    // Unmute (Session sync): the reference becomes audible, sample-aligned
+    // (render past the crossfade, which advanced during the muted block).
+    REQUIRE (session.setMasterMute (false));
+
+    juce::int64 position = 256;
+
+    for (int b = 0; b < 8; ++b)
+    {
+        fillSineBlock (block, position, 48000.0, 440.0, 0.3f);
+        applyAbBlock (*plugin, block, position, 48000.0);
+        position += block.getNumSamples();
+    }
+
+    const auto blockStart = position - block.getNumSamples();
+
+    for (int i = 0; i < block.getNumSamples(); ++i)
+    {
+        const auto expected = referenceExpectedSample (blockStart + i, 48000.0, 1000.0, 0.4f);
+        CHECK (std::abs (block.getSample (0, i) - expected) < 0.005);
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("A/B reference: loader open failure after probe is surfaced, not silent (minor 5)")
+{
+    AbTestHooksCleanup hooks;
+
+    auto dir = scratchDirectory ("ab-minor5-loader-fail");
+    const auto refFile = dir.getChildFile ("vanishing-ref.wav");
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbMinor5.tracktionedit")));
+
+    // Delay the loader's own file open so the file can be removed between the
+    // read-only probe (validation) and the background loader opening it.
+    rrs::AbReferencePlugin::setLoaderOpenDelayMsForTests (300);
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+    REQUIRE (refFile.deleteFile());
+
+    auto* plugin = findAbPlugin (session);
+    REQUIRE (plugin != nullptr);
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 4000.0;
+
+    while (! plugin->hasReferenceLoadError()
+           && juce::Time::getMillisecondCounterHiRes() < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (10));
+
+    REQUIRE (plugin->hasReferenceLoadError());
+    CHECK_FALSE (plugin->hasReference());
+    CHECK_FALSE (session.hasAbReference());
+
+    const auto info = session.getAbReferenceInfo();
+    CHECK (info.error.isNotEmpty());
+    INFO (info.error.toStdString());
+    CHECK (info.error.containsIgnoreCase ("could not be opened"));
+
+    // A later valid reference recovers cleanly.
+    rrs::AbReferencePlugin::clearLoaderTestHooksForTests();
+    const auto goodRef = dir.getChildFile ("good-ref.wav");
+    REQUIRE (writeSineWav (goodRef, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+    error.clear();
+    REQUIRE (session.loadAbReference (goodRef, error));
+    INFO (error.toStdString());
+    CHECK (session.hasAbReference());
+    CHECK_FALSE (plugin->hasReferenceLoadError());
+
+    session.close();
+    dir.deleteRecursively();
 }

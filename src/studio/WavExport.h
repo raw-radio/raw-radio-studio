@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "studio/AbReference.h"
 #include "studio/WavRenderStage.h"
 
 namespace rrs
@@ -63,6 +64,12 @@ namespace rrs
             `selection` object (full mix). Return tracks added to `trackIndices`
             by the caller are NOT listed here. */
         std::vector<int> selectionTrackNumbers;
+
+        /** Optional A/B report snapshot (FR-MST-6 / FR-AB-3): written as the
+            report's `ab` object ONLY when explicitly provided and valid; an
+            invalid/default snapshot writes no `ab` field. Never read from a
+            global mutable state — the caller passes the matching comparison. */
+        ab_reference::AbReportSnapshot abReport;
 
         bool isFullSession() const noexcept  { return endSeconds <= startSeconds; }
     };

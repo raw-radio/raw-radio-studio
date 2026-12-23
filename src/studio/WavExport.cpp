@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 
+#include "AbReferencePlugin.h"
 #include "AudioEngine.h"
 #include "BuiltinEffects.h"
 #include "LoudnessMeterPlugin.h"
@@ -481,6 +482,7 @@ namespace rrs
             const auto type = plugin->getPluginType();
 
             if (type == "rrsMonitorLimiter" || type == LoudnessMeterPlugin::xmlTypeName
+                || type == AbReferencePlugin::xmlTypeName
                 || type == te::LevelMeterPlugin::xmlTypeName)
                 continue;
 
@@ -720,6 +722,11 @@ namespace rrs
             fields.truePeakCeilingDb = mastering.truePeakCeilingDb;
             fields.dither = mastering.dither;
             fields.masterChain = masterChain;
+
+            // FR-AB-3/FR-MST-6: the `ab` object only when an explicit valid
+            // snapshot was passed with the range (never from global state).
+            if (range.abReport.valid)
+                fields.abReport = range.abReport.toReportVar();
             fields.studioVersion = RAW_RADIO_STUDIO_VERSION;
             fields.utcDate = render_report::currentUtcDate();
 

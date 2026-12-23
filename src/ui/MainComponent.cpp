@@ -2617,6 +2617,7 @@ namespace rrs
         // A monitoring FX bypass is also listening-only: lift it before the render.
         session.clearCueMixListening();
         session.clearMonitoringBypass();
+        session.stopAbForRender();
         session.setSoloBypassForRender (true);
 
         exportHandle = WavExport::start (
@@ -2728,6 +2729,7 @@ namespace rrs
         }
 
         session.setSoloBypassForRender (false);
+        session.clearAbForRender();
 
         if (exportMetronomeWasEnabled)
             session.setMetronomeEnabled (true);
@@ -2911,6 +2913,7 @@ namespace rrs
                                   juce::Component::SafePointer<MainComponent> safe (this);
 
                                   session.clearMonitoringBypass();
+                                  session.stopAbForRender();
                                   session.setSoloBypassForRender (true);
 
                                   stemsHandle = StemsExport::start (
@@ -2926,6 +2929,7 @@ namespace rrs
                                           self->stemsHandle.reset();
                                           self->stemsInProgress = false;
                                           self->session.setSoloBypassForRender (false);
+                                          self->session.clearAbForRender();
 
                                           if (self->stemsProgressWindow != nullptr)
                                           {

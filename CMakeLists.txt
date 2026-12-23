@@ -218,6 +218,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/MultitrackExport.cpp
     src/studio/RegionSceneController.cpp
     src/studio/AbReference.cpp
+    src/studio/AbReferencePlugin.cpp
     src/studio/RenderReport.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp
@@ -424,6 +425,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/MultitrackExport.cpp
     src/studio/RegionSceneController.cpp
     src/studio/AbReference.cpp
+    src/studio/AbReferencePlugin.cpp
     src/studio/RenderReport.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp

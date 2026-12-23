@@ -76,6 +76,10 @@ namespace rrs::render_report
         juce::String studioVersion;
         juce::String utcDate;
 
+        /** FR-AB-3/P4-3: optional A/B report value (`AbReportSnapshot::toReportVar()`)
+            written as `ab` only when non-void (explicitly passed by the caller). */
+        juce::var abReport;
+
         /** FR-MST-3: 1-based track numbers selected for a `--tracks` render.
             Empty = the full mix (no `selection` object is written, so reports of
             an unselected render are byte-compatible with the pre-P4-2 ones). */
