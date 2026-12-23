@@ -116,7 +116,16 @@ namespace rrs::regionexport
             {
                 if (control.shouldCancel && control.shouldCancel())
                 {
+                    // Read the stage BEFORE cancelling, then RE-READ after the
+                    // join: if the render/measurement already FAILED, the queued
+                    // completion carries the real error — never mask it as
+                    // "Cancelled". If it already COMPLETED (`done`), finish as a
+                    // success instead of discarding an installed file.
+                    const auto stageBefore = handle->getStage();
                     handle->cancelAndWait();
+
+                    const auto decision = rrs::wavCancelDecisionAfterJoin (
+                        stageBefore, handle->getStage());
 
                     // Pump briefly so WavExport's queued completion runs its
                     // metronome restore while the Handle is still alive (the
@@ -130,6 +139,22 @@ namespace rrs::regionexport
                             break;
 
                     handle.reset();
+
+                    if (decision == rrs::WavCancelDecision::waitForCompletion)
+                    {
+                        error = (state->finished.load() && state->message.isNotEmpty())
+                                    ? state->message
+                                    : juce::String ("the render failed");
+                        return false;
+                    }
+
+                    if (decision == rrs::WavCancelDecision::finishAsSuccess)
+                    {
+                        completed.plan = planned;
+                        completed.seconds = duration;
+                        return true;
+                    }
+
                     error = "Cancelled";
                     return false;
                 }

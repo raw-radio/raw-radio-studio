@@ -2664,6 +2664,27 @@ TEST_CASE ("wav export cancel decision: done is success, failed waits, live rend
            == WavCancelDecision::cancelAndReportCancelled);
     CHECK (wavCancelDecisionFor (WavRenderStage::cancelled)
            == WavCancelDecision::cancelAndReportCancelled);
+
+    // Post-join re-read (delta review): a render that FAILED between the pre-cancel
+    // read and the join must deliver its real error through the queued completion
+    // (never masked as "Cancelled"); `done` finishes as success; a real cancel
+    // cleans up and reports cancelled.
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::rendering, WavRenderStage::failed)
+           == WavCancelDecision::waitForCompletion);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::measuring, WavRenderStage::failed)
+           == WavCancelDecision::waitForCompletion);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::failed, WavRenderStage::failed)
+           == WavCancelDecision::waitForCompletion);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::rendering, WavRenderStage::done)
+           == WavCancelDecision::finishAsSuccess);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::done, WavRenderStage::done)
+           == WavCancelDecision::finishAsSuccess);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::rendering, WavRenderStage::cancelled)
+           == WavCancelDecision::cancelAndReportCancelled);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::measuring, WavRenderStage::cancelled)
+           == WavCancelDecision::cancelAndReportCancelled);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::cancelled, WavRenderStage::cancelled)
+           == WavCancelDecision::cancelAndReportCancelled);
 }
 
 // P4-2 (FR-MST-3): 1-based `--tracks` numbers become 0-based engine indices for

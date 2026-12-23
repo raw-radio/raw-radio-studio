@@ -2673,26 +2673,32 @@ namespace rrs
                             || self->exportHandle == nullptr)
                             return;
 
-                        const auto decision = rrs::wavCancelDecisionFor (
-                            self->exportHandle->getStage());
+                        const auto stageBefore = self->exportHandle->getStage();
+                        const auto decisionBefore = rrs::wavCancelDecisionFor (stageBefore);
 
                         // Already failed: the queued completion carries the real
                         // error — let it deliver that rather than masking the
                         // failure as "cancelled".
-                        if (decision == rrs::WavCancelDecision::waitForCompletion)
+                        if (decisionBefore == rrs::WavCancelDecision::waitForCompletion)
                             return;
 
                         // Cancel takes effect promptly: join the renderer/worker
                         // (removes temps, keeps the old destination/report).
                         self->exportHandle->cancelAndWait();
 
-                        // The files were already installed (`done`) before the click
-                        // (completion still queued) or became done before the join
-                        // finished: finish as SUCCESS — never show "cancelled" for a
-                        // file that is on disk, and never a false success for a
-                        // render that really was cancelled.
-                        if (decision == rrs::WavCancelDecision::finishAsSuccess
-                            || self->exportHandle->getStage() == rrs::WavRenderStage::done)
+                        // RE-READ the stage after the join: the render/measurement
+                        // may have FAILED or COMPLETED between the pre-cancel read
+                        // and the join. `failed` wins (queued completion delivers
+                        // the real error, never masked as "cancelled"), `done`
+                        // finishes as SUCCESS (files installed — never show
+                        // "cancelled" for a file on disk), else cancel + cleanup.
+                        const auto decisionAfter = rrs::wavCancelDecisionAfterJoin (
+                            stageBefore, self->exportHandle->getStage());
+
+                        if (decisionAfter == rrs::WavCancelDecision::waitForCompletion)
+                            return;
+
+                        if (decisionAfter == rrs::WavCancelDecision::finishAsSuccess)
                         {
                             self->finishWavExport (requestId, false, true, destination, {});
                             return;
