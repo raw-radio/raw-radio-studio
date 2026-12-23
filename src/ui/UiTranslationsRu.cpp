@@ -652,6 +652,9 @@ namespace rrs::detail
             case TextKey::Main_OpenBeforeExport: return "Откройте сессию перед экспортом.";
             case TextKey::Main_ExportWavTitle: return "Экспорт WAV";
             case TextKey::Main_Exporting24Bit: return "Экспорт 24-bit WAV...";
+            case TextKey::Main_ExportRendering: return "Рендер WAV...";
+            case TextKey::Main_ExportMeasuring: return "Измерение громкости и true-peak...";
+            case TextKey::Main_ExportCancelled: return "Экспорт отменён";
             case TextKey::Main_SelectRegionFirst: return "Сначала выберите регион: Shift-протяжка по линейке.";
             case TextKey::Main_SelectedRegionEmpty: return "Выбранный регион пуст.";
             case TextKey::Main_ExportRegionWavTitle: return "Экспорт региона WAV";

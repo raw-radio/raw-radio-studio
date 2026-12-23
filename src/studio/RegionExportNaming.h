@@ -9,11 +9,11 @@
 //
 //   * `NN` is the region's one-based position in TIMELINE order, padded to two
 //     digits (01, 02, ...; wider when there are more than 99 regions);
-//   * `label` is the marker's name with every character a file name cannot carry
-//     replaced by a single `_`: spaces/tabs, `/ \ : * ? " < > |` and control
-//     codes. Runs of the separator collapse and it is trimmed off both ends, so
-//     "Song A / B" becomes "Song_A_B". Unicode is otherwise PRESERVED (a Cyrillic
-//     name stays readable);
+//   * `label` is NFC-normalised first (FR-MST-3), then the marker's name with
+//     every character a file name cannot carry replaced by a single `_`:
+//     spaces/tabs, `/ \ : * ? " < > |` and control codes. Runs of the separator
+//     collapse and it is trimmed off both ends, so "Song A / B" becomes
+//     "Song_A_B". Unicode is otherwise PRESERVED (a Cyrillic name stays readable);
 //   * an empty result falls back to "region"; the label is capped at
 //     `maxLabelLength` characters (a runaway cm title must not eat the folder);
 //   * a name already used inside one export run gets `-2`, `-3`, ... before the
@@ -25,6 +25,8 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+
+#include "UnicodeNfc.h"
 
 namespace rrs::regionexport
 {
@@ -61,14 +63,16 @@ namespace rrs::regionexport
     inline constexpr char fallbackRegionLabel[] = "region";
 
     /** The marker name as a safe, readable file-name label (see the header note).
-        Never returns an empty string. */
+        The label is NFC-normalised FIRST (FR-MST-3: a name typed on macOS in
+        NFD and the same name in NFC must produce the same file name and the
+        same report label). Never returns an empty string. */
     inline juce::String sanitizeLabel (const juce::String& rawLabel)
     {
         static const juce::String forbidden = "/\\:*?\"<>|";
 
         juce::String out;
 
-        for (auto character : rawLabel.trim())
+        for (auto character : nfc::normalize (rawLabel).trim())
         {
             const auto code = (juce::juce_wchar) character;
 
@@ -94,21 +98,35 @@ namespace rrs::regionexport
         return out.isEmpty() ? juce::String (fallbackRegionLabel) : out;
     }
 
-    /** `NN_<label>` (no extension): `index` is the region's one-based position. */
+    /** `NN_<label>` (no extension): `index` is the region's one-based position.
+        Both parts are NFC (the label is expected to come from `sanitizeLabel`). */
     inline juce::String baseFileName (int index, const juce::String& sanitizedLabel)
     {
-        return juce::String (juce::jmax (0, index)).paddedLeft ('0', 2) + "_" + sanitizedLabel;
+        return juce::String (juce::jmax (0, index)).paddedLeft ('0', 2) + "_"
+               + nfc::normalize (sanitizedLabel);
     }
 
     /** Collision-free file name for one export run: `base.wav`, then `base-2.wav`,
-        `base-3.wav`, ... The chosen name is registered in `usedNames`. */
+        `base-3.wav`, ... The chosen name is registered in `usedNames`. Names are
+        compared in NFC, so NFD and NFC spellings of the same label collide (and
+        get `-2`) instead of producing two visually identical files. */
     inline juce::String uniqueFileName (const juce::String& base, juce::StringArray& usedNames)
     {
-        auto candidate = base;
+        const auto normalizedBase = nfc::normalize (base);
+        auto candidate = normalizedBase;
         int suffix = 1;
 
-        while (usedNames.contains (candidate, /*ignoreCase*/ true))
-            candidate = base + "-" + juce::String (++suffix);
+        auto isUsed = [&usedNames] (const juce::String& name)
+        {
+            for (const auto& used : usedNames)
+                if (nfc::normalize (used).equalsIgnoreCase (name))
+                    return true;
+
+            return false;
+        };
+
+        while (isUsed (candidate))
+            candidate = normalizedBase + "-" + juce::String (++suffix);
 
         usedNames.add (candidate);
         return candidate + ".wav";

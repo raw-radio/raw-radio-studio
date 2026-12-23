@@ -877,6 +877,14 @@ namespace rrs
         // A render holds a raw `Edit*` on a background thread. Cancel and join it
         // before `session` (a member declared before `exportHandle`) is destroyed,
         // otherwise the render thread can touch a freed Edit.
+        ++wavExportRequestId;
+
+        if (wavExportProgressWindow != nullptr)
+        {
+            wavExportProgressWindow->exitModalState (1);
+            wavExportProgressWindow.reset();
+        }
+
         if (exportHandle != nullptr)
         {
             exportHandle->cancel();
@@ -2602,6 +2610,7 @@ namespace rrs
         showStatus (statusText);
 
         juce::Component::SafePointer<MainComponent> safe (this);
+        const int requestId = ++wavExportRequestId;
 
         // SOLO BYPASS: solo mutes the non-solo tracks for LISTENING only; the
         // export must contain every track (and the bypass is always lifted after).
@@ -2612,35 +2621,106 @@ namespace rrs
 
         exportHandle = WavExport::start (
             *session.getEdit(), file,
-            [safe] (bool success, juce::File result, juce::String error)
+            [safe, requestId] (bool success, juce::File result, juce::String error)
             {
                 auto* self = safe.getComponent();
 
                 if (self == nullptr)
                     return;
 
-                self->session.setSoloBypassForRender (false);
-
-                if (self->exportMetronomeWasEnabled)
-                    self->session.setMetronomeEnabled (true);
-
-                self->exportMetronomeWasEnabled = false;
-                self->exportHandle.reset();
-                self->exportInProgress = false;
-
-                // Rebuild the live playback context and restore the transport that
-                // the offline render tore down, so monitoring/playback resume
-                // immediately instead of staying dead until a restart.
-                self->session.restoreTransportAfterOfflineRender (self->wavExportTransportState);
-                self->refreshTransportUi();
-
-                if (success)
-                    self->showStatus (tr (TextKey::Main_ExportedWav,
-                                          { { "path", result.getFullPathName() } }));
-                else
-                    self->showStatus (tr (TextKey::Main_ExportFailed, { { "error", error } }), true);
+                // P4-2: the user-visible cancel delivered by WavExport is a
+                // friendly "cancelled" status, not a failure toast.
+                self->finishWavExport (requestId, ! success && error == "Cancelled",
+                                       success, result, error);
             },
             true, range, mastering);
+
+        if (exportHandle == nullptr)
+        {
+            finishWavExport (requestId, false, false, file,
+                             "Could not start the offline render.");
+            return;
+        }
+
+        // P4-2 (FR-MST-4): modal progress dialog — the message thread keeps
+        // pumping (async modal state), the timer below drives the bar from
+        // `getProgress()` / `getReportProgress()` and updates the stage text.
+        // Cancel calls `cancelAndWait()` then the SAME cleanup as completion.
+        // Guarded by getPeer(): no dialog without a desktop window (headless).
+        wavExportProgressValue = 0.0;
+        wavExportStageMessage = tr (TextKey::Main_ExportRendering);
+
+        if (getPeer() != nullptr)
+        {
+            auto* progress = new juce::AlertWindow (tr (TextKey::Main_ExportWavTitle),
+                                                    wavExportStageMessage,
+                                                    juce::MessageBoxIconType::NoIcon);
+            progress->addProgressBarComponent (wavExportProgressValue);
+            progress->addButton (tr (TextKey::Common_Cancel), 0);
+
+            juce::Component::SafePointer<MainComponent> safeProgress (this);
+            progress->enterModalState (true,
+                juce::ModalCallbackFunction::create (
+                    [safeProgress, requestId] (int result)
+                    {
+                        if (safeProgress == nullptr || result != 0)
+                            return;
+
+                        auto* self = safeProgress.getComponent();
+
+                        if (self == nullptr || self->wavExportRequestId != requestId
+                            || self->exportHandle == nullptr)
+                            return;
+
+                        // Cancel takes effect promptly: join the renderer/worker
+                        // (removes temps, keeps the old destination/report) and run
+                        // the shared cleanup without any success toast.
+                        self->exportHandle->cancelAndWait();
+                        self->finishWavExport (requestId, true, false, {}, {});
+                    }),
+                /*deleteWhenDismissed*/ false);
+
+            wavExportProgressWindow.reset (progress);
+        }
+    }
+
+    void MainComponent::finishWavExport (int requestId, bool cancelled, bool success,
+                                         const juce::File& result, const juce::String& error)
+    {
+        if (requestId != wavExportRequestId || ! exportInProgress)
+            return;
+
+        // Invalidate any queued completion/modal callback before closing the UI.
+        ++wavExportRequestId;
+
+        if (wavExportProgressWindow != nullptr)
+        {
+            wavExportProgressWindow->exitModalState (1);
+            wavExportProgressWindow.reset();
+        }
+
+        session.setSoloBypassForRender (false);
+
+        if (exportMetronomeWasEnabled)
+            session.setMetronomeEnabled (true);
+
+        exportMetronomeWasEnabled = false;
+        exportHandle.reset();
+        exportInProgress = false;
+
+        // Rebuild the live playback context and restore the transport that
+        // the offline render tore down, so monitoring/playback resume
+        // immediately instead of staying dead until a restart.
+        session.restoreTransportAfterOfflineRender (wavExportTransportState);
+        refreshTransportUi();
+
+        if (cancelled)
+            showStatus (tr (TextKey::Main_ExportCancelled));
+        else if (success)
+            showStatus (tr (TextKey::Main_ExportedWav,
+                            { { "path", result.getFullPathName() } }));
+        else
+            showStatus (tr (TextKey::Main_ExportFailed, { { "error", error } }), true);
     }
 
     namespace
@@ -3809,6 +3889,28 @@ namespace rrs
     //==============================================================================
     void MainComponent::timerCallback()
     {
+        if (exportHandle != nullptr)
+        {
+            const auto stage = exportHandle->getStage();
+            const bool measuring = stage == rrs::WavRenderStage::measuring;
+
+            wavExportProgressValue = (double) (measuring
+                                                   ? exportHandle->getReportProgress()
+                                                   : exportHandle->getProgress());
+
+            if (wavExportProgressWindow != nullptr)
+            {
+                const auto message = tr (measuring ? TextKey::Main_ExportMeasuring
+                                                   : TextKey::Main_ExportRendering);
+
+                if (message != wavExportStageMessage)
+                {
+                    wavExportStageMessage = message;
+                    wavExportProgressWindow->setMessage (message);
+                }
+            }
+        }
+
         if (stemsHandle != nullptr)
             stemsProgressValue = (double) stemsHandle->getProgress();
 

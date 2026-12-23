@@ -90,6 +90,19 @@ namespace rrs
 
         using Progress = std::function<void (const CompletedRegion&)>;
 
+        /** Optional control for a region render (FR-MST-4): `shouldCancel` is
+            polled while waiting for the render (message-loop tick); when it
+            becomes true the in-flight render is cancelled and cleaned up (no
+            partial file, previous destination untouched) and the region/batch
+            stops with an `error: ... Cancelled` entry. `onProgress` receives an
+            overall fraction in [0, 1] (render 0..0.9, measurement 0.9..1). Both
+            default to empty — existing callers are unchanged. */
+        struct ExportControl
+        {
+            std::function<bool()> shouldCancel;
+            std::function<void (float)> onProgress;
+        };
+
         /** Transient per-region mix scene application for a render (RAII):
             prepare() captures the current mix as a full-chain v3 recipe snapshot
             (`pluginsExact: true`), then applies the region's scene (through
@@ -144,13 +157,21 @@ namespace rrs
             afterwards; false is the CLI `--no-scenes` path. */
         Outcome exportPlanned (Session& session, const std::vector<PlannedRegion>& plans,
                                const Progress& onWritten = {}, int timeoutMs = -1,
-                               WavExportMastering mastering = {}, bool applyScenes = true);
+                               WavExportMastering mastering = {}, bool applyScenes = true,
+                               const ExportControl& control = {},
+                               const std::vector<int>& engineTrackIndices = {},
+                               const std::vector<int>& selectionTrackNumbers = {});
 
         /** The headless shape of the same call: every marked region of the session
-            into `outDir`. Zero regions is NOT an error (nothing is created). */
+            into `outDir`. Zero regions is NOT an error (nothing is created).
+            `engineTrackIndices`/`selectionTrackNumbers` optionally render only
+            selected tracks (FR-MST-3; empty = full mix) and report them. */
         Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
                                      const Progress& onWritten = {}, int timeoutMs = -1,
                                      WavExportMastering mastering = {},
-                                     bool applyScenes = true);
+                                     bool applyScenes = true,
+                                     const ExportControl& control = {},
+                                     const std::vector<int>& engineTrackIndices = {},
+                                     const std::vector<int>& selectionTrackNumbers = {});
     }
 }

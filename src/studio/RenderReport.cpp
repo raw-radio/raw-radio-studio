@@ -39,6 +39,19 @@ namespace rrs::render_report
             root->setProperty ("scene", juce::var (scene.get()));
         }
 
+        if (! fields.selectionTrackNumbers.empty())
+        {
+            juce::DynamicObject::Ptr selection (new juce::DynamicObject());
+            selection->setProperty ("kind", "tracks");
+            juce::Array<juce::var> numbers;
+
+            for (auto number : fields.selectionTrackNumbers)
+                numbers.add (number);
+
+            selection->setProperty ("trackNumbers", numbers);
+            root->setProperty ("selection", juce::var (selection.get()));
+        }
+
         root->setProperty ("sampleRate", fields.measuredValid ? fields.sampleRate : 0.0);
         root->setProperty ("bitDepth", fields.measuredValid ? fields.bitDepth : 0);
         root->setProperty ("durationSeconds",
@@ -256,6 +269,8 @@ namespace rrs::render_report
        #else
         // Windows fallback (header contract): back the old destination up FIRST
         // and restore it if the move fails — the previous file is never lost.
+        // m4: the failure text is built fresh from the current failure and the
+        // restore reason only (never concatenated with stale error text).
         juce::File backup;
         bool hadOriginal = false;
 
@@ -264,19 +279,26 @@ namespace rrs::render_report
 
         if (moveIntoPlace (tempFile, destination))
         {
-            if (hadOriginal)
-                backup.deleteFile();
+            if (hadOriginal && backup.existsAsFile() && ! backup.deleteFile())
+                juce::Logger::writeToLog (
+                    "warning: could not remove backup file: " + backup.getFullPathName());
 
             return true;
         }
 
         juce::String restoreError;
+        const bool restored = restoreReplacedFile (destination, backup, hadOriginal,
+                                                    restoreError);
+        juce::String failure = "Could not replace the destination file: "
+                               + destination.getFullPathName();
 
-        if (! restoreReplacedFile (destination, backup, hadOriginal, restoreError))
-            error += " (" + restoreError + ")";
+        if (! restored)
+            failure += " (rollback incomplete: "
+                       + (restoreError.isNotEmpty() ? restoreError
+                                                    : juce::String ("unknown restore error"))
+                       + ")";
 
-        error = "Could not replace the destination file: "
-                + destination.getFullPathName() + " " + error;
+        error = failure;
         return false;
        #endif
     }
@@ -310,7 +332,13 @@ namespace rrs::render_report
         if (! backupBeforeReplace (destinationB, backupB, hadB, error))
         {
             juce::String restoreError;
-            restoreReplacedFile (destinationA, backupA, hadA, restoreError);
+
+            if (! restoreReplacedFile (destinationA, backupA, hadA, restoreError))
+                error += " (rollback incomplete: "
+                         + (restoreError.isNotEmpty() ? restoreError
+                                                      : juce::String ("unknown restore error"))
+                         + ")";
+
             return false;
         }
 
@@ -345,11 +373,20 @@ namespace rrs::render_report
             return rollback ("Could not replace the destination file: "
                              + destinationB.getFullPathName());
 
-        if (hadA && backupA.existsAsFile())
-            backupA.deleteFile();
+        // m4: success is the install; a backup that cannot be removed is reported
+        // as a warning (the previous files are still safe under `*.bak-*`).
+        const auto removeBackup = [] (const juce::File& backup)
+        {
+            if (backup.existsAsFile() && ! backup.deleteFile())
+                juce::Logger::writeToLog (
+                    "warning: could not remove backup file: " + backup.getFullPathName());
+        };
 
-        if (hadB && backupB.existsAsFile())
-            backupB.deleteFile();
+        if (hadA)
+            removeBackup (backupA);
+
+        if (hadB)
+            removeBackup (backupB);
 
         return true;
     }

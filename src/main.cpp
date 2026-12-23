@@ -21,6 +21,7 @@
 #include "studio/AudioEngine.h"
 #include "studio/MixRecipe.h"
 #include "studio/MixRecipeApply.h"
+#include "studio/ExportCli.h"
 #include "studio/ExportSelection.h"
 #include "studio/MultitrackExport.h"
 #include "studio/PluginHost.h"
@@ -811,7 +812,8 @@ namespace
     // deferred message; the state it fills is SHARED so a late callback cannot write
     // into a dead stack frame).
     int renderSessionHeadless (rrs::Session& session, const juce::File& destination,
-                               const rrs::WavExportMastering& mastering)
+                               const rrs::WavExportMastering& mastering,
+                               const rrs::WavExportRange& range = {})
     {
         if (session.getEdit() == nullptr)
         {
@@ -838,7 +840,7 @@ namespace
                 state->message = text;
                 state->finished.store (true);
             },
-            /*suppressMetronome*/ true, {}, mastering);
+            /*suppressMetronome*/ true, range, mastering);
 
         if (handle == nullptr)
         {
@@ -1324,10 +1326,55 @@ namespace
             // A transient monitoring bypass is listening-only: never in a render.
             session.clearMonitoringBypass();
 
+            // P4-2 (FR-MST-3): `--tracks 1,2,7` (1-based) is validated BEFORE any
+            // render and applies to `--export-session` / `--export-regions` too.
+            // A selected-track render of a session/region also includes every cue
+            // return track so sends from the selected tracks still reach their
+            // returns (the unselected source tracks are not rendered).
+            std::vector<int> selectedTracks;              // stems/multitrack (no returns)
+            std::vector<int> selectedWithReturns;         // session/regions
+
+            if (! request.trackNumbers.empty())
+            {
+                juce::String selectionError;
+
+                if (! rrs::exportsel::mapTrackSelection (request.trackNumbers,
+                                                         session.getNumAudioTracks(), {},
+                                                         selectedTracks, selectionError))
+                {
+                    std::cerr << "error: --tracks: " << selectionError << std::endl;
+                    return 2;
+                }
+
+                std::vector<int> returnTracks;
+
+                for (int cue = 0; cue < session.getNumCueMixes(); ++cue)
+                    if (const auto info = session.getCueMix (cue); info.returnTrackIndex >= 0)
+                        returnTracks.push_back (info.returnTrackIndex);
+
+                if (! rrs::exportsel::mapTrackSelection (request.trackNumbers,
+                                                         session.getNumAudioTracks(),
+                                                         returnTracks, selectedWithReturns,
+                                                         selectionError))
+                {
+                    std::cerr << "error: --tracks: " << selectionError << std::endl;
+                    return 2;
+                }
+            }
+
             if (request.exportSessionFile != juce::File())
             {
+                rrs::WavExportRange sessionRange;
+
+                if (! request.trackNumbers.empty())
+                {
+                    sessionRange.trackIndices = selectedWithReturns;
+                    sessionRange.selectionTrackNumbers = request.trackNumbers;
+                }
+
                 const auto sessionResult = renderSessionHeadless (session, request.exportSessionFile,
-                                                                  request.mastering);
+                                                                  request.mastering,
+                                                                  sessionRange);
 
                 if (sessionResult != 0)
                     return sessionResult;
@@ -1378,20 +1425,6 @@ namespace
                 selectionStart = request.rangeStart;
                 selectionEnd = request.rangeEnd;
             }
-
-            std::vector<int> selectedTracks;
-
-            for (auto number : request.trackNumbers)
-                selectedTracks.push_back (number - 1);
-
-            for (auto index : selectedTracks)
-                if (index < 0 || index >= session.getNumAudioTracks())
-                {
-                    std::cerr << "error: --tracks: track " << (index + 1)
-                              << " does not exist (1.." << session.getNumAudioTracks() << ")"
-                              << std::endl;
-                    return 2;
-                }
 
             // Raw multitrack: a bit-exact slice of the source clips per track (no
             // render, no processing). Non-audio / empty tracks are reported by the
@@ -1566,7 +1599,10 @@ namespace
 
                         std::cout << std::endl;
                     },
-                    /*timeoutMs*/ -1, request.mastering, request.applyScenes);
+                    /*timeoutMs*/ -1, request.mastering, request.applyScenes, {},
+                    request.trackNumbers.empty() ? std::vector<int>{}
+                                                 : selectedWithReturns,
+                    request.trackNumbers);
 
                 for (auto& warning : outcome.warnings)
                     std::cout << "  " << warning << std::endl;
@@ -3159,6 +3195,27 @@ int main (int argc, char* argv[])
         return 0;
     }
 
+    // P4-2 (FR-MST-2/7): a mastering flag is only meaningful for a render. Without
+    // `--export-session` or `--export-regions` it is a usage error (exit 2) BEFORE
+    // anything is opened or written — never a silently ignored flag (and never a
+    // surprise GUI launch for `raw-radio-studio --normalise-lufs -14`).
+    {
+        rrs::exportcli::RenderFlags renderFlags;
+        renderFlags.exportSession = args.contains ("--export-session");
+        renderFlags.exportRegions = args.contains ("--export-regions");
+        renderFlags.normaliseLufs = args.contains ("--normalise-lufs");
+        renderFlags.truePeak = args.contains ("--true-peak");
+        renderFlags.plainRender = args.contains ("--plain-render");
+
+        const auto validation = rrs::exportcli::validateRenderFlags (renderFlags);
+
+        if (! validation.ok)
+        {
+            std::cerr << "error: " << validation.error << std::endl;
+            return 2;
+        }
+    }
+
     // `--export-session` renders the whole opened session: it is a session flag.
     if (args.contains ("--export-session") && ! args.contains ("--open-project"))
     {
@@ -3196,14 +3253,18 @@ int main (int argc, char* argv[])
             "  --export-regions [<dir>]:    render every marked region to a 24-bit WAV\n"
             "                               (default <root>/studio/Renders; needs --open-project)\n"
             "  --export-session <file.wav>: render the WHOLE session to one 24-bit WAV\n"
-            "  --normalise-lufs <x>:        integrated LUFS target (default -13.5)\n"
-            "  --true-peak <x>:             true-peak ceiling in dBTP (default -1.0)\n"
-            "  --plain-render:              no normalisation / true-peak limiting\n"
+            "  --normalise-lufs <x>:        integrated LUFS target (default -13.5);\n"
+            "                               needs --export-session or --export-regions\n"
+            "  --true-peak <x>:             true-peak ceiling in dBTP (default -1.0);\n"
+            "                               needs --export-session or --export-regions\n"
+            "  --plain-render:              no normalisation / true-peak limiting (render flag)\n"
             "  --export-multitrack <dir>:   raw slice of the tracks' source clips (per track)\n"
             "  --export-stems <dir>:        processed stems (pre-master; --include-master adds\n"
             "                               the master mix)\n"
             "  --region <n|label> | --range <a:b>: the span for --export-multitrack/--stems\n"
             "                               (needs --open-project); --tracks 1,2,7 picks tracks\n"
+            "                               for --export-multitrack/--stems/--export-session/\n"
+            "                               --export-regions (cue returns are always kept)\n"
             "  --no-scenes:                 do not apply region mix scenes during export\n";
 
         // The path must be a value, not the next flag (`--open-project --verify` used to
@@ -3421,10 +3482,19 @@ int main (int argc, char* argv[])
             return 2;
         }
 
-        if ((hasRegionFlag || hasRangeFlag || hasTracksFlag) && ! exportMultitrack && ! exportStems)
+        if ((hasRegionFlag || hasRangeFlag) && ! exportMultitrack && ! exportStems)
         {
-            std::cerr << "error: --region/--range/--tracks only apply to --export-multitrack "
+            std::cerr << "error: --region/--range only apply to --export-multitrack "
                          "or --export-stems\n" << usage;
+            return 2;
+        }
+
+        if (hasTracksFlag && ! exportMultitrack && ! exportStems && ! exportSession
+            && ! exportRegions)
+        {
+            std::cerr << "error: --tracks only applies to "
+                         "--export-multitrack/--export-stems/--export-session/"
+                         "--export-regions\n" << usage;
             return 2;
         }
 

@@ -13,6 +13,7 @@
 #include "BuiltinEffects.h"
 #include "LoudnessMeterPlugin.h"
 #include "RenderReport.h"
+#include "UnicodeNfc.h"
 
 #ifndef RAW_RADIO_STUDIO_VERSION
  #define RAW_RADIO_STUDIO_VERSION "0.1.3-dev"
@@ -425,6 +426,26 @@ namespace rrs
         params.usePlugins         = true;
         params.useMasterPlugins   = true;
 
+        // P4-2 / FR-MST-3: selected-track render scope. Empty = the full mix
+        // (Tracktion treats an empty `tracksToDo` as "all tracks"). The caller
+        // supplied 0-based AUDIO-track indices and added the cue-return tracks;
+        // `toBitSet` maps the selected AudioTrack pointers to the engine's
+        // all-tracks bit order (which also contains the fixed marker/tempo/master
+        // tracks), so a raw audio index must never be used as a bit position. The
+        // master plugins stay on above, so the mastering chain still applies.
+        if (! range.trackIndices.empty())
+        {
+            const auto audioTracks = te::getAudioTracks (edit);
+            juce::Array<te::Track*> selectedTracks;
+
+            for (auto index : range.trackIndices)
+                if (index >= 0 && index < audioTracks.size())
+                    selectedTracks.addIfNotAlreadyThere (audioTracks[index]);
+
+            if (! selectedTracks.isEmpty())
+                params.tracksToDo = te::toBitSet (selectedTracks);
+        }
+
         // FR-MST-1/2/4/5: the innovations engine's mastering pass, nothing of our own
         // (NG9). The values are recorded verbatim in the render report, so a file can
         // always say what it was asked for.
@@ -658,7 +679,8 @@ namespace rrs
 
             if (fields.isRegion)
             {
-                fields.regionLabel = range.label;
+                // FR-MST-3: the report's region label is NFC, matching the file name.
+                fields.regionLabel = nfc::normalize (range.label);
                 fields.regionStart = range.startSeconds;
                 fields.regionEnd = range.endSeconds;
             }
@@ -670,6 +692,8 @@ namespace rrs
                 fields.sceneId = range.sceneMarkerId;
                 fields.sceneLabel = range.sceneLabel;
             }
+
+            fields.selectionTrackNumbers = range.selectionTrackNumbers;
 
             fields.measuredValid = measurements.valid;
             fields.sampleRate = measurements.sampleRate;

@@ -287,6 +287,14 @@ namespace rrs
         std::unique_ptr<juce::AlertWindow> stemsProgressWindow;
         double stemsProgressValue = 0.0;
 
+        /** P4-2 (FR-MST-4): synchronous single-region export progress dialog.
+            `regionExportCancelRequested` is set from the modal Cancel button and
+            polled by `ExportControl::shouldCancel`; the value backs the bar. */
+        std::unique_ptr<juce::AlertWindow> regionExportProgressWindow;
+        double regionExportProgressValue = 0.0;
+        bool regionExportCancelRequested = false;
+        juce::String regionExportStageMessage;
+
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MarkerListPanel)
     };
 }

@@ -35,11 +35,18 @@ namespace rrs::regionexport
         }
 
         /** Renders one planned region through the shared `WavExport` and waits for it
-            while pumping the message loop (the renderer's callback arrives there). */
+            while pumping the message loop (the renderer's callback arrives there).
+            P4-2: `control` polls for cancel (the render is cancelled and its temps
+            removed before returning; the completion is drained so the deferred
+            metronome restore still runs while the Handle is alive) and receives
+            overall progress. `engineTrackIndices`/`selectionTrackNumbers` carry
+            the selected-track scope (empty = full mix). */
         bool renderOne (tracktion::Edit& edit, const PlannedRegion& planned,
                         CompletedRegion& completed, juce::String& error, int timeoutMs,
                         WavExportMastering mastering, bool hasScene, int sceneId,
-                        const juce::String& sceneLabel)
+                        const juce::String& sceneLabel, const ExportControl& control,
+                        const std::vector<int>& engineTrackIndices,
+                        const std::vector<int>& selectionTrackNumbers)
         {
             const auto state = std::make_shared<RenderState>();
 
@@ -51,6 +58,8 @@ namespace rrs::regionexport
             range.hasScene = hasScene;
             range.sceneMarkerId = sceneId;
             range.sceneLabel = sceneLabel;
+            range.trackIndices = engineTrackIndices;
+            range.selectionTrackNumbers = selectionTrackNumbers;
 
             auto handle = WavExport::start (edit, planned.destination,
                                             [state] (bool success, juce::File, juce::String text)
@@ -67,6 +76,20 @@ namespace rrs::regionexport
                 return false;
             }
 
+            const auto pushProgress = [&control, &handle] ()
+            {
+                if (! control.onProgress || handle == nullptr)
+                    return;
+
+                const auto stage = handle->getStage();
+                const float value = stage == WavRenderStage::measuring
+                                        ? 0.9f + 0.1f * juce::jlimit (0.0f, 1.0f,
+                                                                      handle->getReportProgress())
+                                        : 0.9f * juce::jlimit (0.0f, 1.0f,
+                                                               handle->getProgress());
+                control.onProgress (value);
+            };
+
             const auto duration = juce::jmax (0.0, planned.region.endSeconds
                                                        - planned.region.startSeconds);
             const auto deadline = juce::Time::getMillisecondCounterHiRes()
@@ -75,6 +98,28 @@ namespace rrs::regionexport
             while (! state->finished.load()
                    && juce::Time::getMillisecondCounterHiRes() < deadline)
             {
+                if (control.shouldCancel && control.shouldCancel())
+                {
+                    handle->cancelAndWait();
+
+                    // Pump briefly so WavExport's queued completion runs its
+                    // metronome restore while the Handle is still alive (the
+                    // liveness token is only cleared on destruction).
+                    const auto drainDeadline = juce::Time::getMillisecondCounterHiRes()
+                                               + 500.0;
+
+                    while (! state->finished.load()
+                           && juce::Time::getMillisecondCounterHiRes() < drainDeadline)
+                        if (! juce::MessageManager::getInstance()->runDispatchLoopUntil (5))
+                            break;
+
+                    handle.reset();
+                    error = "Cancelled";
+                    return false;
+                }
+
+                pushProgress();
+
                 // A quit request makes the loop return FALSE and stop dispatching: a
                 // hot spin to the deadline would then look like a render timeout on a
                 // perfectly normal exit.
@@ -86,6 +131,7 @@ namespace rrs::regionexport
                 }
             }
 
+            pushProgress();
             handle.reset();
 
             if (! state->finished.load() || ! state->succeeded)
@@ -265,7 +311,9 @@ namespace rrs::regionexport
 
     Outcome exportPlanned (Session& session, const std::vector<PlannedRegion>& plans,
                            const Progress& onWritten, int timeoutMs, WavExportMastering mastering,
-                           bool applyScenes)
+                           bool applyScenes, const ExportControl& control,
+                           const std::vector<int>& engineTrackIndices,
+                           const std::vector<int>& selectionTrackNumbers)
     {
         Outcome outcome;
 
@@ -297,6 +345,14 @@ namespace rrs::regionexport
 
         for (auto& planned : plans)
         {
+            // A cancel requested between regions stops the batch before the next
+            // scene is touched or another render starts (FR-MST-4).
+            if (control.shouldCancel && control.shouldCancel())
+            {
+                outcome.errors.add ("error: Cancelled");
+                break;
+            }
+
             CompletedRegion completed;
             juce::String error;
 
@@ -325,7 +381,8 @@ namespace rrs::regionexport
 
             if (! renderOne (*session.getEdit(), planned, completed, error, timeoutMs, mastering,
                              hasScene, hasScene ? planned.region.markerId : 0,
-                             hasScene ? sceneLabel : juce::String()))
+                             hasScene ? sceneLabel : juce::String(), control, engineTrackIndices,
+                             selectionTrackNumbers))
             {
                 juce::String restoreError;
                 sceneGuard.restore (restoreError);
@@ -334,6 +391,9 @@ namespace rrs::regionexport
                 if (restoreError.isNotEmpty())
                     outcome.errors.add ("error: " + planned.destination.getFileName() + ": "
                                         + restoreError);
+
+                if (error == "Cancelled")
+                    break;
 
                 continue;
             }
@@ -366,9 +426,13 @@ namespace rrs::regionexport
 
     Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
                                  const Progress& onWritten, int timeoutMs,
-                                 WavExportMastering mastering, bool applyScenes)
+                                 WavExportMastering mastering, bool applyScenes,
+                                 const ExportControl& control,
+                                 const std::vector<int>& engineTrackIndices,
+                                 const std::vector<int>& selectionTrackNumbers)
     {
         return exportPlanned (session, planAll (regionsFromSession (session), outDir),
-                              onWritten, timeoutMs, mastering, applyScenes);
+                              onWritten, timeoutMs, mastering, applyScenes, control,
+                              engineTrackIndices, selectionTrackNumbers);
     }
 }

@@ -44,6 +44,8 @@
 #include "studio/RegionMixScene.h"
 #include "studio/RegionSceneController.h"
 #include "studio/ExportSelection.h"
+#include "studio/ExportCli.h"
+#include "studio/UnicodeNfc.h"
 #include "studio/MixRecipe.h"
 #include "studio/AutomationCurveMatch.h"
 #include "studio/AutomationMap.h"
@@ -2384,6 +2386,230 @@ TEST_CASE ("region export: the skipped-region warning names the region")
     CHECK (warning.contains ("Chorus"));
     CHECK (warning.endsWith ("\""));
     CHECK_FALSE (warning.contains ("span.label"));
+}
+
+// P4-2 (FR-MST-3): NFC helper — Cyrillic (Й/Ё...), Latin with diacritics,
+// Hangul (algorithmic), mixed text; already-NFC text is unchanged and unknown
+// code points are never corrupted.
+TEST_CASE ("unicode NFC: Cyrillic, Latin, Hangul compose and unknown code points survive")
+{
+    using rrs::nfc::normalize;
+
+    auto fromPoints = [] (std::initializer_list<juce::juce_wchar> points)
+    {
+        juce::String text;
+
+        for (auto cp : points)
+            text += juce::String::charToString (cp);
+
+        return text;
+    };
+
+    CHECK (normalize (juce::String()).isEmpty());
+
+    // Already NFC stays byte-identical.
+    const auto alreadyNfc = fromPoints ({ 0x041F, 0x0435, 0x0441, 0x043D, 0x044F });
+    CHECK (normalize (alreadyNfc) == alreadyNfc);
+
+    // Cyrillic: Й = И + combining breve, Ё = Е + combining diaeresis (upper/lower).
+    CHECK (normalize (fromPoints ({ 0x0418, 0x0306 })) == fromPoints ({ 0x0419 }));
+    CHECK (normalize (fromPoints ({ 0x0438, 0x0306 })) == fromPoints ({ 0x0439 }));
+    CHECK (normalize (fromPoints ({ 0x0415, 0x0308 })) == fromPoints ({ 0x0401 }));
+    CHECK (normalize (fromPoints ({ 0x0435, 0x0308 })) == fromPoints ({ 0x0451 }));
+    CHECK (normalize (fromPoints ({ 0x0435, 0x0308, 0x0436 }))
+           == fromPoints ({ 0x0451, 0x0436 }));
+
+    // Latin: é, ü, Å, Ž (Latin-1 Supplement and Latin Extended-A).
+    CHECK (normalize (fromPoints ({ 0x0065, 0x0301 })) == fromPoints ({ 0x00E9 }));
+    CHECK (normalize (fromPoints ({ 0x0075, 0x0308 })) == fromPoints ({ 0x00FC }));
+    CHECK (normalize (fromPoints ({ 0x0041, 0x030A })) == fromPoints ({ 0x00C5 }));
+    CHECK (normalize (fromPoints ({ 0x007A, 0x030C })) == fromPoints ({ 0x017E }));
+    CHECK (normalize (fromPoints ({ 0x005A, 0x030C })) == fromPoints ({ 0x017D }));
+
+    // Hangul: L+V+T -> 한 (U+D55C), L+V -> 가 (U+AC00).
+    CHECK (normalize (fromPoints ({ 0x1112, 0x1161, 0x11AB })) == fromPoints ({ 0xD55C }));
+    CHECK (normalize (fromPoints ({ 0x1100, 0x1161 })) == fromPoints ({ 0xAC00 }));
+
+    // Mixed text: a decomposed Cyrillic word + a decomposed Latin letter.
+    const auto mixed = fromPoints ({ 0x041F, 0x0435, 0x0441, 0x043D, 0x044F, 0x0020,
+                                     0x0435, 0x0308, 0x0020, 0x0045, 0x0301 });
+    CHECK (normalize (mixed) == fromPoints ({ 0x041F, 0x0435, 0x0441, 0x043D, 0x044F,
+                                              0x0020, 0x0451, 0x0020, 0x00C9 }));
+
+    // Unknown code points (emoji, CJK) are copied through verbatim.
+    const auto exotic = fromPoints ({ 0x1F3B5, 0x4E2D, 0x6587 });
+    CHECK (normalize (exotic) == exotic);
+    const auto exoticMixed = fromPoints ({ 0x0418, 0x0306, 0x1F3B5 });
+    CHECK (normalize (exoticMixed) == fromPoints ({ 0x0419, 0x1F3B5 }));
+}
+
+// P4-2 (FR-MST-3): region file names and report labels are NFC — an NFD label
+// typed on macOS and its NFC spelling produce the same sanitised name and a
+// collision (`-2`) by NFC comparison; existing naming rules are unchanged.
+TEST_CASE ("region export: NFC-normalised Cyrillic labels keep names and collisions")
+{
+    using namespace rrs::regionexport;
+
+    auto fromPoints = [] (std::initializer_list<juce::juce_wchar> points)
+    {
+        juce::String text;
+
+        for (auto cp : points)
+            text += juce::String::charToString (cp);
+
+        return text;
+    };
+
+    const auto nfdYo = fromPoints ({ 0x0435, 0x0308 });   // е + diaeresis
+    const auto nfcYo = fromPoints ({ 0x0451 });           // ё
+    const auto nfdY = fromPoints ({ 0x0418, 0x0306 });    // И + breve
+    const auto nfcY = fromPoints ({ 0x0419 });            // Й
+    CHECK (nfdYo != nfcYo);
+
+    CHECK (sanitizeLabel (nfdYo) == nfcYo);
+    CHECK (sanitizeLabel (nfcYo) == nfcYo);
+    CHECK (sanitizeLabel (nfdY) == nfcY);
+    CHECK (sanitizeLabel (nfdY + " / Song A") == nfcY + "_Song_A");
+
+    // Existing rules are unchanged.
+    CHECK (sanitizeLabel ("Song A / B") == "Song_A_B");
+    CHECK (sanitizeLabel ("  Intro  ") == "Intro");
+
+    // Collisions are compared in NFC: NFD then NFC spelling gets `-2`.
+    juce::StringArray used;
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel (nfdY)), used)
+           == "01_" + nfcY + ".wav");
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel (nfcY)), used)
+           == "01_" + nfcY + "-2.wav");
+    // A raw NFD base passed straight to uniqueFileName still collides.
+    CHECK (uniqueFileName ("01_" + nfdY, used) == "01_" + nfcY + "-3.wav");
+
+    // Unknown code points survive sanitisation (only whitespace/illegal become `_`).
+    const auto exotic = fromPoints ({ 0x1F3B5, 0x0020, 0x0418, 0x0306 });
+    CHECK (sanitizeLabel (exotic) == fromPoints ({ 0x1F3B5, 0x005F, 0x0419 }));
+}
+
+// P4-2 (FR-MST-2/7): `--normalise-lufs` / `--true-peak` / `--plain-render` are
+// only valid with a render flag (`--export-session` / `--export-regions`); the
+// plain-vs-mastering conflict stays forbidden.
+TEST_CASE ("export CLI: mastering flags require a render flag")
+{
+    using namespace rrs::exportcli;
+
+    auto flags = [] (bool session, bool regions, bool normalise, bool truePeak, bool plain)
+    {
+        RenderFlags value;
+        value.exportSession = session;
+        value.exportRegions = regions;
+        value.normaliseLufs = normalise;
+        value.truePeak = truePeak;
+        value.plainRender = plain;
+        return value;
+    };
+
+    // Valid: no mastering flag at all, or a render flag present.
+    CHECK (validateRenderFlags ({}).ok);
+    CHECK (validateRenderFlags (flags (true, false, true, false, false)).ok);
+    CHECK (validateRenderFlags (flags (false, true, false, true, false)).ok);
+    CHECK (validateRenderFlags (flags (true, false, true, true, false)).ok);
+    CHECK (validateRenderFlags (flags (true, false, false, false, true)).ok);
+    CHECK (validateRenderFlags (flags (false, true, false, false, true)).ok);
+
+    // No render flag: error (exit 2) and the message names the actual flags.
+    {
+        const auto result = validateRenderFlags (flags (false, false, true, false, false));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--normalise-lufs"));
+        CHECK (result.error.contains ("need --export-session or --export-regions"));
+    }
+    {
+        const auto result = validateRenderFlags (flags (false, false, false, true, false));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--true-peak"));
+        CHECK (result.error.contains ("need --export-session or --export-regions"));
+    }
+    {
+        const auto result = validateRenderFlags (flags (false, false, false, false, true));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--plain-render"));
+        CHECK (result.error.contains ("need --export-session or --export-regions"));
+    }
+    {
+        const auto result = validateRenderFlags (flags (false, false, true, true, true));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--normalise-lufs"));
+        CHECK (result.error.contains ("--true-peak"));
+        CHECK (result.error.contains ("--plain-render"));
+    }
+
+    // Plain render still cannot be combined with normalise/true-peak.
+    {
+        const auto result = validateRenderFlags (flags (true, false, true, false, true));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("cannot be combined"));
+    }
+    {
+        const auto result = validateRenderFlags (flags (false, true, false, true, true));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("cannot be combined"));
+    }
+}
+
+// P4-2 (FR-MST-3): 1-based `--tracks` numbers become 0-based engine indices for
+// a session/region render, and the cue-return tracks are always added so sends
+// from the selected tracks reach their returns.
+TEST_CASE ("track selection: 1-based CLI numbers map to engine indices and include return closure")
+{
+    using namespace rrs::exportsel;
+
+    std::vector<int> indices;
+    juce::String error;
+
+    CHECK (mapTrackSelection ({ 1, 2, 7 }, 8, { 6, 5 }, indices, error));
+    CHECK (error.isEmpty());
+    REQUIRE (indices.size() == 4);
+    CHECK (indices[0] == 0);
+    CHECK (indices[1] == 1);
+    CHECK (indices[2] == 6);
+    CHECK (indices[3] == 5);   // return added; already-selected 6 not duplicated
+
+    // A return track that is already selected is not duplicated.
+    CHECK (mapTrackSelection ({ 2 }, 3, { 2 }, indices, error));
+    REQUIRE (indices.size() == 2);
+    CHECK (indices[0] == 1);
+    CHECK (indices[1] == 2);
+
+    CHECK (mapTrackSelection ({ 3 }, 3, { 2 }, indices, error));
+    REQUIRE (indices.size() == 1);
+    CHECK (indices[0] == 2);
+
+    // No cue mixes: just the selected indices.
+    CHECK (mapTrackSelection ({ 2 }, 3, {}, indices, error));
+    REQUIRE (indices.size() == 1);
+    CHECK (indices[0] == 1);
+
+    // Out-of-range return indices are ignored.
+    CHECK (mapTrackSelection ({ 1 }, 3, { 3, -1, 99 }, indices, error));
+    REQUIRE (indices.size() == 1);
+    CHECK (indices[0] == 0);
+
+    // Empty selection is "no selection" (not an error).
+    CHECK_FALSE (mapTrackSelection ({}, 3, { 2 }, indices, error));
+    CHECK (error.isEmpty());
+    CHECK (indices.empty());
+
+    // A number outside 1..N is a usage error and yields no indices.
+    CHECK_FALSE (mapTrackSelection ({ 1, 0 }, 3, { 2 }, indices, error));
+    CHECK (error.contains ("track 0 does not exist (1..3)"));
+    CHECK (indices.empty());
+
+    error.clear();
+    CHECK_FALSE (mapTrackSelection ({ 4 }, 3, { 2 }, indices, error));
+    CHECK (error.contains ("track 4 does not exist (1..3)"));
+    CHECK (indices.empty());
+
+    CHECK_FALSE (mapTrackSelection ({ 1 }, 0, {}, indices, error));
+    CHECK (error.contains ("track 1 does not exist (1..0)"));
 }
 
 // Owner request 2026-12-15 (R7): the live region scenes follow the playhead - the

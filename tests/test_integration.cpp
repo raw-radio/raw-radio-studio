@@ -60,6 +60,7 @@ int main (int argc, char** argv)
 #include "studio/RegionSceneController.h"
 #include "studio/RenderReport.h"
 #include "studio/RegionExport.h"
+#include "studio/ExportSelection.h"
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
 #include "studio/RoutingModel.h"
@@ -38011,4 +38012,509 @@ TEST_CASE ("automation fx picker: empty state, keyboard navigation, scroll and c
         CHECK (closed);
         CHECK (chosen == "p0");
     }
+}
+
+//==============================================================================
+// P4-2 (FR-MST-3): a single session mix can render only the selected tracks
+// (`Renderer::Parameters::tracksToDo`), the master chain still applies (master
+// plugins stay on) and the report carries `selection: { kind: "tracks", ... }`.
+TEST_CASE ("WavExport: selected tracks only render in a single session mix")
+{
+    auto dir = scratchDirectory ("wavexport-selected-tracks");
+
+    auto toneA = writeSineWav (dir.getChildFile ("A.wav"), 48000.0, 0.6, 0.5f, 440.0);
+    auto toneB = writeSineWav (dir.getChildFile ("B.wav"), 48000.0, 0.6, 0.25f, 440.0);
+    auto toneC = writeSineWav (dir.getChildFile ("C.wav"), 48000.0, 0.6, 0.125f, 440.0);
+    REQUIRE (toneA.existsAsFile());
+    REQUIRE (toneB.existsAsFile());
+    REQUIRE (toneC.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Selected.tracktionedit")));
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+    REQUIRE (session.importAudioFile (toneC));
+    REQUIRE (session.getNumAudioTracks() >= 3);
+
+    const int trackA = session.getNumAudioTracks() - 3;
+    const int trackB = session.getNumAudioTracks() - 2;
+    const int trackC = session.getNumAudioTracks() - 1;
+    juce::ignoreUnused (trackA);
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    auto wavPeak = [] (const juce::File& file)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+
+        if (reader == nullptr || reader->lengthInSamples <= 0)
+            return 0.0f;
+
+        const auto start = reader->lengthInSamples / 3;
+        const auto num = (int) juce::jmin ((juce::int64) 4096, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> buffer ((int) reader->numChannels, num);
+
+        if (! reader->read (&buffer, 0, num, start, true, true))
+            return 0.0f;
+
+        return buffer.getMagnitude (0, num);
+    };
+
+    auto renderPlain = [&dir, &session, &wavPeak] (const juce::String& name,
+                                                   const rrs::WavExportRange& range,
+                                                   juce::var& reportOut, float& peakOut) -> bool
+    {
+        const auto dest = dir.getChildFile (name);
+
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String message;
+        };
+
+        const auto state = std::make_shared<State>();
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), dest,
+            [state] (bool ok, juce::File, juce::String text)
+            {
+                state->ok = ok;
+                state->message = text;
+                state->finished.store (true);
+            },
+            /*suppressMetronome*/ true, range, rrs::WavExportMastering {});   // plain
+
+        if (handle == nullptr)
+            return false;
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+        while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        handle.reset();
+
+        if (! state->finished.load() || ! state->ok)
+        {
+            INFO ("render failed: " << state->message.toStdString());
+            return false;
+        }
+
+        reportOut = juce::JSON::parse (rrs::WavExport::reportFileFor (dest).loadFileAsString());
+
+        if (reportOut.getDynamicObject() == nullptr)
+            return false;
+
+        peakOut = wavPeak (dest);
+        return true;
+    };
+
+    // Full mix: all three added sine amplitudes (0.5 + 0.25 + 0.125), no selection.
+    juce::var report;
+    float fullPeak = 0.0f;
+    REQUIRE (renderPlain ("full.wav", rrs::WavExportRange {}, report, fullPeak));
+    CHECK (fullPeak == doctest::Approx (0.875).epsilon (0.06));
+    CHECK (prop (report, "selection").isVoid());
+
+    // Only track B: the selected track renders, the other two do not.
+    rrs::WavExportRange selectedB;
+    selectedB.trackIndices = { trackB };
+    selectedB.selectionTrackNumbers = { trackB + 1 };
+    float peakB = 0.0f;
+    REQUIRE (renderPlain ("selected-b.wav", selectedB, report, peakB));
+    INFO ("selected B peak " << peakB << " (full " << fullPeak << ")");
+    CHECK (peakB == doctest::Approx (0.25).epsilon (0.1));
+    CHECK (peakB < fullPeak * 0.5f);
+
+    const auto selection = prop (report, "selection");
+    REQUIRE (selection.getDynamicObject() != nullptr);
+    CHECK (prop (selection, "kind").toString() == "tracks");
+    const auto numbers = prop (selection, "trackNumbers");
+    REQUIRE (numbers.isArray());
+    REQUIRE (numbers.size() == 1);
+    CHECK ((int) numbers[0] == trackB + 1);
+    CHECK (prop (report, "scope").toString() == "session");
+
+    // Only track C: quieter still — confirms the unselected A/B never sneaks in.
+    rrs::WavExportRange selectedC;
+    selectedC.trackIndices = { trackC };
+    selectedC.selectionTrackNumbers = { trackC + 1 };
+    float peakC = 0.0f;
+    REQUIRE (renderPlain ("selected-c.wav", selectedC, report, peakC));
+    INFO ("selected C peak " << peakC);
+    CHECK (peakC == doctest::Approx (0.125).epsilon (0.12));
+    CHECK (peakC < peakB * 0.75f);
+
+    // The master chain still applies to a selected-track render (-6 dB master gain).
+    REQUIRE (session.setMasterGainDb (-6.0f));
+    float peakBAttenuated = 0.0f;
+    REQUIRE (renderPlain ("selected-b-master-6db.wav", selectedB, report, peakBAttenuated));
+    const auto ratioDb = juce::Decibels::gainToDecibels (
+        peakBAttenuated / juce::jmax (1.0e-6f, peakB), -100.0f);
+    INFO ("master -6 dB on selected render: " << peakB << " -> " << peakBAttenuated
+                                               << " (" << ratioDb << " dB)");
+    CHECK (ratioDb == doctest::Approx (-6.0).epsilon (1.0 / 12.0));
+
+    session.close();
+}
+
+// P4-2 (FR-MST-3): a selected-track render still includes the cue-return tracks,
+// so a send from a selected track reaches its return; an UNSELECTED track's send
+// never leaks through that return.
+TEST_CASE ("WavExport: selected track sends through return are included")
+{
+    auto dir = scratchDirectory ("wavexport-selected-return");
+
+    auto toneA = writeSineWav (dir.getChildFile ("A.wav"), 48000.0, 0.5, 0.4f, 440.0);
+    auto toneB = writeSineWav (dir.getChildFile ("B.wav"), 48000.0, 0.5, 0.1f, 440.0);
+    REQUIRE (toneA.existsAsFile());
+    REQUIRE (toneB.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("SendReturn.tracktionedit")));
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+
+    const int trackA = session.getNumAudioTracks() - 2;
+    const int trackB = session.getNumAudioTracks() - 1;
+
+    REQUIRE (session.createCueMix ("Space") == 0);
+    const auto cue = session.getCueMix (0);
+    const int returnTrack = cue.returnTrackIndex;
+    REQUIRE (returnTrack >= 0);
+
+    REQUIRE (session.setCueSendEnabled (trackA, 0, true));
+    REQUIRE (session.setCueSendLevelDb (trackA, 0, 0.0f));
+    REQUIRE (session.setCueSendEnabled (trackB, 0, true));
+    REQUIRE (session.setCueSendLevelDb (trackB, 0, 0.0f));
+
+    auto wavPeak = [] (const juce::File& file)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+
+        if (reader == nullptr || reader->lengthInSamples <= 0)
+            return 0.0f;
+
+        const auto start = reader->lengthInSamples / 3;
+        const auto num = (int) juce::jmin ((juce::int64) 4096, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> buffer ((int) reader->numChannels, num);
+
+        if (! reader->read (&buffer, 0, num, start, true, true))
+            return 0.0f;
+
+        return buffer.getMagnitude (0, num);
+    };
+
+    auto renderTrack = [&] (const juce::String& fileName, int oneBasedTrackNumber,
+                            float& peakOut) -> bool
+    {
+        // The pure mapping helper adds the cue-return closure (same path as CLI).
+        std::vector<int> indices;
+        juce::String mapError;
+
+        if (! rrs::exportsel::mapTrackSelection ({ oneBasedTrackNumber },
+                                                  session.getNumAudioTracks(), { returnTrack },
+                                                  indices, mapError))
+        {
+            INFO (mapError.toStdString());
+            return false;
+        }
+
+        rrs::WavExportRange range;
+        range.trackIndices = indices;
+        range.selectionTrackNumbers = { oneBasedTrackNumber };
+
+        const auto dest = dir.getChildFile (fileName);
+
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String message;
+        };
+
+        const auto state = std::make_shared<State>();
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), dest,
+            [state] (bool ok, juce::File, juce::String text)
+            {
+                state->ok = ok;
+                state->message = text;
+                state->finished.store (true);
+            },
+            /*suppressMetronome*/ true, range, rrs::WavExportMastering {});
+
+        if (handle == nullptr)
+            return false;
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+        while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        handle.reset();
+
+        if (! state->finished.load() || ! state->ok)
+        {
+            INFO ("render failed: " << state->message.toStdString());
+            return false;
+        }
+
+        peakOut = wavPeak (dest);
+        return true;
+    };
+
+    // Track A selected: direct 0.4 + wet 0.4 through the return = 0.8.
+    float peakA = 0.0f;
+    REQUIRE (renderTrack ("selected-a.wav", trackA + 1, peakA));
+    INFO ("selected A peak " << peakA);
+    CHECK (peakA > 0.6f);       // the wet return is present (direct alone would be 0.4)
+    CHECK (peakA < 0.95f);
+
+    // Track B selected: direct 0.1 + wet 0.1 = 0.2 — the unselected A (0.4 direct
+    // and 0.4 wet) must not leak through the return.
+    float peakB = 0.0f;
+    REQUIRE (renderTrack ("selected-b.wav", trackB + 1, peakB));
+    INFO ("selected B peak " << peakB);
+    CHECK (peakB == doctest::Approx (0.2).epsilon (0.15));
+    CHECK (peakB < 0.45f);
+
+    session.close();
+}
+
+// P4-2 (FR-MST-4): cancel during the engine render takes effect within one
+// second, removes every temp file and leaves the previous destination/report
+// byte-identical.
+TEST_CASE ("WavExport: cancel during render takes effect within one second and leaves previous destination (P4-2)")
+{
+    auto dir = scratchDirectory ("wavexport-cancel-fast");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 30.0, 0.3f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("CancelFast.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    const auto dest = dir.getChildFile ("previous.wav");
+    const auto reportFile = rrs::WavExport::reportFileFor (dest);
+    REQUIRE (dest.replaceWithText ("PREVIOUS MASTER - KEEP"));
+    REQUIRE (reportFile.replaceWithText ("PREVIOUS REPORT - KEEP"));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String message;
+    };
+    const auto state = std::make_shared<State>();
+
+    auto handle = rrs::WavExport::start (
+        *session.getEdit(), dest,
+        [state] (bool ok, juce::File, juce::String text)
+        {
+            state->ok = ok;
+            state->message = text;
+            state->finished.store (true);
+        },
+        true, {}, rrs::defaultMastering());
+    REQUIRE (handle != nullptr);
+
+    // Let the renderer actually start (progress > 0) so this cancels a live render.
+    const auto warmupDeadline = juce::Time::getMillisecondCounterHiRes() + 3000.0;
+
+    while (handle->getProgress() <= 0.0f
+           && handle->getStage() == rrs::WavRenderStage::rendering
+           && juce::Time::getMillisecondCounterHiRes() < warmupDeadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (2);
+
+    const auto cancelStarted = juce::Time::getMillisecondCounterHiRes();
+    handle->cancel();
+    handle->cancelAndWait();
+    const auto cancelMs = juce::Time::getMillisecondCounterHiRes() - cancelStarted;
+
+    INFO ("cancel took " << cancelMs << " ms");
+    CHECK (cancelMs < 1000.0);
+    CHECK (handle->getStage() == rrs::WavRenderStage::cancelled);
+
+    for (int i = 0; i < 100 && ! state->finished.load(); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+    CHECK (state->finished.load());
+    CHECK_FALSE (state->ok);
+    CHECK (state->message == "Cancelled");
+    handle.reset();
+
+    CHECK (dest.loadFileAsString() == "PREVIOUS MASTER - KEEP");
+    CHECK (reportFile.loadFileAsString() == "PREVIOUS REPORT - KEEP");
+
+    juce::Array<juce::File> leftovers;
+    dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+    dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.bak-*");
+    CHECK (leftovers.isEmpty());
+
+    session.close();
+}
+
+// P4-2 (FR-MST-3): a region render's WAV length matches the region to +-1 ms at
+// 48 kHz, the report carries start/end/durationSeconds and an NFD-authored
+// Cyrillic region label is NFC in both the file name and the report.
+TEST_CASE ("region export: duration matches region within 1 ms and NFC Cyrillic labels stay (P4-2)")
+{
+    auto dir = scratchDirectory ("region-export-1ms-nfc");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0, 0.4f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("RegionNfc.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+    REQUIRE (session.addRegion (0.123, 1.234));
+
+    auto fromPoints = [] (std::initializer_list<juce::juce_wchar> points)
+    {
+        juce::String text;
+
+        for (auto cp : points)
+            text += juce::String::charToString (cp);
+
+        return text;
+    };
+
+    // "Йё" authored in NFD (И + breve, е + diaeresis); its NFC form is Йё.
+    const auto nfdLabel = fromPoints ({ 0x0418, 0x0306, 0x0435, 0x0308 });
+    const auto nfcLabel = fromPoints ({ 0x0419, 0x0451 });
+    CHECK (nfdLabel != nfcLabel);
+
+    int regionId = 0;
+
+    for (auto& marker : session.getMarkers())
+        if (marker.isRegion)
+            regionId = marker.markerId;
+
+    REQUIRE (regionId != 0);
+    REQUIRE (session.setMarkerName (regionId, nfdLabel));
+
+    const auto regions = rrs::regionexport::regionsFromSession (session);
+    REQUIRE (regions.size() == 1);
+    CHECK (regions[0].label == nfdLabel);   // stored as authored
+    CHECK (regions[0].startSeconds == doctest::Approx (0.123).epsilon (1e-6));
+    CHECK (regions[0].endSeconds == doctest::Approx (1.234).epsilon (1e-6));
+
+    const auto outDir = dir.getChildFile ("Renders");
+    const auto outcome = rrs::regionexport::exportMarkedRegions (session, outDir);
+
+    for (auto& error : outcome.errors)
+        INFO (error.toStdString());
+
+    REQUIRE (outcome.errors.isEmpty());
+    REQUIRE (outcome.written.size() == 1);
+
+    const auto file = outcome.written[0].plan.destination;
+    CHECK (file.getFileName().startsWith ("01_"));
+    CHECK (file.getFileName().contains (nfcLabel));
+    CHECK_FALSE (file.getFileName().contains (nfdLabel));
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader (
+        wav.createReaderFor (new juce::FileInputStream (file), true));
+    REQUIRE (reader != nullptr);
+    CHECK (reader->sampleRate == doctest::Approx (48000.0));
+    CHECK ((int) reader->bitsPerSample == rrs::WavExport::bitDepth);
+
+    const auto expectedFrames = (juce::int64) std::llround ((1.234 - 0.123) * 48000.0);
+    const auto frameError = std::llabs (reader->lengthInSamples - expectedFrames);
+    INFO ("frames " << reader->lengthInSamples << " expected " << expectedFrames
+                    << " diff " << frameError);
+    CHECK (frameError <= 48);   // +-1 ms at 48 kHz
+
+    const auto report = juce::JSON::parse (
+        rrs::WavExport::reportFileFor (file).loadFileAsString());
+    REQUIRE (report.getDynamicObject() != nullptr);
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    CHECK (prop (report, "scope").toString() == "region");
+
+    const auto region = prop (report, "region");
+    REQUIRE (region.getDynamicObject() != nullptr);
+    CHECK (prop (region, "label").toString() == nfcLabel);
+    CHECK ((double) prop (region, "start") == doctest::Approx (0.123).epsilon (1e-6));
+    CHECK ((double) prop (region, "end") == doctest::Approx (1.234).epsilon (1e-6));
+    CHECK ((double) prop (report, "durationSeconds")
+           == doctest::Approx (1.111).epsilon (0.001));
+
+    session.close();
+}
+
+// P4-2 (FR-MST-4): cancelling a single region render through `ExportControl`
+// stops it, leaves no partial/temp file and keeps the previous destination and
+// report byte-identical.
+TEST_CASE ("region export: cancel during single region render leaves no partial file (P4-2)")
+{
+    auto dir = scratchDirectory ("region-export-cancel");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 30.0, 0.3f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("RegionCancel.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+    REQUIRE (session.addRegion (0.0, 30.0));
+
+    const auto outDir = dir.getChildFile ("Renders");
+    const auto plans = rrs::regionexport::planAll (
+        rrs::regionexport::regionsFromSession (session), outDir);
+    REQUIRE (plans.size() == 1);
+
+    const auto dest = plans[0].destination;
+    const auto reportFile = rrs::WavExport::reportFileFor (dest);
+    REQUIRE (dest.replaceWithText ("OLD REGION WAV"));
+    REQUIRE (reportFile.replaceWithText ("OLD REGION REPORT"));
+
+    bool cancelRequested = false;
+    int progressCalls = 0;
+
+    rrs::regionexport::ExportControl control;
+    control.shouldCancel = [&cancelRequested] () { return cancelRequested; };
+    control.onProgress = [&progressCalls, &cancelRequested] (float value)
+    {
+        juce::ignoreUnused (value);
+
+        if (++progressCalls >= 1)
+            cancelRequested = true;
+    };
+
+    const auto outcome = rrs::regionexport::exportPlanned (
+        session, plans, {}, -1, rrs::WavExportMastering {}, true, control);
+
+    REQUIRE (outcome.written.empty());
+    REQUIRE_FALSE (outcome.errors.isEmpty());
+    INFO (outcome.errors[0].toStdString());
+    CHECK (outcome.errors[0].contains ("Cancelled"));
+    CHECK (progressCalls >= 1);
+
+    CHECK (dest.loadFileAsString() == "OLD REGION WAV");
+    CHECK (reportFile.loadFileAsString() == "OLD REGION REPORT");
+
+    juce::Array<juce::File> leftovers;
+    outDir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+    outDir.findChildFiles (leftovers, juce::File::findFiles, false, "*.bak-*");
+    CHECK (leftovers.isEmpty());
+
+    session.close();
 }
