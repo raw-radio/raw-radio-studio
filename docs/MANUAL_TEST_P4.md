@@ -1,11 +1,15 @@
-# Ручное тестирование P4: метры мастера (LUFS-M) и фоновый отчёт рендера
+# Ручное тестирование P4: метры мастера (LUFS-M), отчёт рендера и render hardening
 
 Практический чек-лист ручной приёмки **пакета P4** (`PLAN_STUDIO_LEVEL.md` §5; контракт —
 [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.13 FR-MST-1…7, FR-AB-1…5): луфс-метр мастера с моментом
 **LUFS-M**, отчёт мастеринг-рендера (`<name>.report.json`) с версиями плагинов и фоновым замером,
-явная ошибка замера, отмена во время замера/рендера, транзакционная установка WAV+отчёта.
+явная ошибка замера, отмена во время замера/рендера, транзакционная установка WAV+отчёта;
+**P4-2:** CLI-валидация mastering-флагов, выбранные треки (`--tracks`), прогресс/Cancel
+одиночного экспорта и региона, NFC-имена и ±1 мс.
 
 Основа: `src/studio/RenderReport.{h,cpp}`, `src/studio/WavExport.{h,cpp}`,
+`src/studio/ExportCli.h`, `src/studio/ExportSelection.h`, `src/studio/UnicodeNfc.h`,
+`src/studio/WavRenderStage.h`, `src/ui/RegionExportOutcomeUi.h`,
 `src/ui/MasterMeterModel.h`, `src/ui/MixerLayout.h`, `src/ui/MixerPanel.cpp`,
 `src/ui/UiText.{h,cpp}`, `EPIC9_GAPS.md` §5.6.
 
@@ -14,13 +18,13 @@
 | Пакет | Содержание | Статус |
 |---|---|---|
 | **P4-1** | LUFS-M (5-я строка master-метра), `masterChain[].version`, фоновый замер/отчёт (`ok`, `measured:null`+`measureError` при ошибке), `Handle::getStage()`/`getReportProgress()`/`cancelAndWait()`, транзакционная установка WAV+report (`installPairAtomically`) | **доставлено merge `efd5a36`** (ветка `feat/p4-1-meter-report` от `main` `0c91e0c`: `db548c0` + `c6f3813` + `bd0a231`; ревью 1-й раунд `approve with comments` на `db548c0` → фикс `c6f3813` → дельта `approve with comments` → тест-миноры `bd0a231`; гейт ASan на `c6f3813` 12/12 `454.67 s`, на `bd0a231` 12/12 `457.68 s` (105; инкрементальная сборка); unit 246 / 183 268; Release targeted 103/103 (5 043), вкл. `mastering render*` 7/7 (168); Mac fast-set 3/3, `--i18n` OK, `add_test=12`); в установленную `f52f156` не входит |
-| **P4-2** | render scope/CLI flags (`--normalise-lufs`/`--true-peak` без рендер-флага → ошибка), прогресс/Cancel одиночного session-рендера, ±1 мс/NFC приёмка, строка A/B в отчёте; follow-up'ы P4-1 m2/m4 | **pending** |
-| **P4-3** | A/B против `<cm-project>/master/*.wav` (FR-AB-1…5) | **pending** |
+| **P4-2** | render scope/CLI validation (`ExportCli.h`), `--tracks` для `--export-session`/`--export-regions` + `selection` в отчёте, прогресс/Cancel одиночного экспорта и региона (`RegionExport::ExportControl`, `RegionExportOutcomeUi.h`, `WavRenderStage.h`), NFC (`UnicodeNfc.h`) и ±1 мс; follow-up'ы P4-1 m2/m4/m6 | **доставлено merge `36f2f9a`** (ветка `feat/p4-2-render-hardening` от `main` `524bd32`: `e8a5dae` + фиксы ревью `2d63dde`, `99b3a66`, `e0f07df`, `fa5f1be`; ревью `code-reviewer`: 1-й раунд `approve with comments` → `changes requested` ×3 (NFC CCC не по `UnicodeData`; post-join `failed` race в `MainComponent`; классификация отмены региона по флагу) → финал `approve with comments` на `fa5f1be`; гейт ASan на `fa5f1be` 12/12 `466.22 s` (105; сборка `569 s`); unit Mac 252 / 183 560, 105 Release 252 / 183 573; targeted `region export*, WavExport*` 13/13 (322); регресс 95/95 (4 843); Mac fast-set 3/3, `--i18n` OK, `add_test=12`); в установленную `f52f156` не входит |
+| **P4-3** | A/B против `<cm-project>/master/*.wav` (FR-AB-1…5); строка A/B в отчёте | **pending** |
 | **P4-4** | путь к −13.5 LUFS (brickwall-лимитер), mastering UI, FR-MM-15 VST-набор, docs | **pending** |
 
-**Сборка:** установленная сборка `f52f156` (devops, 2026-12-21) **P4-1 не содержит** — приёмка
-P4-1 идёт на сборке из `main` `efd5a36`+ или новой dmg (по решению владельца, после P4).
-Факты — `HANDOFF_MIX_MASTERING.md` §1, §7.25.
+**Сборка:** установленная сборка `f52f156` (devops, 2026-12-21) **P4-1 и P4-2 не содержит** —
+приёмка P4-1 и P4-2 идёт на сборке из `main` `36f2f9a`+ или новой dmg (по решению владельца,
+после P4). Факты — `HANDOFF_MIX_MASTERING.md` §1, §7.25, §7.26.
 
 **Безопасность:** всё делать на **копиях** в `$TMPDIR/raw-radio-p4/`; оригиналы `~/concerts/*`
 и релиз не трогать; существующий файл в `studio/Renders/` — только копия.
@@ -107,28 +111,95 @@ built-in или external), транспортом (слышен звук), до�
       восстановлен (щелчки/подсветка снова идут как до рендера); во время рендера метроном
       не слышен.
 
-## 6. Ограничения P4-1 (ожидаемое поведение, не баг приёмки)
+## 6. Render scope, CLI, прогресс/Cancel, NFC и ±1 мс (`[4-2]`, FR-MST-3/4/5/7)
+
+CLI-проверки — на бинаре сборки из `36f2f9a`+ (GUI не запускается):
+
+- [ ] `[4-2]` **CLI validation:** `--normalise-lufs -14` без `--export-session`/`--export-regions`
+      → exit 2, `error: --normalise-lufs need --export-session or --export-regions`; то же для
+      `--true-peak -1`, `--plain-render` и комбинаций (`--normalise-lufs/--true-peak`);
+      `--version` → 0; `--version --true-peak -1` → 2; `--list-plugins --plain-render` → 2;
+      `--measure <file.wav> --normalise-lufs -14` → 2; `--plain-render` вместе с
+      `--normalise-lufs`/`--true-peak` (при наличии render-флага) → ошибка конфликта.
+- [ ] `[4-2]` **Selected tracks (`--tracks`):** `--open-project <сессия> --export-session <out.wav>
+      --tracks 1,2` — WAV содержит только выбранные треки (+ return-треки кью-миксов); отчёт
+      `*.report.json` содержит `"selection": { "kind": "tracks", "trackNumbers": [1, 2] }`; без
+      `--tracks` объекта `selection` в отчёте нет. То же для `--export-regions <dir> --tracks 1,2`.
+      `--tracks 99` → exit 2 `error: --tracks: track 99 does not exist (1..N)`. Несуществующий
+      выбранный трек (stale-список) → `The selected tracks do not exist in this session.` до
+      создания каталога/файлов.
+- [ ] `[4-2]` **Прогресс/Cancel одиночного экспорта:** «Export WAV» → модальное окно с прогрессом
+      и кнопкой Cancel: стадии `Rendering WAV...` → `Measuring loudness and true peak...` (RU:
+      «Рендер WAV...» → «Измерение громкости и true-peak...»). Cancel во время рендера/замера →
+      отмена за ≤ 1 с, в `studio/Renders/` нет частичных файлов и temp, старый файл/отчёт не
+      тронуты, статус «Export cancelled» / «Экспорт отменён» (без success-тоста), метроном/плеер
+      восстановлены.
+- [ ] `[4-2]` **Cancel после завершения:** если к моменту нажатия Cancel файл уже записан (`done`),
+      экспорт завершается успехом (не «отменён»), файл и отчёт на месте.
+- [ ] `[4-2]` **Ошибка важнее отмены:** если рендер/замер упал, ошибка показывается как ошибка (не
+      маскируется под «Export cancelled»).
+- [ ] `[4-2]` **Прогресс/Cancel региона:** в панели Markup экспорт отмеченных регионов показывает
+      прогресс/Cancel-диалог; Cancel останавливает батч (следующие регионы не рендерятся), удаляет
+      temp, старые файлы/отчёты не тронуты; реальная ошибка/успех классифицируются по фактическому
+      результату (success / cancelled / error).
+- [ ] `[4-2]` **NFC-имена:** регион с кириллической меткой (и NFD-, и NFC-написанием одной и той
+      же метки) → файл в NFC-имени и отчёт `region`/`scene` в NFC; коллизия двух меток,
+      различающихся только NFD/NFC, обрабатывается как коллизия имён; имя и отчёт не зависят от
+      платформы.
+- [ ] `[4-2]` **±1 мс:** длительность региона в отчёте (`region.start`/`region.end`,
+      `durationSeconds`) совпадает с границами региона в `record.json` в пределах ±1 мс (для
+      48 кГц — ≤48 кадров).
+- [ ] `[4-2]` **RU-строки:** в русском интерфейсе диалог показывает «Рендер WAV...», «Измерение
+      громкости и true-peak...», «Экспорт отменён» (EN: `Rendering WAV...`, `Measuring loudness
+      and true peak...`, `Export cancelled`).
+
+## 7. Ограничения P4-1 (ожидаемое поведение, не баг приёмки)
 
 - A/B против эталона (`FR-AB-1…5`) ещё нет — **P4-3**; полей A/B в `*.report.json` нет.
-- Прогресс-бар/Cancel одиночного session-рендера в UI — **P4-2**; в P4-1 есть стадии/прогресс
-  замера и `cancelAndWait()` на уровне `WavExport` (тесты/API), проверка отмены из GUI — после
-  UI-части P4-2, где Cancel выведен в интерфейс.
 - Dither по умолчанию **выключен** (24-бит) и пишется как `targets.dither`; подтверждение
   владельца (R6-9) — открыто.
 - Crash между двумя rename (WAV установлен, отчёт — ещё нет) оставляет `*.bak-<uuid>` —
   известное ограничение (m6); авто-восстановление бэкапа не выполняется.
-- Windows-ветка backup/move/restore в P4-1 не собиралась/не тестировалась (только POSIX).
+- Windows-ветка backup/move/restore в P4-1 (и `installAtomically` в P4-2) не собиралась/не
+  тестировалась (только POSIX).
 - Тест-хуки (инъекция ошибки установки/замера) доступны только в тестовых сборках
   (`RRS_STUDIO_TEST_HOOKS`), в релиз не входят.
 - Ошибки движка `src/studio` в RU-интерфейсе остаются EN (P0.5b).
 
-## 7. Автотесты (справочно)
+### Ограничения P4-2 (ожидаемое поведение, не баг приёмки)
+
+- Диалог прогресса/Cancel создаётся только при `getPeer()!=nullptr` (в headless-тестах его нет) —
+  GUI-диалоги проверяются вручную по §6.
+- `isRegionExportCancelledError` матчит суффикс `Cancelled` — форма `NotCancelled`/
+  `OperationCancelled` может быть принята за отмену (follow-up, не блокер).
+- UI-wiring тест `MarkerListPanel::exportRegion` отсутствует — покрыт только pure-классификатор
+  `RegionExportOutcomeUi.h`.
+- `Main_ExportFailed` при пустом `{error}` показывает пустой текст ошибки (follow-up).
+- Windows-ветка `installAtomically` не собиралась/не тестировалась (POSIX only).
+
+## 8. Автотесты (справочно)
 
 ```bash
 scripts/local-macos-build.sh --test              # fast-set 3/3
 python3 tools/check_ui_ascii.py src --i18n       # ui-ascii: OK / ui-i18n: OK
 # канон: гейт ASan на 105 — ctest 12/12
 ```
+
+**Факт P4-2 (`fa5f1be`, ветка `feat/p4-2-render-hardening` от `main` `524bd32`, доставлено
+`36f2f9a`; автор/ревьюер `[прогон]`/`[отчёт]`):** ветка: `e8a5dae` + фиксы ревью `2d63dde`,
+`99b3a66`, `e0f07df`, `fa5f1be` → merge `36f2f9a` (`--no-ff --signoff`; 22 файла; новые
+`src/studio/ExportCli.h`, `src/studio/UnicodeNfc.h`, `src/studio/WavRenderStage.h`,
+`src/ui/RegionExportOutcomeUi.h`; `src/studio/ExportSelection.h` изменён). Ревью `code-reviewer`:
+1-й раунд `approve with comments` → `changes requested` ×3 (NFC CCC не по `UnicodeData`; post-join
+`failed` race в `MainComponent`; классификация отмены региона в `MarkerListPanel` по флагу вместо
+`Outcome`) → финал `approve with comments` на `fa5f1be`. Гейт: ASan на `fa5f1be` **12/12
+`466.22 s`** (105; инкрементальная сборка `569 s`; integration `416.24 s`, unit `3.42 s`;
+промежуточные фиксы `2d63dde`/`99b3a66`/`e0f07df` — `467.33`/`467.86`/`468.45 s`, не канон).
+Локально: unit Mac **252 / 183 560**, 105 Release **252 / 183 573**; targeted `region export*,
+WavExport*` **13/13 (322)**; регресс **95/95 (4 843)** (`mastering render*, master loudness*,
+master chain*, stems export*, region scenes*, live region scenes*, mix scenes*, mix recipe*, clip
+plugins in scenes*, automation:*`); Mac fast-set 3/3, `--i18n` OK, `add_test=12`. Follow-up'ы:
+см. §7 «Ограничения P4-2».
 
 **Факт P4-1 (`bd0a231`, ветка `feat/p4-1-meter-report` от `main` `0c91e0c`, доставлено
 `efd5a36`; автор/ревьюер `[прогон]`):** unit **246 / 183 268**; Release targeted **103/103

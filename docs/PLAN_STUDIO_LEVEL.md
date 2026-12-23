@@ -6,7 +6,12 @@
 > concert-prep), **FR-MM-17** (стерео-спред/ширина + свои плагины, P5), уточнения NG9/FR-MM-2/
 > FR-MM-15 и **D34**; FR-CAP-28 / FR-MX-9 / FR-MET-1 — **delivered** merge `4f71621` (concert-prep);
 > FR-MM-17 / D34 — backlog P5.
-> **Дата:** 2026-12-23 (обновлено: **P4-1 master meter LUFS-M and background render report — доставлено
+> **Дата:** 2026-12-23 (обновлено: **P4-2 render hardening — доставлено
+> merge `36f2f9a`** (ветка `feat/p4-2-render-hardening` от `main` `524bd32`: `e8a5dae` + фиксы
+> ревью `2d63dde`, `99b3a66`, `e0f07df`, `fa5f1be`; ревью `approve with comments` → `changes
+> requested` ×3 → `approve with comments` на `fa5f1be`; гейт ASan на `fa5f1be` 12/12 `466.22 s`
+> (105; сборка `569 s`); unit 252 / 183 573; `region export*, WavExport*` 13/13 (322); регресс
+> 95/95 (4 843)); §5; **P4-2 delivered, next P4-3**; ранее: **P4-1 master meter LUFS-M and background render report — доставлено
 > merge `efd5a36`** (ветка `feat/p4-1-meter-report` от `main` `0c91e0c`: `db548c0` + `c6f3813` +
 > `bd0a231`; ревью 1-й раунд `approve with comments` на `db548c0` → фикс `c6f3813` → дельта
 > `approve with comments` → тест-миноры `bd0a231`; гейт ASan на `bd0a231` 12/12 `457.68 s` (105;
@@ -1147,14 +1152,45 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ## 5. Пакет P4 — R6/A-B/живые метры + VST-набор (базовый план)
 
-> **Статус (2026-12-23): P4-1 доставлено — merge `efd5a36`** (`feat/p4-1-meter-report` от `main`
-> `0c91e0c`: `db548c0` + `c6f3813` + `bd0a231`; ревью `approve with comments` на `db548c0` →
-> дельта `approve with comments` на `c6f3813` → тест-миноры `bd0a231`; ASan на `bd0a231` **12/12
-> `457.68 s`** (105); unit 246 / 183 268; `mastering render*` 7/7 (168); детали — `EPIC9_GAPS.md`
-> §5.6, `HANDOFF_MIX_MASTERING.md` §7.25, чек-лист `MANUAL_TEST_P4.md` `[4-1]`). **Next: P4-2**
-> (render scope/CLI flags/progress+Cancel/±1 мс/NFC; follow-up'ы P4-1 m2/m4) → P4-3 A/B → P4-4
-> −13.5 LUFS/mastering UI/VST/docs. Установленная сборка `f52f156` не менялась; dmg — после P4 /
-> решения владельца.
+> **Статус (2026-12-23): P4-2 доставлено — merge `36f2f9a`** (`feat/p4-2-render-hardening` от
+> `main` `524bd32`: `e8a5dae` + `2d63dde` + `99b3a66` + `e0f07df` + `fa5f1be`; ревью `approve with
+> comments` → `changes requested` ×3 → `approve with comments`; ASan на `fa5f1be` **12/12
+> `466.22 s`** (105; сборка `569 s`); unit 252 / 183 573; `region export*, WavExport*` 13/13
+> (322); регресс 95/95 (4 843); детали — `EPIC9_GAPS.md` §5.6, `HANDOFF_MIX_MASTERING.md` §7.26,
+> чек-лист `MANUAL_TEST_P4.md` `[4-2]`); ранее — **P4-1 доставлено — merge `efd5a36`**
+> (`feat/p4-1-meter-report` от `main` `0c91e0c`: `db548c0` + `c6f3813` + `bd0a231`; ревью
+> `approve with comments` на `db548c0` → дельта `approve with comments` на `c6f3813` → тест-миноры
+> `bd0a231`; ASan на `bd0a231` **12/12 `457.68 s`** (105); unit 246 / 183 268; `mastering render*`
+> 7/7 (168); `HANDOFF_MIX_MASTERING.md` §7.25, чек-лист `MANUAL_TEST_P4.md` `[4-1]`).
+> **Next: P4-3 A/B** (FR-AB-1…5) → P4-4 −13.5 LUFS/mastering UI/VST/docs. Установленная сборка
+> `f52f156` не менялась (P4-1, P4-2 в неё не входят); dmg — после P4 / решения владельца.
+
+- **P4-2 render hardening (FR-MST-3/4/5/7) — доставлено `36f2f9a`:**
+  - **CLI validation** (`ExportCli.h`): `--normalise-lufs`/`--true-peak`/`--plain-render` без
+    `--export-session`/`--export-regions` → `error: <flags> need --export-session or
+    --export-regions`, exit 2; проверка после `--PluginScan`, до `--version`/`--measure`/
+    `--list-plugins`/selftests; конфликт `--plain-render` сохранён.
+  - **Selected tracks** (`ExportSelection.h` `mapTrackSelection` 1-based→0-based + return-closure,
+    `WavExportRange::{trackIndices, selectionTrackNumbers}`, `te::toBitSet` → `params.tracksToDo`,
+    `useMasterPlugins=true`): `--tracks` для `--export-session`/`--export-regions`; отчёт
+    `selection: { kind: "tracks", trackNumbers }` только при выборе; stale/out-of-range список →
+    `The selected tracks do not exist in this session.` до `createDirectory()`; CLI out-of-range →
+    exit 2.
+  - **Progress/Cancel:** модальный `AlertWindow` (`rendering`/`measuring`, Cancel → `cancelAndWait()`
+    → общий `finishWavExport`), `WavRenderStage.h` (`wavCancelDecisionFor`/
+    `wavCancelDecisionAfterJoin`: `failed` приоритетнее, `done` → success), `RegionExport::
+    ExportControl`, `RegionExportOutcomeUi.h` (классификация по фактическому `Outcome`), ключи
+    `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`; диалог при
+    `getPeer()!=nullptr`.
+  - **NFC/±1 мс:** `UnicodeNfc.h` `nfc::normalize` (CCC по `unicodedata` 13.0 — 0 расхождений);
+    `sanitizeLabel` до trim/разбиения, `baseFileName`/`uniqueFileName`, `region.label`/
+    `scene.label`; тест ±1 мс (кадры ≤48 при 48 кГц, NFC-кириллица в имени/отчёте).
+  - **P4-1 follow-up'ы:** m2 комментарии `WavExport.h`; m4 `restoreError`/лог backup/Windows-текст
+    ошибки; m6 crash между rename задокументирован в `RenderReport.h`.
+  - **Follow-up'ы P4-2:** `isRegionExportCancelledError` суффикс `endsWith("Cancelled")` может
+    ловить `NotCancelled`/`OperationCancelled`; UI-wiring тест `MarkerListPanel::exportRegion`;
+    `Main_ExportFailed` с пустым `{error}`; Windows-ветка `installAtomically` не собиралась;
+    ручная GUI-проверка диалогов прогресса/Cancel.
 
 - **P4-1 Живые метры мастера (FR-MST-1/FR-MM-9) — доставлено `efd5a36`:**
   - **LUFS-M** — 5-я строка master-метра (I/S/M/TP/LRA), блок 45 px (5×9) в `MixerLayout`,
@@ -1165,12 +1201,11 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
     rename; `Handle::getStage()/getReportProgress()/cancelAndWait()`; ошибка замера → WAV валиден,
     `ok:false`/`measured:null`/`measureError`; успех `ok:true`; пара WAV+report —
     `installPairAtomically` (preflight, `*.bak-<uuid>`, rollback).
-- **P4-2 R6 follow-ups (next):** `--normalise-lufs`/`--true-peak` без рендер-флага → ошибка (не
-  игнор); прогресс/Cancel одиночного session-рендера (FR-MST-4) в UI; ±1 мс/NFC приёмка
-  (FR-MST-3); render scope/CLI flags; строка A/B в отчёте (FR-AB-3); follow-up'ы P4-1 m2 (stale
-  комментарий `WavExport.h`) и m4 (error-пути `installAtomically`); подтверждение dither-дефолта
-  (FR-MST-5, решение владельца — R6-9). (`version` в `masterChain`, фоновый замер, ошибка замера —
-  уже P4-1.)
+- **P4-2 R6 follow-ups — доставлено `36f2f9a`** (детали выше); осталось не из P4-2: строка A/B в
+  отчёте (FR-AB-3) — P4-3; подтверждение dither-дефолта (FR-MST-5, решение владельца — R6-9).
+  Follow-up'ы P4-2 (не блокеры): `isRegionExportCancelledError` суффикс, UI-wiring тест
+  `MarkerListPanel::exportRegion`, пустой `{error}` в `Main_ExportFailed`, Windows-ветка
+  `installAtomically`, ручная GUI-проверка диалогов прогресса/Cancel.
 - **P4-3 A/B (FR-AB-1…5):** загрузка эталона `cm`/любого WAV read-only; синхронное воспроизведение
   и переключение без клика; loudness matching (ΔLUFS/ΔTP на регионе); эталон **никогда** не попадает
   в рендер/стемы/экспорт (исключён из `tracksToDo`/графа рендера); состояние A/B не персистится как
@@ -1277,7 +1312,7 @@ mono-safe).
 | UI bypass (тумблеры/banner), UI copy/paste/apply-to-regions, UI индикация сцен | **P3-2, P3-3, P3-4** |
 | A3/(c) шины/посылы; A4/FR-MM-8/9 мастер-цепь+метр; A5 `mix.json` GUI; C1–C3 UI-долги | P3-1 |
 | Автоматизация pan/master + режимы + лейн; фаза 2 параметры плагинов | P2-1, P2-2 |
-| R6 follow-ups (`version`, фоновый замер, ошибки, прогресс/Cancel, ±1 мс/NFC, dither); живые метры | **P4-1** (доставлено `efd5a36`), **P4-2** |
+| R6 follow-ups (`version`, фоновый замер, ошибки, прогресс/Cancel, ±1 мс/NFC, dither); живые метры | **P4-1** (доставлено `efd5a36`), **P4-2** (доставлено `36f2f9a`) |
 | A/B эталона (FR-AB-1…5); путь −13.5 LUFS; FR-MM-15 VST-набор; FR-MM-10 UI | P4-3, P4-4 |
 | Open — подготовка концертной сессии без старта записи (FR-CAP-28) | **concert-prep** (доставлено `4f71621`) |
 | Фейдеры: колесо/тонкий drag 0.1 дБ, один жест = undo/save (FR-MX-9) | **concert-prep** (доставлено `4f71621`) |
@@ -1304,7 +1339,7 @@ mono-safe).
 | 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | **P2-2a plugin parameter automation core — доставлено merge `a666dee`** (ветка `feat/p2-2a-plugin-automation-core` от `becd934`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1450), регресс 100/100 (4846)), §3: `PluginParameterMap.h`, listing builtin/external на треках/bus/мастере, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, render ≥ 1 дБ; scope v1 — эффекты, clip-плагины/инструменты вне; **P2-2c recipe v5 (`pluginAutomation[]`) — доставлено merge `56ca1ba`** (ветка `feat/p2-2c-recipe-v5` от `main` `11fed4f` (код-база `a666dee`): `985aac9` + фикс `1fdba0d`; ревью `approve with comments` на `985aac9` → дельта `approve with comments` на `1fdba0d`; гейт 2 на `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1831), `automation:*` 29/29 (1451), `plugin transfer*` 13/13 (462)), §3: `pluginAutomation[]` scope track/bus/master, builtin/external identity, 10 000 точек/1000 entries, minimal writer v1–v4 байт-в-байт, capture, apply keep-set/deferred-проверка, сцены v5, `--apply-mix`/`MixFileModel` v1..v5; далее **2b** write-on-move → **2d** UI → **2e**; новая dmg — после 2d/решения. **P2-2b plugin parameter write-on-move — доставлено merge `8ea56b9`** (ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee`; ревью `approve with comments` на `c355aee`; гейт 2 на `c355aee` Release 12/12 `385.04 s` + ASan 12/12 `444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1741), `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1831), `plugin transfer*` 13/13 (462)), §3: `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; пасс = одна undo `Automation pass` + один save; трек-плагин делит `Track::automationMode`; master plugin write запрещён; touch/write punch-out, latch до stop, play-start punch-in; linked-pair member plugin write разрешён; **P2-2d plugin parameter UI — доставлено merge `4735bd4`** (ветка `feat/p2-2d-plugin-ui` от `main` `e5ec6f4` (UX-спека `docs/UX_AUTOMATION.md`): `added2b` + `a727faf` + `e9cd17a` + `e9184eb`; ревью `changes requested` на `a727faf` (B1, M1 54 px, миноры) → `approve with comments` на `e9cd17a`; гейт 2 на `e9184eb` Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`; unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx picker:*` 1/1 (41)), §3: FX-чип `FX ▾` + поповер, plugin-лейн (normalized 0..1, 2-строк. gutter, readout), master-plugin без write/`WR` (`Auto_MasterPluginNoWrite`), builtin `ParamRow` 54 px + `AUTO`/`WR` + write-on-move drag (B1 — отказ не проваливается в static), external `[Editor][Automation]` (редактор hide, не destroy) + строки 28 px, микшер `AUTO` min 24 px / скрыт < 54 px, 10 новых ключей #40–#49 (49 `Auto_*`); **P2-2a–2d доставлены, 2e — docs-пакет**; далее **2e** → P2-1e; новая dmg — по решению (после 2d/2e). **P2-1d lane UI — доставлено merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + фикс `553e40c` от `689e42c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §3: лейн 64 px + master-лейн, snap, точки/Bézier, point API, live-пасс, `AUTO`/`WR`-бейджи, 39 ключей `Auto_*`; **P2-1 (1a–1d) в `main`**; далее **1e** верификация/приёмка → P2-2; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1b modes/write-on-move — доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §3: per-track режимы, write-on-move (пасс = одна undo `Automation pass`), offset-жесты pan/мастера, WR-бейдж, 4 ключа `Auto_*`; далее **1d** lane UI → **1e** → P2-2; install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1c recipe v4 — доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §3: `panAutomation[]`/`masterAutomation`/`pairAutomation[]`, дубли запрещены, захват пары, cheap P2-1a fixes; далее **1b** режимы/write-on-move → **1d** lane UI → **1e** → P2-2; install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1a automation core — доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §3: track volume/pan, master volume/pan, linked-pair, master mute wins, orphan warning, static guards, undo/redo fix; далее **1c** рецепт v4 → **1b** режимы/write-on-move → **1d** lane UI → **1e**; P2-2 plugin-параметры — позже; install новой сборки — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance |
 | 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | **доставлено `4bc00dc`** (2026-12-19): шины/посылы/return, мастер + LUFS/TP, `mix.json` Save/Load; миноры §7.12 |
 | 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | **доставлено**: base `4bc00dc` (P3-4 pure `SceneBadgeModel`, ключи P3-3) + остаток P3-3/P3-4 UI merge **`76cbf02`** (`14d4f7c` + фикс `0f4b37d`), ревью 1 `changes requested` (B1, M1–M8) → дельта **`approve with comments`** на `0f4b37d`; гейт 2 на `0f4b37d`: Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`); локально fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; **P3 полностью закрыт**; follow-up'ы (M-A пустая цепь-очистка и др.) — `EPIC9_GAPS.md` §5.4v, `HANDOFF_MIX_MASTERING.md` §7.13; dmg/install P3+concert-prep — выполнено devops (2026-12-19), installed — awaiting owner acceptance |
-| 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | **P4-1 доставлено merge `efd5a36`** (`feat/p4-1-meter-report` от `0c91e0c`: `db548c0` + `c6f3813` + `bd0a231`; ревью `approve with comments` → дельта `approve with comments` → тест-миноры; ASan на `bd0a231` 12/12 `457.68 s` (105); unit 246 / 183 268, `mastering render*` 7/7 (168)) — LUFS-M, `masterChain[].version`, фоновый замер/отчёт, `ok`/`measureError`/`installPairAtomically`; §5; **next P4-2** → P4-3 A/B → P4-4; R6-6/R6-9 open |
+| 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | **P4-2 доставлено merge `36f2f9a`** (`feat/p4-2-render-hardening` от `main` `524bd32`: `e8a5dae` + фиксы `2d63dde`, `99b3a66`, `e0f07df`, `fa5f1be`; ревью `approve with comments` → `changes requested` ×3 → `approve with comments`; ASan на `fa5f1be` 12/12 `466.22 s` (105); unit 252 / 183 573; `region export*, WavExport*` 13/13 (322); регресс 95/95 (4 843)) — CLI validation, `--tracks` для session/regions, progress/Cancel, NFC + ±1 мс, P4-1 m2/m4/m6; §5; **next P4-3 A/B** → P4-4; ранее **P4-1 доставлено merge `efd5a36`** (`feat/p4-1-meter-report` от `0c91e0c`: `db548c0` + `c6f3813` + `bd0a231`; ревью `approve with comments` → дельта `approve with comments` → тест-миноры; ASan на `bd0a231` 12/12 `457.68 s` (105); unit 246 / 183 268, `mastering render*` 7/7 (168)) — LUFS-M, `masterChain[].version`, фоновый замер/отчёт, `ok`/`measureError`/`installPairAtomically`; R6-6/R6-9 open |
 | 8.5 | **concert-prep**: Open (FR-CAP-28), фейдеры 0.1 дБ (FR-MX-9), моно-VU (FR-MET-1) | **P1** (вечер 2026-12-19 — новый концерт) | `main` `76cbf02` (P3 полностью закрыт) | M | **доставлено merge `4f71621`** (`d390741` + фикс `2caa5d0`, `approve` на `2caa5d0`); гейт 2 на `2caa5d0`: Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`); локально fast-set 3/3, unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172, `add_test`=12; ревьюер `concert Open*` 4/4 (76); **установлено devops (2026-12-19):** dmg `da877660…` (14 921 825 B), бинарь `1538df7d…` (32 201 984 B), `installed — awaiting owner acceptance` (GUI не запускался); rollback `…20261219T111459Z/` (бинарь `6d22210f…`, расхождение с ранее задокументированной `9ba8bdde…`); чек-лист `MANUAL_TEST_CONCERT_PREP.md`; open follow-up'ы — `EPIC9_GAPS.md` §5.4w |
 | 8.6 | **concert-retake-collapse**: retake финализированного тейка (FR-CAP-29), сворачивание Inputs/Tracks (FR-MX-10) | **P1** (концерт 2026-12-19 вечера) | `main` `061a89e` (ветка `be13c87` от `f616862`) | M | **доставлено merge `061a89e`** (ревью `approve with comments` на `be13c87`, блокеров нет); гейт 2 на `be13c87`: Release 12/12 (`350.12 s`) + ASan 12/12 (`397.84 s`); локально fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test=12`; integration на 105: `concert retake*` 2/89, `Inputs/Tracks panel: manual collapse*` 1/13; **dmg/установка — DONE (devops 2026-12-19):** dmg `134cceae…`, бинарь `4ce12769…`, installed — awaiting owner acceptance; чек-лист `MANUAL_TEST_CONCERT_PREP.md` §3a; open follow-ups — `EPIC9_GAPS.md` §5.4x |
 | 1 | **Recorder reliability hotfix**: prealloc delta (FR-CAP-30) + stopped-channel guard (FR-CAP-31) | **P0** (после концерта 19–20.12.2026, **до P2**) | main `2fa9068` (инцидент 2026-12-19) | M | **доставлено merge `5bec73a`; установлено devops 2026-12-20** (`d1a2588` + фикс `6de3bc3`; дельта-ревью `approve with comments` на `6de3bc3`, блокеров/мажоров нет); гейт 2 на `6de3bc3`: Release 12/12 (`352.61 s`) + ASan 12/12 (`401.86 s`); локально unit 227 / 83 921, channel-lock 108/108, panel 29/29, Mac fast-set 3/3, `--i18n` OK, `add_test=12`; **dmg/установка — DONE (devops, 2026-12-20): dmg `76a148de…`, бинарь `f1a69853…`**; факты — `EPIC9_GAPS.md` §5.4y, план — §2b; приёмка — `MANUAL_TEST_CONCERT_PREP.md` §6 |

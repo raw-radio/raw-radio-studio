@@ -3260,17 +3260,80 @@ duplicated logic in `planPlugin`; all documented here.
 > (in P4-2), m4 error paths of `installAtomically` (P4-2/next package), m6 crash between the two
 > renames (`.bak-*` remains — known limitation); the Windows branch was not built/tested (POSIX
 > only).
+>
+> **Status update (2026-12-23) — P4-2 delivered (merge `36f2f9a`, FR-MST-3/4/5/7).** Branch
+> `feat/p4-2-render-hardening` from `main` `524bd32`: `e8a5dae`
+> (`feat(studio): P4-2 render scope, CLI validation, progress+cancel, NFC and ±1 ms (FR-MST-3/4)`)
+> + review fixes `2d63dde`, `99b3a66`, `e0f07df`, `fa5f1be` → **merged `36f2f9a`**
+> (`merge: P4-2 render hardening — CLI validation, selected tracks, progress/Cancel, NFC and ±1 ms
+> (FR-MST-3/4/5)`; `--no-ff --signoff`; 22 files; new `src/studio/ExportCli.h`,
+> `src/studio/UnicodeNfc.h`, `src/studio/WavRenderStage.h`, `src/ui/RegionExportOutcomeUi.h`;
+> `src/studio/ExportSelection.h` was changed, not new). Review `code-reviewer`: 1st round
+> `approve with comments` → `changes requested` ×3 (NFC CCC not per `UnicodeData`; post-join
+> `failed` race in `MainComponent`; region-cancel classification in `MarkerListPanel` by a flag
+> instead of the actual `Outcome`) → final **`approve with comments`** on `fa5f1be`. **ASan gate on
+> `fa5f1be` (105, incremental):** build `569 s`, `ctest` **12/12**, `466.22 s` (integration
+> `416.24 s`, unit `3.42 s`). Numbers: unit Mac **252 / 183 560**, 105 Release **252 / 183 573**;
+> targeted `region export*, WavExport*` **13/13 (322)**; regress **95/95 (4 843)**
+> (`mastering render*, master loudness*, master chain*, stems export*, region scenes*, live region
+> scenes*, mix scenes*, mix recipe*, clip plugins in scenes*, automation:*`); Mac fast-set 3/3;
+> `--i18n` OK; `add_test=12`. ASan runs of the intermediate fixes (`2d63dde` `467.33 s`, `99b3a66`
+> `467.86 s`, `e0f07df` `468.45 s`) are not the canon. **Delivered:** (1) **CLI validation** —
+> `ExportCli.h` `validateRenderFlags()`/`validateRenderFlagsFromArgs()`: `--normalise-lufs`/
+> `--true-peak`/`--plain-render` without `--export-session`/`--export-regions` →
+> `error: <flags> need --export-session or --export-regions`, exit 2; runs after `--PluginScan` and
+> before `--version`/`--measure`/`--list-plugins`/selftests; `--plain-render` + mastering flags
+> conflict kept; (2) **selected tracks (FR-MST-3)** — `ExportSelection.h` `mapTrackSelection`
+> (1-based → 0-based + return-closure, validation), `WavExportRange::{trackIndices,
+> selectionTrackNumbers}`, `WavExport::start` → `te::toBitSet` selected `AudioTrack*` →
+> `params.tracksToDo`, `useMasterPlugins=true`; works for `--export-session`/`--export-regions`;
+> `--tracks` also valid for stems/multitrack; stale/out-of-range non-empty list →
+> `fail("The selected tracks do not exist in this session.")` **before** `createDirectory()`;
+> report `selection: { kind: "tracks", trackNumbers: [...] }` only when a selection was given;
+> out-of-range CLI → exit 2 (`error: --tracks: track 99 does not exist (1..2)`); (3)
+> **progress/Cancel (FR-MST-4)** — `MainComponent::beginWavExport` modal `AlertWindow` (stages
+> `rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel →
+> `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel), `requestId`
+> guard; race: `WavRenderStage.h` (`WavCancelDecision`/`wavCancelDecisionFor`/
+> `wavCancelDecisionAfterJoin`: `failed` wins → wait for the queued completion with the real
+> error; `done` → success; else cancelled), stage re-read after join; `RegionExport::ExportControl
+> {shouldCancel, onProgress}` in `exportPlanned`/`renderOne`/`exportMarkedRegions` — cancel
+> removes temps, leaves the old destination/report untouched, stops the batch;
+> `MarkerListPanel::exportRegion` progress/Cancel dialog; `RegionExportOutcomeUi.h`
+> (`classifyRegionExportOutcome`/`isRegionExportCancelledError`) classifies from the actual
+> `Outcome` (success/cancelled/error; `finishAsSuccess` on Cancel is not lost, a real error is not
+> masked); new keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled` (EN/RU);
+> the dialog is gated by `getPeer()!=nullptr` (headless); (4) **NFC and ±1 ms (FR-MST-3/4)** —
+> `UnicodeNfc.h` `nfc::normalize` (Cyrillic canonical pairs incl. 0476/0477, Latin-1/Ext-A, Hangul
+> algorithmically, CCC table 0300–036F + 0483–0489 + 1AB0–1ABF + 1DC0–1DFF + 20D0–20F0 + FE20–FE2F
+> verified against `unicodedata` 13.0 — 0 mismatches; unknown marks outside the blocks = starter;
+> invalid UTF-8 → input unchanged); applied in `RegionExportNaming::sanitizeLabel` before
+> trim/split, `baseFileName`/`uniqueFileName` (collisions compared in NFC), `region.label` and
+> `scene.label` (in `RegionExport.cpp`/`WavExport.cpp`); ±1 ms test (frames ≤48 at 48 kHz,
+> `region.start/end`, `durationSeconds`, NFC Cyrillic in name/report); (5) **P4-1 follow-ups** —
+> m2 `WavExport.h` comments fixed; m4 `installPairAtomically`/`installAtomically` propagate
+> `restoreError`, log an undeleted backup, the Windows branch builds a fresh error text; m6 crash
+> between renames documented in `RenderReport.h`. **P4-2 follow-ups (not blockers):**
+> `isRegionExportCancelledError` suffix `endsWith("Cancelled")` may catch `NotCancelled`/
+> `OperationCancelled` (narrow to `== "Cancelled"`/`endsWith(" Cancelled")` or document; pin the
+> forms `"Export Cancelled"`/`"Cancelled: ..."` in tests); UI-wiring test of
+> `MarkerListPanel::exportRegion` (success/cancelled/error) — only the pure classifier is tested
+> now; fallback `Main_ExportFailed` with an empty `{error}` (meaningful text `"unknown error"`/
+> `"no output produced"`); Windows branch of `installAtomically` was not built/tested (POSIX
+> only); manual GUI check of the progress/Cancel dialogs (headless creates none). **P4 status:**
+> P4-1 and **P4-2 delivered**; next **P4-3** A/B → **P4-4** −13.5 LUFS/mastering UI/VST/docs.
+> Installed build `f52f156` unchanged; dmg — after P4 / owner decision.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
 | R6-1 — master LUFS/TP meter (EBU R128) | FR-MM-9, **FR-MST-1**, NFR-MST-1 | **delivered (live meter) — P3-2 + P4-1** — live master meter **LUFS-I / LUFS-S / LUFS-M / TP / LRA** + limiter GR (`LoudnessMeterPlugin`, `te::LoudnessMeter`; §5.4u) with the P4-1 **LUFS-M** 5th row (`Master_MeterMomentary`, `formatMomentaryLufs`, 45 px block in `MixerLayout`); rendered-file measurement (`WavExport::measureFile`, `--measure`, report `measured`) — §5.4k; accuracy acceptance (NFR-MST-1) not yet recorded |
 | R6-2 — render with LUFS normalisation / true-peak limit | FR-MM-10, **FR-MST-2** | **delivered** — `WavExport::Mastering` → `Renderer::Parameters` (`shouldNormaliseByLUFS`, `normaliseToLevelDb` −13.5, `limitTruePeak`, `truePeakCeilingDb` −1.0, `ditheringEnabled`); `limitTruePeak` = gain hold-back, not a limiter; CLI `--normalise-lufs` / `--true-peak` / `--plain-render`; GUI session/region export uses `defaultMastering()` (`adb74ea`); measurement + report are now **off the message thread** and the WAV+report pair is installed atomically (P4-1, §5.6 note) |
-| R6-3 — export selected tracks only | FR-MM-12, **FR-MST-3** | **partial** — `--export-stems --tracks 1,2,7` + GUI `TrackSelectDialog`; `--export-multitrack` raw slices; no track selection for a single session mix |
-| R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | **partial** — `RegionExport` (+ range/stems/multitrack, `b06c660`) and `RegionExportNaming`; a region's mix scene is applied and reported; the ±1 ms acceptance test is not recorded (**P4-2**) |
-| R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | **partial** — export locks/serialisation, a timed-out region render fails alone, the stems batch has progress; **P4-1** adds background measurement: `Handle::getStage()` (`rendering/measuring/done/cancelled/failed`), `getReportProgress()`, `cancelAndWait()` (cancel during measuring/rendering removes the temp and leaves the previous destination/report untouched; metronome restored); no progress bar / Cancel for a single session export (**P4-2**) |
+| R6-3 — export selected tracks only | FR-MM-12, **FR-MST-3** | **delivered (P4-2)** — `--export-stems --tracks 1,2,7` + GUI `TrackSelectDialog`; `--export-multitrack` raw slices; **P4-2:** `--tracks` now also works for `--export-session`/`--export-regions` (`ExportSelection.h` `mapTrackSelection` 1-based → 0-based + return-closure, `WavExportRange::{trackIndices, selectionTrackNumbers}` → `te::toBitSet` → `params.tracksToDo`, `useMasterPlugins=true`); report `selection: { kind: "tracks", trackNumbers: [...] }` only when a selection was given; a stale/out-of-range non-empty list fails with `The selected tracks do not exist in this session.` before `createDirectory()`; out-of-range CLI → exit 2 |
+| R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | **delivered (P4-2)** — `RegionExport` (+ range/stems/multitrack, `b06c660`) and `RegionExportNaming`; a region's mix scene is applied and reported; **P4-2:** `UnicodeNfc.h` `nfc::normalize` (CCC table verified against `unicodedata` 13.0; Cyrillic/Latin/Hangul pairs; invalid UTF-8 unchanged) applied in `sanitizeLabel` before trim/split, in `baseFileName`/`uniqueFileName` (collisions compared in NFC), and to `region.label`/`scene.label` in the report; ±1 ms test recorded (frames ≤48 at 48 kHz, `region.start/end`, `durationSeconds`, NFC Cyrillic in name/report) |
+| R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | **delivered (P4-2) for session, single region and region batch** — export locks/serialisation, a timed-out region render fails alone, the stems batch has progress; **P4-1:** background measurement (`Handle::getStage()` `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`, temp removed, previous destination/report untouched, metronome restored); **P4-2:** modal progress/Cancel dialog for `MainComponent::beginWavExport` (`rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel → `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel) and for `MarkerListPanel::exportRegion`; `RegionExport::ExportControl {shouldCancel, onProgress}` in `exportPlanned`/`renderOne`/`exportMarkedRegions` (cancel removes temps, leaves the old destination/report, stops the batch); cancel race decided by `WavRenderStage.h` (`failed` wins → real error, `done` → success, stage re-read after join) and `RegionExportOutcomeUi.h` (classification from the actual outcome, not the cancel flag); new keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`; dialog gated `getPeer()!=nullptr` (headless) |
 | R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | **open** — no reference track / switching yet (**P4-3**) |
-| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **partial (P4-1 extended)** — report `<name>.report.json` next to every successful render (`ok`, `measured`, `targets`, `masterChain` **with `version`** — external `desc.version`, builtin studio version, fallback `"unknown"`, `studioVersion`, `utcDate`, `scene`); **measurement error → WAV valid, `ok:false`, `measured:null`, `measureError`** (never silently skipped); WAV+report pair installed transactionally (`installPairAtomically`, rollback, `*.bak-<uuid>`; crash between renames leaves `.bak-*` — known limitation); dither off by default and recorded (**R6-9** still owner-open); `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app) |
-| R6-8 — R6 tests + review | —, NFR-MST-2 | open — tests exist (listed in §5.4k; P4-1 adds `mastering render*` 7/7 (168) and unit coverage); review verdict and gate 2 for the original R6 packages are not recorded |
+| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **delivered (P4-2 extended P4-1)** — report `<name>.report.json` next to every successful render (`ok`, `measured`, `targets`, `masterChain` **with `version`** — external `desc.version`, builtin studio version, fallback `"unknown"`, `studioVersion`, `utcDate`, `scene`, **`selection: { kind: "tracks", trackNumbers }` when tracks were selected**; NFC `region`/`scene` labels); **measurement error → WAV valid, `ok:false`, `measured:null`, `measureError`** (never silently skipped); WAV+report pair installed transactionally (`installPairAtomically`, rollback, `*.bak-<uuid>`; crash between renames leaves `.bak-*` — known limitation); dither off by default and recorded (**R6-9** still owner-open); `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app); CLI validation — mastering flags without a render flag → exit 2 |
+| R6-8 — R6 tests + review | —, NFR-MST-2 | **partial** — tests exist (listed in §5.4k; P4-1 adds `mastering render*` 7/7 (168) and unit coverage; P4-2 adds `region export*, WavExport*` 13/13 (322) and regress 95/95 (4 843), unit 252 / 183 573); review verdict and gate 2 for the original R6 packages are not recorded (P4-1 and P4-2 verdicts/gates are recorded above) |
 | **R6-9 — dither policy decision** | **FR-MST-5** | **open** — the spec default is **off at 24-bit** (`ditheringEnabled = false`), reported as `targets.dither`; the owner's confirmation is still open (owner decision, not a code package) |
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)

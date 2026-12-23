@@ -162,6 +162,15 @@ All files are **24-bit** at the session sample rate (the open device's rate, or
 the 48 kHz default when no device is open). Rendering runs offline/faster than
 real time; the app returns to normal playback and monitoring when it finishes.
 
+**Selected tracks (`--tracks`)** — the CLI `--tracks 1,2,7` (1-based) works for stems and
+multitrack and also for **`--export-session`** and **`--export-regions`**: only the selected
+tracks are rendered (and every cue-return track, so a send from a selected track still reaches
+its return). The report then carries `selection: { kind: "tracks", trackNumbers: [...] }`. A
+stale/out-of-range list fails before any file or folder is created (`The selected tracks do not
+exist in this session.`). Mastering flags `--normalise-lufs`, `--true-peak` and `--plain-render`
+require `--export-session` or `--export-regions` — without one the CLI exits with code 2 and
+`error: <flags> need --export-session or --export-regions`.
+
 ---
 
 ## 7. Region export
@@ -177,6 +186,14 @@ real time; the app returns to normal playback and monitoring when it finishes.
 4. Press **Clear region** to drop the selection.
 
 For a whole-session export, press **Export WAV** instead (no selection needed).
+
+**Progress and Cancel:** a single session export and a region export show a modal progress dialog
+(stages **Rendering WAV...** → **Measuring loudness and true peak...**) with a **Cancel** button;
+cancelling removes the temporary files, leaves the old file/report untouched and stops a region
+batch. A cancel that arrives after the files were already written finishes as success; a real
+failure is reported as an error, not as a cancel. File and report region/scene labels are
+normalised to **NFC** (Cyrillic names survive macOS/Linux); a region render's duration matches
+the region to ±1 ms.
 
 ---
 
@@ -1263,6 +1280,17 @@ measurement is never silently skipped), and completion reports failure. Cancel d
 measurement removes the temporary files, leaves the previous file untouched and restores the
 metronome. A/B against a reference is the next package (P4-3); dither is off by default
 (`targets.dither`).
+
+**P4-2 render hardening (delivered merge `36f2f9a`; not in the installed build `f52f156`):**
+`--tracks 1,2,7` now also applies to `--export-session` and `--export-regions` (the report adds
+`selection: { kind: "tracks", trackNumbers: [...] }` only when tracks were selected);
+`--normalise-lufs`/`--true-peak`/`--plain-render` without `--export-session` or
+`--export-regions` exit with code 2; a single session export and a region export have a modal
+progress/Cancel dialog (stages `rendering` → `measuring`; Cancel removes temp files, leaves the
+old destination/report untouched, stops a region batch); region/scene labels and names are
+NFC-normalised and a region's ±1 ms duration is covered by tests. Open follow-ups: cancel-marker
+suffix matching, UI-wiring test of the region dialog, empty error text on a failed export without
+a message, Windows branch untested.
 
 ---
 

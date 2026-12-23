@@ -5,9 +5,32 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.29.0
-> **Last updated:** 2026-12-23 (Epic 9 — **delivery note: P4-1 master meter LUFS-M and background
-> render report is delivered** in `main` — merge `efd5a36` (`merge: P4-1 master meter LUFS-M and
+> **Document version:** 1.30.0
+> **Last updated:** 2026-12-23 (Epic 9 — **delivery note: P4-2 render hardening is delivered** in
+> `main` — merge `36f2f9a` (`merge: P4-2 render hardening — CLI validation, selected tracks,
+> progress/Cancel, NFC and ±1 ms (FR-MST-3/4/5)`; branch `feat/p4-2-render-hardening` from `main`
+> `524bd32`: `e8a5dae` + review fixes `2d63dde`, `99b3a66`, `e0f07df`, `fa5f1be`; 22 files; new
+> `src/studio/{ExportCli,UnicodeNfc,WavRenderStage}.h`, `src/ui/RegionExportOutcomeUi.h`;
+> `src/studio/ExportSelection.h` changed, not new). Review `code-reviewer`: 1st round `approve with
+> comments` → `changes requested` ×3 (NFC CCC not per `UnicodeData`; post-join `failed` race in
+> `MainComponent`; region-cancel classification in `MarkerListPanel` by a flag instead of the
+> actual `Outcome`) → final **`approve with comments`** on `fa5f1be`. Gate: ASan on `fa5f1be`
+> **12/12 `466.22 s`** (105; incremental build `569 s`; integration `416.24 s`, unit `3.42 s`).
+> Numbers: unit Mac 252 / 183 560, 105 Release 252 / 183 573; targeted `region export*,
+> WavExport*` **13/13 (322)**; regress **95/95 (4 843)**; Mac fast-set 3/3, `--i18n` OK,
+> `add_test=12`. **Delivered (FR-MST-3/4/5/7):** CLI validation (`ExportCli.h`: `--normalise-lufs`/
+> `--true-peak`/`--plain-render` without `--export-session`/`--export-regions` → exit 2 before
+> `--version`/`--measure`/`--list-plugins`/selftests); selected tracks for `--export-session`/
+> `--export-regions` (`ExportSelection.h` `mapTrackSelection`, `params.tracksToDo`, report
+> `selection: { kind: "tracks", trackNumbers }`, stale list fails before `createDirectory()`);
+> progress/Cancel for a single session export and a region (modal `AlertWindow`, stages
+> `rendering`/`measuring`, `cancelAndWait()`, `WavRenderStage.h` post-join race decision,
+> `RegionExport::ExportControl`, `RegionExportOutcomeUi.h`, keys `Main_ExportRendering`/
+> `Main_ExportMeasuring`/`Main_ExportCancelled`); `UnicodeNfc.h` (`nfc::normalize`, CCC table per
+> `unicodedata` 13.0) for region/scene labels and names; ±1 ms test; P4-1 follow-ups m2/m4/m6.
+> **P4-2 delivered; next P4-3 → P4-4; R6-6 A/B open (P4-3), R6-9 dither — owner decision.**
+> Installed build `f52f156` unchanged. Previously — **delivery note: P4-1 master meter LUFS-M and
+> background render report is delivered** in `main` — merge `efd5a36` (`merge: P4-1 master meter LUFS-M and
 > background render report`; branch `feat/p4-1-meter-report` from `main` `0c91e0c`: `db548c0` +
 > `c6f3813` + `bd0a231`; 13 files, new `src/studio/RenderReport.{h,cpp}`). Review: round 1
 > `approve with comments` on `db548c0` → fix `c6f3813` → delta review `approve with comments` →
@@ -1618,11 +1641,11 @@ curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and th
 |----|-------------|----------|-------|
 | FR-MST-1 | **EBU R128 meter on the master.** Integrated (gated) loudness, short-term and momentary loudness and **true peak**, measured with the engine's `te::LoudnessMeter` (EBU R128 / ITU-R BS.1770-4: 400 ms momentary, 3 s short-term, gated integrated, 4× oversampled TP) — no analyser of our own (FR-MM-2). Readings are pulled on the message thread from `getReadings()` (a lock-free, internally consistent seqlock snapshot), and the reset is the meter's own `requestReset()` — applied at the start of the next block, so a reset never blocks or clicks, and the meter never mixes two passes. The read-out is shown on the master strip next to the limiter GR (FR-LIM-3). Accuracy is bounded by NFR-MST-1. | [target] | **delivered — live meter P3-2 + P4-1** — the live `LoudnessMeterPlugin` on the master strip reads I/S/**M**/TP/LRA from the engine's `te::LoudnessMeter` (EPIC9_GAPS §5.4u); **P4-1** adds the momentary **LUFS-M** 5th row (`Master_MeterMomentary`, `formatMomentaryLufs`, 45 px block in `MixerLayout`); rendered-file measurement (`WavExport::measureFile`, `--measure`, report `measured`) — §5.4k; accuracy acceptance (NFR-MST-1) not yet recorded |
 | FR-MST-2 | **Mastering render settings** (contract for FR-MM-10). The mastering render is the engine's `Renderer::Parameters` with **`shouldNormaliseByLUFS = true`**, **`normaliseToLevelDb = −13.5`** (LUFS), **`limitTruePeak = true`**, **`truePeakCeilingDb = −1.0`** (dBTP), and `usePlugins` / `useMasterPlugins = true`. All three targets are overridable **per session and per render**, and the values actually used are what the report states (FR-MST-6) — a default that silently differs from the report is a bug. | [hard] | **delivered (2026-12-15)** — `WavExport::Mastering` maps 1:1 onto `Renderer::Parameters`; defaults −13.5 LUFS / −1.0 dBTP, no dither; overridable per render via CLI; `limitTruePeak` is the engine's gain hold-back (EPIC9_GAPS §5.4k) |
-| FR-MST-3 | **Render scope.** The same render path serves: **full session**, **the active named region**, **selected tracks only** (`tracksToDo` / `allowedClips`), and **stems** (existing `StemsExport`, pre-master). A region render's duration matches the region to **±1 ms** against `record.json` frames; file names come from the region `label` in **NFC** and survive Cyrillic on both macOS and Linux. | [hard] | **partial (2026-12-15)** — full session (`--export-session`), region (`RegionExport`), range/stems/multitrack (`--export-stems --tracks`, `--export-multitrack`); the ±1 ms / NFC acceptance tests are not recorded (EPIC9_GAPS §5.4k) |
-| FR-MST-4 | **Progress and cancel.** The render surfaces `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`, FR-MX-8); cancel takes effect in ≤ 1 s, removes the temporary output and leaves `studio/Renders/` without partial files. The metronome is suppressed for the duration of the render and restored on every exit path (already the delivered `WavExport` behaviour). | [hard] | **partial (2026-12-15), extended by P4-1 (2026-12-23)** — one render owns the Edit (locks, serialisation), a timed-out region render fails alone, the stems batch reports progress; **P4-1:** measurement + report run on a worker thread (`Handle::getStage()` — `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`); cancel during measuring/rendering removes the temp and leaves the previous destination/report untouched; the metronome is restored on every exit path; no progress bar / Cancel for a single session render (**P4-2**) (EPIC9_GAPS §5.4k, §5.6) |
-| FR-MST-5 | **Dither — engine only, explicit, recorded.** The delivery target is **24-bit** (`WavExport::bitDepth`), where the quantisation floor is far below the analogue floor, so dithering is **off by default** (`Renderer::Parameters::ditheringEnabled = false`). If it is exposed as an option it is the **engine's** dither (no own noise-shaping code, FR-MM-2), it is **recorded in the report** (the `dither` flag, `on` / `off`) and it never changes silently between two renders of the same settings. *(Owner confirmation of the 24-bit default is an open item — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6.)* | [hard] | **partial (2026-12-15)** — `ditheringEnabled` is wired to `Renderer::Parameters` (off by default at 24-bit) and recorded as `targets.dither` in the report; owner confirmation of the default still open (EPIC9_GAPS §5.6 R6-9) |
-| FR-MST-6 | **Render report.** Every mastering render writes a sidecar JSON next to the WAV: measured **integrated LUFS and true peak**, sample peak, duration, the render scope and targets (`shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `ditheringEnabled`), the master chain (plugin names + versions), the studio version and the UTC date, plus — when an A/B was made — the reference's measured values and the deltas (FR-AB-3). The numbers are measured by the same meter the UI shows (FR-MST-1), and must agree with an independent measurement within NFR-MST-1. | [hard] | **partial (2026-12-15), extended by P4-1 (2026-12-23)** — `<name>.report.json` next to every successful render: `scope`, `region`, `scene`, `measured`, `targets`, `masterChain` (without the monitor-only plugins; **`version`** per entry — external `desc.version`, builtin studio version, fallback `"unknown"`), `studioVersion`, `utcDate`, **`ok`** (additive; `true` on a good measurement); **measurement failure is explicit** — the WAV is valid and the report carries `ok:false`, `measured:null`, `measureError:<text>` (never silently skipped); measurement/report run off the message thread and the WAV+report pair is installed transactionally (`installPairAtomically`: preflight, `*.bak-<uuid>` backup, rollback; a crash between the two renames leaves `.bak-*` — known limitation); no A/B reference fields yet (**P4-3**); review follow-ups in `EPIC9_GAPS` §5.6 (m2 stale comment, m4 error paths of `installAtomically`, m6 crash window) |
-| FR-MST-7 | **Delivery is WAV only** (contract for FR-MM-13 / NG11). The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/` and nothing else. **MP3 320 + ID3, checksums and any packaging stay outside** the application, in the existing `cm`/ffmpeg CLI; no encoder, no ID3 writer, no upload path ships here. | [hard] | **delivered (2026-12-15), extended by P4-1 (2026-12-23)** — 24-bit WAV at the session rate into `studio/Renders/`, nothing else; the exporter creates the folder; MP3/ID3 stay outside; the WAV replaces the destination atomically only after the report is ready, and a measurement error still delivers the valid WAV with an `ok:false` report |
+| FR-MST-3 | **Render scope.** The same render path serves: **full session**, **the active named region**, **selected tracks only** (`tracksToDo` / `allowedClips`), and **stems** (existing `StemsExport`, pre-master). A region render's duration matches the region to **±1 ms** against `record.json` frames; file names come from the region `label` in **NFC** and survive Cyrillic on both macOS and Linux. | [hard] | **delivered (2026-12-23, P4-2; render path 2026-12-15)** — full session (`--export-session`), region (`RegionExport`), range/stems/multitrack (`--export-stems --tracks`, `--export-multitrack`); **P4-2:** `--tracks` also applies to `--export-session`/`--export-regions` (`ExportSelection.h` `mapTrackSelection` 1-based → 0-based + return-closure, `WavExportRange::{trackIndices, selectionTrackNumbers}` → `params.tracksToDo`; stale/out-of-range non-empty list fails with `The selected tracks do not exist in this session.` before `createDirectory()`; out-of-range CLI → exit 2); report `selection: { kind: "tracks", trackNumbers }` only when selected; NFC normalisation (`UnicodeNfc.h` `nfc::normalize`, CCC table verified against `unicodedata` 13.0) in `RegionExportNaming::sanitizeLabel`/`baseFileName`/`uniqueFileName` and in report `region.label`/`scene.label`; ±1 ms test recorded (frames ≤48 at 48 kHz) (EPIC9_GAPS §5.6) |
+| FR-MST-4 | **Progress and cancel.** The render surfaces `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`, FR-MX-8); cancel takes effect in ≤ 1 s, removes the temporary output and leaves `studio/Renders/` without partial files. The metronome is suppressed for the duration of the render and restored on every exit path (already the delivered `WavExport` behaviour). | [hard] | **delivered (2026-12-23, P4-2; base 2026-12-15, P4-1)** — one render owns the Edit (locks, serialisation), a timed-out region render fails alone, the stems batch reports progress; **P4-1:** measurement + report run on a worker thread (`Handle::getStage()` — `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`), cancel during measuring/rendering removes the temp and leaves the previous destination/report untouched, the metronome is restored on every exit path; **P4-2:** modal progress/Cancel dialog for the single session export (`MainComponent::beginWavExport`: stages `rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel → `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel) and for a region (`MarkerListPanel::exportRegion`); `RegionExport::ExportControl {shouldCancel, onProgress}` cancels the batch and removes temps while leaving the old destination/report; `WavRenderStage.h` decides the post-join cancel race (`failed` wins → real error, `done` → success, else cancelled); `RegionExportOutcomeUi.h` classifies the outcome from the actual result (not the cancel flag); keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`; dialog gated by `getPeer()!=nullptr` (headless); the ≤ 1 s cancel timing is a manual check (`MANUAL_TEST_P4.md` `[4-2]`) (EPIC9_GAPS §5.6) |
+| FR-MST-5 | **Dither — engine only, explicit, recorded.** The delivery target is **24-bit** (`WavExport::bitDepth`), where the quantisation floor is far below the analogue floor, so dithering is **off by default** (`Renderer::Parameters::ditheringEnabled = false`). If it is exposed as an option it is the **engine's** dither (no own noise-shaping code, FR-MM-2), it is **recorded in the report** (the `dither` flag, `on` / `off`) and it never changes silently between two renders of the same settings. *(Owner confirmation of the 24-bit default is an open item — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6.)* | [hard] | **partial (2026-12-15; unchanged by P4-1/P4-2)** — `ditheringEnabled` is wired to `Renderer::Parameters` (off by default at 24-bit) and recorded as `targets.dither` in the report; owner confirmation of the default still open (EPIC9_GAPS §5.6 R6-9) |
+| FR-MST-6 | **Render report.** Every mastering render writes a sidecar JSON next to the WAV: measured **integrated LUFS and true peak**, sample peak, duration, the render scope and targets (`shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `ditheringEnabled`), the master chain (plugin names + versions), the studio version and the UTC date, plus — when an A/B was made — the reference's measured values and the deltas (FR-AB-3). The numbers are measured by the same meter the UI shows (FR-MST-1), and must agree with an independent measurement within NFR-MST-1. | [hard] | **partial (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — `<name>.report.json` next to every successful render: `scope`, `region`, `scene`, `measured`, `targets`, `masterChain` (without the monitor-only plugins; **`version`** per entry — external `desc.version`, builtin studio version, fallback `"unknown"`), `studioVersion`, `utcDate`, **`ok`** (additive; `true` on a good measurement), **`selection: { kind: "tracks", trackNumbers }`** only when tracks were selected (P4-2), NFC `region`/`scene` labels (P4-2); **measurement failure is explicit** — the WAV is valid and the report carries `ok:false`, `measured:null`, `measureError:<text>` (never silently skipped); measurement/report run off the message thread and the WAV+report pair is installed transactionally (`installPairAtomically`: preflight, `*.bak-<uuid>` backup, rollback; a crash between the two renames leaves `.bak-*` — known limitation); no A/B reference fields yet (**P4-3**); P4-1 follow-ups m2/m4/m6 closed in P4-2 (crash documented in `RenderReport.h`) (EPIC9_GAPS §5.6) |
+| FR-MST-7 | **Delivery is WAV only** (contract for FR-MM-13 / NG11). The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/` and nothing else. **MP3 320 + ID3, checksums and any packaging stay outside** the application, in the existing `cm`/ffmpeg CLI; no encoder, no ID3 writer, no upload path ships here. | [hard] | **delivered (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — 24-bit WAV at the session rate into `studio/Renders/`, nothing else; the exporter creates the folder; MP3/ID3 stay outside; the WAV replaces the destination atomically only after the report is ready, and a measurement error still delivers the valid WAV with an `ok:false` report; CLI: `--normalise-lufs`/`--true-peak`/`--plain-render` require `--export-session` or `--export-regions` (exit 2 otherwise, checked before `--version`/`--measure`/`--list-plugins`/selftests); `--plain-render` + mastering flags conflict kept (P4-2) |
 
 #### 3.13.2 Reference A/B against the `cm` master (FR-AB-1…5)
 
@@ -3129,7 +3152,78 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 
 ### [Unreleased]
 
-- (nothing yet)
+### [1.30.0] — 2026-12-23 — Epic 9: P4-2 render scope, progress/Cancel, NFC and ±1 ms
+
+- **Delivered (FR-MST-3/4/5/7 statuses advanced; no requirement text amended, no ID added).**
+  Branch `feat/p4-2-render-hardening` from `main` `524bd32`: `e8a5dae` (`feat(studio): P4-2
+  render scope, CLI validation, progress+cancel, NFC and ±1 ms (FR-MST-3/4)`) + review fixes
+  `2d63dde`, `99b3a66`, `e0f07df`, `fa5f1be` → **merged `36f2f9a`** (`merge: P4-2 render
+  hardening — CLI validation, selected tracks, progress/Cancel, NFC and ±1 ms (FR-MST-3/4/5)`;
+  `--no-ff --signoff`; 22 files; new `src/studio/ExportCli.h`, `src/studio/UnicodeNfc.h`,
+  `src/studio/WavRenderStage.h`, `src/ui/RegionExportOutcomeUi.h`; `src/studio/ExportSelection.h`
+  was changed, not new). Review `code-reviewer`: 1st round `approve with comments` →
+  `changes requested` ×3 (NFC CCC not per `UnicodeData`; post-join `failed` race in
+  `MainComponent`; region-cancel classification in `MarkerListPanel` by a flag instead of the
+  actual `Outcome`) → final **`approve with comments`** on `fa5f1be`. Gate: ASan on `fa5f1be`
+  **12/12**, `466.22 s` (105; incremental build `569 s`; integration `416.24 s`, unit `3.42 s`).
+  Numbers: unit Mac **252 / 183 560**, 105 Release **252 / 183 573**; targeted `region export*,
+  WavExport*` **13/13 (322)**; regress **95/95 (4 843)**; Mac fast-set 3/3; `--i18n` OK;
+  `add_test=12`.
+  - **CLI validation (`ExportCli.h`):** `validateRenderFlags()`/`validateRenderFlagsFromArgs()`;
+    `--normalise-lufs`/`--true-peak`/`--plain-render` without `--export-session`/
+    `--export-regions` → `error: <flags> need --export-session or --export-regions`, exit 2; runs
+    after `--PluginScan` and before `--version`/`--measure`/`--list-plugins`/selftests; the
+    `--plain-render` + mastering flags conflict is kept.
+  - **Selected tracks (FR-MST-3):** `ExportSelection.h` `mapTrackSelection` (1-based → 0-based
+    plus return-closure, validated); `WavExportRange::{trackIndices, selectionTrackNumbers}`;
+    `WavExport::start` → `te::toBitSet` selected `AudioTrack*` → `params.tracksToDo`,
+    `useMasterPlugins=true`; works for `--export-session`/`--export-regions`; `--tracks` also
+    valid for stems/multitrack; a stale/out-of-range non-empty list →
+    `fail("The selected tracks do not exist in this session.")` **before** `createDirectory()`;
+    report `selection: { kind: "tracks", trackNumbers: [...] }` only when a selection was given;
+    out-of-range CLI → exit 2 (`error: --tracks: track 99 does not exist (1..2)`).
+  - **Progress/Cancel (FR-MST-4):** `MainComponent::beginWavExport` modal `AlertWindow` (stages
+    `rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel →
+    `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel), `requestId`
+    guard; `WavRenderStage.h` (`WavCancelDecision`/`wavCancelDecisionFor`/
+    `wavCancelDecisionAfterJoin`): `failed` wins → wait for the queued completion with the real
+    error, `done` → success, else cancelled; stage re-read after join; `RegionExport::ExportControl
+    {shouldCancel, onProgress}` in `exportPlanned`/`renderOne`/`exportMarkedRegions` (cancel
+    removes temps, leaves the old destination/report untouched, stops the batch);
+    `MarkerListPanel::exportRegion` progress/Cancel dialog; `RegionExportOutcomeUi.h`
+    (`classifyRegionExportOutcome`/`isRegionExportCancelledError`) classifies from the actual
+    `Outcome`; new keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`
+    (EN/RU); dialog gated by `getPeer()!=nullptr` (headless).
+  - **NFC and ±1 ms (FR-MST-3/4):** `UnicodeNfc.h` `nfc::normalize` (Cyrillic canonical pairs
+    incl. 0476/0477, Latin-1/Ext-A, Hangul algorithmically, CCC table 0300–036F + 0483–0489 +
+    1AB0–1ABF + 1DC0–1DFF + 20D0–20F0 + FE20–FE2F verified against `unicodedata` 13.0 — 0
+    mismatches; unknown marks outside the blocks = starter; invalid UTF-8 → input unchanged);
+    applied in `RegionExportNaming::sanitizeLabel` before trim/split,
+    `baseFileName`/`uniqueFileName` (collisions compared in NFC), `region.label` and
+    `scene.label`; ±1 ms test (frames ≤48 at 48 kHz, `region.start/end`, `durationSeconds`,
+    NFC Cyrillic in name/report).
+  - **P4-1 follow-ups closed:** m2 `WavExport.h` comments; m4
+    `installPairAtomically`/`installAtomically` propagate `restoreError`, log an undeleted
+    backup, Windows branch builds a fresh error text; m6 crash between renames documented in
+    `RenderReport.h`.
+- **Statuses:** **FR-MST-3 — delivered** (render scope: full/region/selected tracks/stems; ±1 ms
+  and NFC tests recorded); **FR-MST-4 — delivered** for a single session export, a single region
+  and a region batch (modal progress/Cancel; the ≤ 1 s timing is a manual check,
+  `MANUAL_TEST_P4.md` `[4-2]`); **FR-MST-6/7 — extended** (report `selection` only when tracks
+  were selected, NFC `region`/`scene` labels; CLI validation before early headless modes; WAV
+  only); **FR-MST-5 / R6-9 dither** — unchanged (off by default at 24-bit; owner confirmation
+  open). **P4 status:** P4-1 and P4-2 delivered; next **P4-3** A/B → **P4-4** −13.5
+  LUFS/mastering UI/VST/docs. Installed build `f52f156` unchanged; a new dmg is built after P4 /
+  by owner decision. Details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6,
+  [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.26,
+  [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) §`[4-2]`.
+- **Open follow-ups (not blockers):** `isRegionExportCancelledError` suffix `endsWith("Cancelled")`
+  may catch `NotCancelled`/`OperationCancelled` (narrow to `== "Cancelled"`/`endsWith(" Cancelled")`
+  or document; pin the forms `"Export Cancelled"`/`"Cancelled: ..."` in tests); UI-wiring test of
+  `MarkerListPanel::exportRegion` (success/cancelled/error) — only the pure classifier is tested
+  now; fallback `Main_ExportFailed` with an empty `{error}` (meaningful text `"unknown error"`/
+  `"no output produced"`); Windows branch of `installAtomically` not built/tested (POSIX only);
+  manual GUI check of the progress/Cancel dialogs (headless creates none).
 
 ### [1.29.0] — 2026-12-23 — Epic 9: P4-1 master meter LUFS-M and background render report
 
