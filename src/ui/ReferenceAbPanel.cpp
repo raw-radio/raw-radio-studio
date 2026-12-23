@@ -97,6 +97,7 @@ namespace rrs
     void ReferenceAbPanel::resetReferenceLocalState()
     {
         pinned.reset();
+        lastSyncedPinned.reset();
         comparisonScope.reset();
         cancelRequested = false;
         pending.reset();
@@ -112,6 +113,11 @@ namespace rrs
     juce::String ReferenceAbPanel::effectiveLoadErrorText (
         const ab_reference::AbReferenceInfo& info) const
     {
+        // m1: once the reference is gone (async loader failure), its info.error
+        // is authoritative — a stale local load error must not mask it.
+        if (! session.hasAbReference() && info.error.isNotEmpty())
+            return info.error;
+
         return localLoadError.isNotEmpty() ? localLoadError : info.error;
     }
 
@@ -177,6 +183,10 @@ namespace rrs
             cancelRequested = false;
 
         const auto infoError = cachedInfo.error;
+
+        if (! next.hasReference && infoError.isNotEmpty())
+            localLoadError.clear();
+
         next.loadError = ! next.hasReference
                          && (infoError.isNotEmpty() || localLoadError.isNotEmpty());
         next.measurementError = measurementError.isNotEmpty();
@@ -185,6 +195,8 @@ namespace rrs
         // M1: a pinned Selection must not "resurrect" when a new selection
         // appears later — losing the selection clears the pin (resolveScope).
         pinned = abrefui::resolveScope (next.selectionAvailable, pinned).pinned;
+        const bool pinnedChanged = lastSyncedPinned != pinned;
+        lastSyncedPinned = pinned;
         next.defaultAvailable = session.isConcertSession()
                                 && session.getStudioProject() != nullptr;
 
@@ -276,10 +288,14 @@ namespace rrs
                              || oldDeltas != deltasText || oldMeta != metaText
                              || oldFileName != fileNameText
                              || oldProvenanceTip != provenanceTipText
-                             || oldInfoPath != infoPath;
+                             || oldInfoPath != infoPath
+                             || pinnedChanged;
 
         if (changed)
+        {
+            ++syncChangeCount;
             repaint();
+        }
 
         // m3: an asynchronous loader failure (info.error, no local load error)
         // is reported to the status line exactly once per error text.

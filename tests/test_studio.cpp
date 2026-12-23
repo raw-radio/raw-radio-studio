@@ -17479,6 +17479,13 @@ TEST_CASE ("A/B UI model: T hotkey decision and guards")
     CHECK (decideAbHotkey ('x', true, false, true, false, false) == AbHotkeyAction::notHandled);
     CHECK (decideAbHotkey (32, true, false, true, false, false)
            == AbHotkeyAction::notHandled);
+
+    // m2: the modifier predicate itself (Ctrl included, e.g. macOS Ctrl+T).
+    CHECK (abHotkeyModifiersClear (false, false, false, false));
+    CHECK_FALSE (abHotkeyModifiersClear (true, false, false, false));
+    CHECK_FALSE (abHotkeyModifiersClear (false, true, false, false));
+    CHECK_FALSE (abHotkeyModifiersClear (false, false, true, false));
+    CHECK_FALSE (abHotkeyModifiersClear (false, false, false, true));
 }
 
 TEST_CASE ("A/B UI model: 38 Ab_* keys exist and stay within layout budgets")

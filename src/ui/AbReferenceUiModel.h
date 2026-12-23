@@ -264,6 +264,14 @@ namespace rrs::abrefui
 
     //==============================================================================
     // Hotkey T (MIX <-> REF)
+    /** m2: pure modifier check used by MainComponent::keyPressed (Ctrl included
+        on macOS) so the Ctrl+T guard is unit-testable without JUCE GUI. */
+    inline bool abHotkeyModifiersClear (bool shiftDown, bool ctrlDown, bool altDown,
+                                        bool commandDown) noexcept
+    {
+        return ! (shiftDown || ctrlDown || altDown || commandDown);
+    }
+
     inline bool isAbHotkeyEligible (bool hasAbReference, bool anyModifier,
                                     bool transportHotkeysAllowed, bool exportBusy) noexcept
     {

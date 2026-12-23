@@ -78,6 +78,7 @@ namespace rrs
         const juce::String& getProvenanceTipText() const noexcept { return provenanceTipText; }
         bool isRow2Error() const noexcept { return row2IsError; }
         bool isMetaVisible() const noexcept { return row3Layout.metaVisible; }
+        int getSyncChangeCountForTests() const noexcept { return syncChangeCount; }
         bool isDeltasEllipsized() const noexcept { return row3Layout.deltasEllipsis; }
         std::optional<abrefui::AbScope> getPinnedScope() const noexcept { return pinned; }
         abrefui::AbScope getEffectiveScope() const noexcept
@@ -101,6 +102,7 @@ namespace rrs
 
         Session& session;
         std::optional<abrefui::AbScope> pinned;
+        std::optional<abrefui::AbScope> lastSyncedPinned;
         std::optional<abrefui::AbScope> comparisonScope;
         bool cancelRequested = false;
 
@@ -138,6 +140,7 @@ namespace rrs
         juce::String row2TooltipText;
 
         abrefui::AbPanelAction hoveredAction = abrefui::AbPanelAction::none;
+        int syncChangeCount = 0;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReferenceAbPanel)
     };

@@ -41046,7 +41046,9 @@ TEST_CASE ("reference A/B UI panel: load default, provenance, toggle, measure an
     // not resurrect when a new selection appears later.
     session.setSelectionSeconds (0.0, 0.5);
     panel.syncFromSession();
+    const int changesBeforePin = panel.getSyncChangeCountForTests();
     panel.performAction (AbPanelAction::scopeSelection);
+    CHECK (panel.getSyncChangeCountForTests() > changesBeforePin);
     CHECK (panel.getPinnedScope().has_value());
     CHECK (*panel.getPinnedScope() == AbScope::selection);
     CHECK (panel.getEffectiveScope() == AbScope::selection);
@@ -41373,6 +41375,9 @@ TEST_CASE ("reference A/B UI panel: loader/load errors and foreign export busy (
     REQUIRE (writeSineWav (vanishing, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
     REQUIRE (panel.loadReferenceFile (vanishing, ab_reference::AbSource::userFile));
     REQUIRE (vanishing.deleteFile());
+    // m1: a stale local load error must not mask the later async loader failure.
+    panel.showLoadError ("stale local error");
+    CHECK (panel.getRow2Text().contains ("stale local error"));
     auto* plugin = findAbPlugin (session);
     REQUIRE (plugin != nullptr);
     status.reset();
@@ -41399,6 +41404,7 @@ TEST_CASE ("reference A/B UI panel: loader/load errors and foreign export busy (
     CHECK (panel.isRow2Error());
     CHECK (panel.getRow2Text().startsWith ("Reference error:"));
     CHECK (panel.getRow2Text().containsIgnoreCase ("could not be opened"));
+    CHECK_FALSE (panel.getRow2Text().contains ("stale local error"));
     CHECK (panel.isActionEnabled (AbPanelAction::clear));
     CHECK (panel.isActionEnabled (AbPanelAction::chooseFile));
     CHECK_FALSE (panel.isActionEnabled (AbPanelAction::measure));
@@ -41411,5 +41417,84 @@ TEST_CASE ("reference A/B UI panel: loader/load errors and foreign export busy (
     }
 
     session.close();
+    dir.deleteRecursively();
+}
+
+
+//==============================================================================
+// P4-3c B1: every track-deletion path detaches meter clients before the track
+// (and its LevelMeasurer) is destroyed, then re-attaches to the live tracks.
+TEST_CASE ("meters: track deletion paths detach and re-attach meter clients (P4-3c B1)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    auto dir = scratchDirectory ("meters-delete-paths");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (dir.getChildFile ("MetersDelete.tracktionedit")));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+
+        REQUIRE (session.addAudioTrack() >= 0);
+        REQUIRE (session.addAudioTrack() >= 0);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        (void) session.readTrackMeter (0);
+
+        // removeAudioTrack: delete a middle track, then read the remaining meters.
+        REQUIRE (session.removeAudioTrack (1));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        (void) session.readTrackMeter (0);
+        (void) session.readTrackMeter (1);
+
+        // removeCueMix: delete a cue-return track, then read the remaining meters.
+        const int cueIndex = session.createCueMix ("Cue B1");
+        REQUIRE (cueIndex >= 0);
+        const auto cueInfo = session.getCueMix (cueIndex);
+        REQUIRE (cueInfo.returnTrackIndex >= 0);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        (void) session.readTrackMeter (cueInfo.returnTrackIndex);
+        REQUIRE (session.removeCueMix (cueIndex));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        (void) session.readTrackMeter (0);
+
+        // discardNewInstrumentTrack: a failed instrument insert rolls back the
+        // auto-created MIDI track; meters must still be valid afterwards.
+        session.clearLastError();
+        CHECK_FALSE (session.insertBuiltInInstrument (0, "not-a-real-instrument"));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        (void) session.readTrackMeter (0);
+
+        session.close();
+    }
+
+    {
+        // beginConcertRecording: createOrOpenEdit attaches a meter to the default
+        // track, then the concert plan replaces all tracks.
+        AudioEngine audio (false);
+        Session session (audio);
+
+        te::HostedAudioDeviceInterface::Parameters params;
+        params.sampleRate = 48000.0;
+        params.blockSize = 256;
+        params.inputChannels = 2;
+        params.outputChannels = 2;
+        auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(),
+                                                                          params);
+        REQUIRE (player != nullptr);
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+        rrs::ConcertSessionRequest request;
+        request.parentDirectory = dir;
+        request.concert = "Meters B1";
+        request.roles = { "kick", "snare" };
+        REQUIRE (session.beginConcertRecording (request));
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        (void) session.readTrackMeter (0);
+        (void) session.readTrackMeter (1);
+
+        session.close();
+    }
+
     dir.deleteRecursively();
 }

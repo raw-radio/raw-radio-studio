@@ -2546,6 +2546,9 @@ namespace rrs
         // holds a reference into the tracks vector).
         // C3: a track deletion destroys its plugins; drop any in-window editor first.
         releaseEmbeddedEditor();
+        // B1: detach meter clients before the track (and its LevelMeasurer) is
+        // destroyed; configureTracks() below re-attaches to the remaining tracks.
+        detachMeters();
         edit->deleteTrack (track);
 
         // Reconcile against the ENGINE (the review's note: the sync may ADOPT rows and
@@ -2855,6 +2858,7 @@ namespace rrs
             if (track == nullptr)
             {
                 lastError = "Could not create a track for channel \"" + channel.role + "\".";
+                refreshMetersIfNeeded();
                 return false;
             }
 
@@ -2875,6 +2879,7 @@ namespace rrs
             if (clip == nullptr)
             {
                 lastError = "Could not reference the channel audio:\n" + channel.file.getFullPathName();
+                refreshMetersIfNeeded();
                 return false;
             }
 
@@ -8895,6 +8900,10 @@ namespace rrs
             return false;
 
         setMasterGainDb (0.0f);
+
+        // B1: createOrOpenEdit() attached the meter client to the default track;
+        // detach before deleting it (configureTracks() below re-attaches).
+        detachMeters();
 
         // One mono input track per channel, in channel order. Track order IS the
         // channel identity (the namer maps track index -> channel index).
@@ -18201,7 +18210,11 @@ namespace rrs
             return;
 
         if (auto* track = getTrack (trackIndex))
+        {
+            detachMeters();
             edit->deleteTrack (track);
+            refreshMetersIfNeeded();
+        }
 
         // A rolled-back insert leaves the model row it declared behind: drop it by
         // identity (never an unbound row), so the panel does not show a track the
@@ -19358,7 +19371,9 @@ namespace rrs
         // host an embedded FX editor — drop it before the track (and plugins) go.
         releaseEmbeddedEditor();
         beginUndoTransaction ("Remove bus");
+        detachMeters();
         edit->deleteTrack (returns[(size_t) cueIndex].track);
+        refreshMetersIfNeeded();
         commitStructural();
         clearLastError();
         return true;
@@ -25121,6 +25136,36 @@ namespace rrs
         return true;
     }
 
+    bool Session::metersMatchCurrentTracks() const
+    {
+        if (edit == nullptr)
+            return metersTrackCount == -1 && trackMeters.empty();
+
+        const auto tracks = te::getAudioTracks (*edit);
+
+        if ((int) tracks.size() != metersTrackCount
+            || trackMeters.size() != (size_t) tracks.size())
+            return false;
+
+        for (int i = 0; i < tracks.size(); ++i)
+        {
+            auto* plugin = tracks[i] != nullptr ? tracks[i]->getLevelMeterPlugin() : nullptr;
+            const auto& meter = trackMeters[(size_t) i];
+
+            if (plugin == nullptr)
+            {
+                if (meter != nullptr)
+                    return false;
+            }
+            else if (meter == nullptr || meter->measurer != &plugin->measurer)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     void Session::refreshMetersIfNeeded()
     {
         if (edit == nullptr)
@@ -25131,7 +25176,7 @@ namespace rrs
             return;
         }
 
-        if ((int) te::getAudioTracks (*edit).size() != metersTrackCount)
+        if (! metersMatchCurrentTracks())
             attachMeters();
         else
             // Self-heal: the master client is (re)created on the session tick, so a

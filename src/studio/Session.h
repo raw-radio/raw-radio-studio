@@ -3169,6 +3169,7 @@ namespace rrs
         void attachMeters();
         void detachMeters();
         void refreshMetersIfNeeded();
+        bool metersMatchCurrentTracks() const;
 
         /** Finds (or inserts) the master LevelMeterPlugin and keeps the pointer
             valid against the LIVE master list. Returns false when the plugin could

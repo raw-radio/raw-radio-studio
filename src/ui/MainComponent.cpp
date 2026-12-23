@@ -8764,9 +8764,11 @@ namespace rrs
         // blocks T during a measurement or any foreign offline render.
         if (code == 't' || code == 'T')
         {
-            // m1: Ctrl (macOS) is a modifier too — `isAnyModifierKeyDown()`
-            // covers Shift/Ctrl/Alt/Cmd so Ctrl+T never toggles MIX/REF.
-            const bool anyModifier = mods.isAnyModifierKeyDown();
+            // m1/m2: Ctrl (macOS) is a modifier too — the pure helper covers
+            // Shift/Ctrl/Alt/Cmd so Ctrl+T never toggles MIX/REF.
+            const bool anyModifier = ! abrefui::abHotkeyModifiersClear (
+                mods.isShiftDown(), mods.isCtrlDown(), mods.isAltDown(),
+                mods.isCommandDown());
 
             if (abrefui::decideAbHotkey (code, session.hasAbReference(), anyModifier,
                                          transportHotkeysAllowed, anyExportBusy(), false)
