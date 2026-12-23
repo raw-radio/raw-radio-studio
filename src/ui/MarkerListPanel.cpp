@@ -15,6 +15,7 @@
 #include "ui/OverlayWindowGeometry.h"
 #include "ui/PluginTransferDialogs.h"
 #include "ui/PluginTransferUiModel.h"
+#include "ui/RegionExportOutcomeUi.h"
 #include "ui/SceneBadgeModel.h"
 #include "ui/UiText.h"
 
@@ -388,6 +389,13 @@ constexpr int sceneWidth = 46;
     {
         stopTimer();
         session.removeChangeListener (this);
+
+        if (regionExportProgressWindow != nullptr)
+        {
+            regionExportCancelRequested = true;
+            regionExportProgressWindow->exitModalState (1);
+            regionExportProgressWindow.reset();
+        }
     }
 
     void MarkerListPanel::visibilityChanged()
@@ -994,15 +1002,94 @@ constexpr int sceneWidth = 46;
                     { { "n", juce::String (index) },
                       { "file", plan.destination.getFileName() } }));
 
+        // P4-2 (FR-MST-4): single-region renders show a progress dialog with Cancel
+        // (the same async-modal pattern as the stems batch). The export below pumps
+        // the message loop, so the modal Cancel button is dispatched while it runs;
+        // `ExportControl` carries the cancel flag and progress into RegionExport.
+        // A panel without a desktop peer (headless tests) renders without a dialog.
+        regionExportCancelRequested = false;
+        regionExportProgressValue = 0.0;
+        regionExportStageMessage = tr (TextKey::Main_ExportRendering);
+
+        juce::Component::SafePointer<MarkerListPanel> safeThis (this);
+
+        if (getPeer() != nullptr)
+        {
+            auto* progress = new juce::AlertWindow (tr (TextKey::Main_ExportWavTitle),
+                                                    regionExportStageMessage,
+                                                    juce::MessageBoxIconType::NoIcon);
+            progress->addProgressBarComponent (regionExportProgressValue);
+            progress->addButton (tr (TextKey::Common_Cancel), 0);
+            progress->enterModalState (true,
+                juce::ModalCallbackFunction::create (
+                    [safeThis] (int result)
+                    {
+                        if (result == 0 && safeThis != nullptr)
+                            safeThis->regionExportCancelRequested = true;
+                    }),
+                /*deleteWhenDismissed*/ false);
+            regionExportProgressWindow.reset (progress);
+        }
+
+        rrs::regionexport::ExportControl control;
+        control.shouldCancel = [safeThis] ()
+        {
+            return safeThis == nullptr || safeThis->regionExportCancelRequested;
+        };
+        control.onProgress = [safeThis] (float value)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->regionExportProgressValue = (double) juce::jlimit (0.0f, 1.0f, value);
+
+            if (safeThis->regionExportProgressWindow != nullptr)
+            {
+                const auto message = tr (value >= 0.9f ? TextKey::Main_ExportMeasuring
+                                                       : TextKey::Main_ExportRendering);
+
+                if (message != safeThis->regionExportStageMessage)
+                {
+                    safeThis->regionExportStageMessage = message;
+                    safeThis->regionExportProgressWindow->setMessage (message);
+                }
+            }
+        };
+
         // Same mastering defaults as the main Export buttons (FR-MST-2) and the CLI.
         const auto outcome = rrs::regionexport::exportPlanned (session, { plan }, {}, -1,
-                                                               rrs::defaultMastering());
+                                                               rrs::defaultMastering(), true,
+                                                               control);
+
+        if (regionExportProgressWindow != nullptr)
+        {
+            regionExportProgressWindow->exitModalState (1);
+            regionExportProgressWindow.reset();
+        }
+
+        // Classify from the ACTUAL outcome, never from the cancel-click flag:
+        // `finishAsSuccess` returns a written file (success even if Cancel was
+        // clicked), `waitForCompletion` returns the real error (not "cancelled").
+        const auto kind = rrs::regionexportui::classifyRegionExportOutcome (
+            outcome.errors, (int) outcome.written.size());
+        regionExportCancelRequested = false;
 
         setRenderBusy (false);
 
-        if (! outcome.errors.isEmpty())
+        if (kind == rrs::regionexportui::RegionExportOutcomeKind::cancelled)
         {
-            report (outcome.errors[0], true);
+            report (tr (TextKey::Main_ExportCancelled));
+            return;
+        }
+
+        if (kind == rrs::regionexportui::RegionExportOutcomeKind::error)
+        {
+            // A real failure (never masked as cancelled): report the exporter's
+            // own error line; the empty-errors case is a defensive fallback.
+            report (outcome.errors.isEmpty()
+                        ? tr (TextKey::Main_ExportFailed, { { "error", juce::String() } })
+                        : outcome.errors[0],
+                    true);
             return;
         }
 

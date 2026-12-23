@@ -651,6 +651,9 @@ namespace rrs::detail
             case TextKey::Main_OpenBeforeExport: return "Open a session before exporting.";
             case TextKey::Main_ExportWavTitle: return "Export WAV";
             case TextKey::Main_Exporting24Bit: return "Exporting 24-bit WAV...";
+            case TextKey::Main_ExportRendering: return "Rendering WAV...";
+            case TextKey::Main_ExportMeasuring: return "Measuring loudness and true peak...";
+            case TextKey::Main_ExportCancelled: return "Export cancelled";
             case TextKey::Main_SelectRegionFirst: return "Select a region first: Shift-drag on the timeline ruler.";
             case TextKey::Main_SelectedRegionEmpty: return "The selected region is empty.";
             case TextKey::Main_ExportRegionWavTitle: return "Export region WAV";

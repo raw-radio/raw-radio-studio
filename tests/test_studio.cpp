@@ -44,6 +44,10 @@
 #include "studio/RegionMixScene.h"
 #include "studio/RegionSceneController.h"
 #include "studio/ExportSelection.h"
+#include "studio/ExportCli.h"
+#include "studio/UnicodeNfc.h"
+#include "studio/WavRenderStage.h"
+#include "ui/RegionExportOutcomeUi.h"
 #include "studio/MixRecipe.h"
 #include "studio/AutomationCurveMatch.h"
 #include "studio/AutomationMap.h"
@@ -2384,6 +2388,397 @@ TEST_CASE ("region export: the skipped-region warning names the region")
     CHECK (warning.contains ("Chorus"));
     CHECK (warning.endsWith ("\""));
     CHECK_FALSE (warning.contains ("span.label"));
+}
+
+// P4-2 (FR-MST-3): NFC helper — Cyrillic (Й/Ё...), Latin with diacritics,
+// Hangul (algorithmic), mixed text; already-NFC text is unchanged and unknown
+// code points are never corrupted.
+TEST_CASE ("unicode NFC: Cyrillic, Latin, Hangul compose and unknown code points survive")
+{
+    using rrs::nfc::normalize;
+
+    auto fromPoints = [] (std::initializer_list<juce::juce_wchar> points)
+    {
+        juce::String text;
+
+        for (auto cp : points)
+            text += juce::String::charToString (cp);
+
+        return text;
+    };
+
+    CHECK (normalize (juce::String()).isEmpty());
+
+    // Already NFC stays byte-identical.
+    const auto alreadyNfc = fromPoints ({ 0x041F, 0x0435, 0x0441, 0x043D, 0x044F });
+    CHECK (normalize (alreadyNfc) == alreadyNfc);
+
+    // Cyrillic: Й = И + combining breve, Ё = Е + combining diaeresis (upper/lower).
+    CHECK (normalize (fromPoints ({ 0x0418, 0x0306 })) == fromPoints ({ 0x0419 }));
+    CHECK (normalize (fromPoints ({ 0x0438, 0x0306 })) == fromPoints ({ 0x0439 }));
+    CHECK (normalize (fromPoints ({ 0x0415, 0x0308 })) == fromPoints ({ 0x0401 }));
+    CHECK (normalize (fromPoints ({ 0x0435, 0x0308 })) == fromPoints ({ 0x0451 }));
+    CHECK (normalize (fromPoints ({ 0x0435, 0x0308, 0x0436 }))
+           == fromPoints ({ 0x0451, 0x0436 }));
+
+    // Latin: é, ü, Å, Ž (Latin-1 Supplement and Latin Extended-A).
+    CHECK (normalize (fromPoints ({ 0x0065, 0x0301 })) == fromPoints ({ 0x00E9 }));
+    CHECK (normalize (fromPoints ({ 0x0075, 0x0308 })) == fromPoints ({ 0x00FC }));
+    CHECK (normalize (fromPoints ({ 0x0041, 0x030A })) == fromPoints ({ 0x00C5 }));
+    CHECK (normalize (fromPoints ({ 0x007A, 0x030C })) == fromPoints ({ 0x017E }));
+    CHECK (normalize (fromPoints ({ 0x005A, 0x030C })) == fromPoints ({ 0x017D }));
+
+    // Hangul: L+V+T -> 한 (U+D55C), L+V -> 가 (U+AC00).
+    CHECK (normalize (fromPoints ({ 0x1112, 0x1161, 0x11AB })) == fromPoints ({ 0xD55C }));
+    CHECK (normalize (fromPoints ({ 0x1100, 0x1161 })) == fromPoints ({ 0xAC00 }));
+
+    // Cyrillic Izhitsa with double grave (U+0476/0477 = 0474/0475 + U+030F).
+    CHECK (normalize (fromPoints ({ 0x0474, 0x030F })) == fromPoints ({ 0x0476 }));
+    CHECK (normalize (fromPoints ({ 0x0475, 0x030F })) == fromPoints ({ 0x0477 }));
+
+    // Canonical ordering: cedilla (ccc 202) sorts before acute (ccc 230).
+    CHECK (normalize (fromPoints ({ 0x0063, 0x0301, 0x0327 }))
+           == fromPoints ({ 0x00E7, 0x0301 }));
+
+    // Unknown combining mark (outside the known blocks) is preserved verbatim and
+    // does not stop a supported sequence from composing.
+    CHECK (normalize (fromPoints ({ 0x0418, 0x0306, 0x05B0 }))
+           == fromPoints ({ 0x0419, 0x05B0 }));
+
+    // Invalid UTF-8: the strict decoder rejects malformed byte sequences
+    // (truncated, overlong, surrogate) and `normalize` returns its input string
+    // untouched. NOTE: the public normalize(juce::String) receives an already
+    // valid JUCE String (juce::String is always valid UTF-8), so the early-return
+    // path is verified directly on `detail::decodeUtf8` raw bytes.
+    {
+        const char invalidBytes[] = { '\xC3', '\x28', '\xFF', '\0' };
+        const char overlongBytes[] = { '\xC0', '\xAF', '\0' };
+        const char surrogateBytes[] = { '\xED', '\xA0', '\x80', '\0' };
+        const char truncatedBytes[] = { '\xE2', '\x82', '\0' };
+        std::vector<std::uint32_t> decoded;
+        CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (invalidBytes, 3, decoded));
+        CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (overlongBytes, 2, decoded));
+        CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (surrogateBytes, 3, decoded));
+        CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (truncatedBytes, 2, decoded));
+        CHECK (rrs::nfc::detail::decodeUtf8 ("ok", 2, decoded));
+
+        // Whatever JUCE decoded from those bytes is a valid String; normalize is
+        // a no-op on it (no replacement / corruption).
+        const auto invalidString = juce::String::fromUTF8 (invalidBytes, 3);
+        CHECK (normalize (invalidString) == invalidString);
+    }
+
+    // Combining classes match UnicodeData (checked against unicodedata):
+    // 0346 bridge above 230, 035D/035E/0360/0361 double marks 234,
+    // 035C/035F/0362 233, 0345 240, 0334 1, 0327 202, 0301 230,
+    // 034F/0488/0489 are ccc 0 (starters); other used blocks are exact too.
+    CHECK (rrs::nfc::detail::combiningClass (0x0301) == 230);
+    CHECK (rrs::nfc::detail::combiningClass (0x0327) == 202);
+    CHECK (rrs::nfc::detail::combiningClass (0x0334) == 1);
+    CHECK (rrs::nfc::detail::combiningClass (0x0345) == 240);
+    CHECK (rrs::nfc::detail::combiningClass (0x0346) == 230);
+    CHECK (rrs::nfc::detail::combiningClass (0x034F) == 0);
+    CHECK (rrs::nfc::detail::combiningClass (0x035C) == 233);
+    CHECK (rrs::nfc::detail::combiningClass (0x035D) == 234);
+    CHECK (rrs::nfc::detail::combiningClass (0x035E) == 234);
+    CHECK (rrs::nfc::detail::combiningClass (0x035F) == 233);
+    CHECK (rrs::nfc::detail::combiningClass (0x0360) == 234);
+    CHECK (rrs::nfc::detail::combiningClass (0x0361) == 234);
+    CHECK (rrs::nfc::detail::combiningClass (0x0362) == 233);
+    CHECK (rrs::nfc::detail::combiningClass (0x0483) == 230);
+    CHECK (rrs::nfc::detail::combiningClass (0x0488) == 0);
+    CHECK (rrs::nfc::detail::combiningClass (0x0489) == 0);
+    CHECK (rrs::nfc::detail::combiningClass (0x1AB5) == 220);
+    CHECK (rrs::nfc::detail::combiningClass (0x1DF6) == 232);
+    CHECK (rrs::nfc::detail::combiningClass (0x20E8) == 220);
+    CHECK (rrs::nfc::detail::combiningClass (0xFE27) == 220);
+
+    // Canonical ordering + composition with 0334 (ccc 1): it sorts before the
+    // acute (230) and does not block a + acute -> á; 0328 (ccc 202) sorts before
+    // the acute and composes to ą (U+0105), leaving the acute after it.
+    CHECK (normalize (fromPoints ({ 0x0061, 0x0301, 0x0334 }))
+           == fromPoints ({ 0x00E1, 0x0334 }));
+    CHECK (normalize (fromPoints ({ 0x0061, 0x0301, 0x0328 }))
+           == fromPoints ({ 0x0105, 0x0301 }));
+
+    // Mixed text: a decomposed Cyrillic word + a decomposed Latin letter.
+    const auto mixed = fromPoints ({ 0x041F, 0x0435, 0x0441, 0x043D, 0x044F, 0x0020,
+                                     0x0435, 0x0308, 0x0020, 0x0045, 0x0301 });
+    CHECK (normalize (mixed) == fromPoints ({ 0x041F, 0x0435, 0x0441, 0x043D, 0x044F,
+                                              0x0020, 0x0451, 0x0020, 0x00C9 }));
+
+    // Unknown code points (emoji, CJK) are copied through verbatim.
+    const auto exotic = fromPoints ({ 0x1F3B5, 0x4E2D, 0x6587 });
+    CHECK (normalize (exotic) == exotic);
+    const auto exoticMixed = fromPoints ({ 0x0418, 0x0306, 0x1F3B5 });
+    CHECK (normalize (exoticMixed) == fromPoints ({ 0x0419, 0x1F3B5 }));
+}
+
+// P4-2 (FR-MST-3): region file names and report labels are NFC — an NFD label
+// typed on macOS and its NFC spelling produce the same sanitised name and a
+// collision (`-2`) by NFC comparison; existing naming rules are unchanged.
+TEST_CASE ("region export: NFC-normalised Cyrillic labels keep names and collisions")
+{
+    using namespace rrs::regionexport;
+
+    auto fromPoints = [] (std::initializer_list<juce::juce_wchar> points)
+    {
+        juce::String text;
+
+        for (auto cp : points)
+            text += juce::String::charToString (cp);
+
+        return text;
+    };
+
+    const auto nfdYo = fromPoints ({ 0x0435, 0x0308 });   // е + diaeresis
+    const auto nfcYo = fromPoints ({ 0x0451 });           // ё
+    const auto nfdY = fromPoints ({ 0x0418, 0x0306 });    // И + breve
+    const auto nfcY = fromPoints ({ 0x0419 });            // Й
+    CHECK (nfdYo != nfcYo);
+
+    CHECK (sanitizeLabel (nfdYo) == nfcYo);
+    CHECK (sanitizeLabel (nfcYo) == nfcYo);
+    CHECK (sanitizeLabel (nfdY) == nfcY);
+    CHECK (sanitizeLabel (nfdY + " / Song A") == nfcY + "_Song_A");
+
+    // Existing rules are unchanged.
+    CHECK (sanitizeLabel ("Song A / B") == "Song_A_B");
+    CHECK (sanitizeLabel ("  Intro  ") == "Intro");
+
+    // Collisions are compared in NFC: NFD then NFC spelling gets `-2`.
+    juce::StringArray used;
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel (nfdY)), used)
+           == "01_" + nfcY + ".wav");
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel (nfcY)), used)
+           == "01_" + nfcY + "-2.wav");
+    // A raw NFD base passed straight to uniqueFileName still collides.
+    CHECK (uniqueFileName ("01_" + nfdY, used) == "01_" + nfcY + "-3.wav");
+
+    // Unknown code points survive sanitisation (only whitespace/illegal become `_`).
+    const auto exotic = fromPoints ({ 0x1F3B5, 0x0020, 0x0418, 0x0306 });
+    CHECK (sanitizeLabel (exotic) == fromPoints ({ 0x1F3B5, 0x005F, 0x0419 }));
+}
+
+// P4-2 (FR-MST-2/7): `--normalise-lufs` / `--true-peak` / `--plain-render` are
+// only valid with a render flag (`--export-session` / `--export-regions`); the
+// plain-vs-mastering conflict stays forbidden.
+TEST_CASE ("export CLI: mastering flags require a render flag")
+{
+    using namespace rrs::exportcli;
+
+    auto flags = [] (bool session, bool regions, bool normalise, bool truePeak, bool plain)
+    {
+        RenderFlags value;
+        value.exportSession = session;
+        value.exportRegions = regions;
+        value.normaliseLufs = normalise;
+        value.truePeak = truePeak;
+        value.plainRender = plain;
+        return value;
+    };
+
+    // Valid: no mastering flag at all, or a render flag present.
+    CHECK (validateRenderFlags ({}).ok);
+    CHECK (validateRenderFlags (flags (true, false, true, false, false)).ok);
+    CHECK (validateRenderFlags (flags (false, true, false, true, false)).ok);
+    CHECK (validateRenderFlags (flags (true, false, true, true, false)).ok);
+    CHECK (validateRenderFlags (flags (true, false, false, false, true)).ok);
+    CHECK (validateRenderFlags (flags (false, true, false, false, true)).ok);
+
+    // No render flag: error (exit 2) and the message names the actual flags.
+    {
+        const auto result = validateRenderFlags (flags (false, false, true, false, false));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--normalise-lufs"));
+        CHECK (result.error.contains ("need --export-session or --export-regions"));
+    }
+    {
+        const auto result = validateRenderFlags (flags (false, false, false, true, false));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--true-peak"));
+        CHECK (result.error.contains ("need --export-session or --export-regions"));
+    }
+    {
+        const auto result = validateRenderFlags (flags (false, false, false, false, true));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--plain-render"));
+        CHECK (result.error.contains ("need --export-session or --export-regions"));
+    }
+    {
+        const auto result = validateRenderFlags (flags (false, false, true, true, true));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--normalise-lufs"));
+        CHECK (result.error.contains ("--true-peak"));
+        CHECK (result.error.contains ("--plain-render"));
+    }
+
+    // Plain render still cannot be combined with normalise/true-peak.
+    {
+        const auto result = validateRenderFlags (flags (true, false, true, false, true));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("cannot be combined"));
+    }
+    {
+        const auto result = validateRenderFlags (flags (false, true, false, true, true));
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("cannot be combined"));
+    }
+
+    // The raw argument-list helper (called by main() BEFORE --version and every
+    // early headless mode): a mastering flag next to --measure / --list-plugins /
+    // --version / a selftest is rejected by the same rule.
+    {
+        const auto result = validateRenderFlagsFromArgs (
+            juce::StringArray { "--measure", "x.wav", "--normalise-lufs", "-14" });
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--normalise-lufs"));
+        CHECK (result.error.contains ("need --export-session or --export-regions"));
+    }
+    CHECK_FALSE (validateRenderFlagsFromArgs (
+        juce::StringArray { "--list-plugins", "--plain-render" }).ok);
+    CHECK_FALSE (validateRenderFlagsFromArgs (
+        juce::StringArray { "--version", "--true-peak", "-1" }).ok);
+    CHECK (validateRenderFlagsFromArgs (juce::StringArray { "--version" }).ok);
+    CHECK (validateRenderFlagsFromArgs (
+        juce::StringArray { "--open-project", "x", "--export-session", "a.wav",
+                            "--normalise-lufs", "-14" }).ok);
+    CHECK_FALSE (validateRenderFlagsFromArgs (
+        juce::StringArray { "--export-session", "a.wav", "--plain-render",
+                            "--normalise-lufs", "-14" }).ok);
+}
+
+// P4-2 review: the Cancel button's decision per lifecycle stage (pure, unit-tested
+// without a GUI): done = files already installed -> success; failed = queued
+// completion carries the real error; live render/cancel = cancel + cleanup.
+TEST_CASE ("wav export cancel decision: done is success, failed waits, live render cancels (P4-2)")
+{
+    using namespace rrs;
+
+    CHECK (wavCancelDecisionFor (WavRenderStage::done)
+           == WavCancelDecision::finishAsSuccess);
+    CHECK (wavCancelDecisionFor (WavRenderStage::failed)
+           == WavCancelDecision::waitForCompletion);
+    CHECK (wavCancelDecisionFor (WavRenderStage::rendering)
+           == WavCancelDecision::cancelAndReportCancelled);
+    CHECK (wavCancelDecisionFor (WavRenderStage::measuring)
+           == WavCancelDecision::cancelAndReportCancelled);
+    CHECK (wavCancelDecisionFor (WavRenderStage::cancelled)
+           == WavCancelDecision::cancelAndReportCancelled);
+
+    // Post-join re-read (delta review): a render that FAILED between the pre-cancel
+    // read and the join must deliver its real error through the queued completion
+    // (never masked as "Cancelled"); `done` finishes as success; a real cancel
+    // cleans up and reports cancelled.
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::rendering, WavRenderStage::failed)
+           == WavCancelDecision::waitForCompletion);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::measuring, WavRenderStage::failed)
+           == WavCancelDecision::waitForCompletion);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::failed, WavRenderStage::failed)
+           == WavCancelDecision::waitForCompletion);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::rendering, WavRenderStage::done)
+           == WavCancelDecision::finishAsSuccess);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::done, WavRenderStage::done)
+           == WavCancelDecision::finishAsSuccess);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::rendering, WavRenderStage::cancelled)
+           == WavCancelDecision::cancelAndReportCancelled);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::measuring, WavRenderStage::cancelled)
+           == WavCancelDecision::cancelAndReportCancelled);
+    CHECK (wavCancelDecisionAfterJoin (WavRenderStage::cancelled, WavRenderStage::cancelled)
+           == WavCancelDecision::cancelAndReportCancelled);
+}
+
+TEST_CASE ("region export UI outcome: actual result beats the cancel flag (P4-2)")
+{
+    using namespace rrs::regionexportui;
+
+    CHECK (isRegionExportCancelledError ("Cancelled"));
+    CHECK (isRegionExportCancelledError ("error: 01_Song.wav: Cancelled"));
+    CHECK_FALSE (isRegionExportCancelledError ("Cancelled by device"));
+    CHECK_FALSE (isRegionExportCancelledError ("error: 01_Song.wav: disk full"));
+
+    // Written file and no errors -> Success (even when Cancel was clicked in UI:
+    // the panel no longer feeds its flag into this classification).
+    CHECK (classifyRegionExportOutcome (juce::StringArray {}, 1)
+           == RegionExportOutcomeKind::success);
+
+    // A user cancel (the exporter's Cancelled entry, nothing written) -> Cancelled.
+    CHECK (classifyRegionExportOutcome (juce::StringArray { "error: 01_Song.wav: Cancelled" }, 0)
+           == RegionExportOutcomeKind::cancelled);
+    CHECK (classifyRegionExportOutcome (juce::StringArray { "Cancelled" }, 0)
+           == RegionExportOutcomeKind::cancelled);
+
+    // A real failure while Cancel was clicked -> Error (never masked as cancelled).
+    CHECK (classifyRegionExportOutcome (juce::StringArray { "error: 01_Song.wav: disk full" }, 0)
+           == RegionExportOutcomeKind::error);
+    CHECK (classifyRegionExportOutcome (
+               juce::StringArray { "error: 01_Song.wav: disk full",
+                                   "error: 01_Song.wav: Cancelled" },
+               0)
+           == RegionExportOutcomeKind::error);
+    CHECK (classifyRegionExportOutcome (juce::StringArray { "error: 01_Song.wav: disk full" }, 1)
+           == RegionExportOutcomeKind::error);
+
+    // Nothing written and no error is not a success/cancel.
+    CHECK (classifyRegionExportOutcome (juce::StringArray {}, 0)
+           == RegionExportOutcomeKind::error);
+}
+
+// P4-2 (FR-MST-3): 1-based `--tracks` numbers become 0-based engine indices for
+// a session/region render, and the cue-return tracks are always added so sends
+// from the selected tracks reach their returns.
+TEST_CASE ("track selection: 1-based CLI numbers map to engine indices and include return closure")
+{
+    using namespace rrs::exportsel;
+
+    std::vector<int> indices;
+    juce::String error;
+
+    CHECK (mapTrackSelection ({ 1, 2, 7 }, 8, { 6, 5 }, indices, error));
+    CHECK (error.isEmpty());
+    REQUIRE (indices.size() == 4);
+    CHECK (indices[0] == 0);
+    CHECK (indices[1] == 1);
+    CHECK (indices[2] == 6);
+    CHECK (indices[3] == 5);   // return added; already-selected 6 not duplicated
+
+    // A return track that is already selected is not duplicated.
+    CHECK (mapTrackSelection ({ 2 }, 3, { 2 }, indices, error));
+    REQUIRE (indices.size() == 2);
+    CHECK (indices[0] == 1);
+    CHECK (indices[1] == 2);
+
+    CHECK (mapTrackSelection ({ 3 }, 3, { 2 }, indices, error));
+    REQUIRE (indices.size() == 1);
+    CHECK (indices[0] == 2);
+
+    // No cue mixes: just the selected indices.
+    CHECK (mapTrackSelection ({ 2 }, 3, {}, indices, error));
+    REQUIRE (indices.size() == 1);
+    CHECK (indices[0] == 1);
+
+    // Out-of-range return indices are ignored.
+    CHECK (mapTrackSelection ({ 1 }, 3, { 3, -1, 99 }, indices, error));
+    REQUIRE (indices.size() == 1);
+    CHECK (indices[0] == 0);
+
+    // Empty selection is "no selection" (not an error).
+    CHECK_FALSE (mapTrackSelection ({}, 3, { 2 }, indices, error));
+    CHECK (error.isEmpty());
+    CHECK (indices.empty());
+
+    // A number outside 1..N is a usage error and yields no indices.
+    CHECK_FALSE (mapTrackSelection ({ 1, 0 }, 3, { 2 }, indices, error));
+    CHECK (error.contains ("track 0 does not exist (1..3)"));
+    CHECK (indices.empty());
+
+    error.clear();
+    CHECK_FALSE (mapTrackSelection ({ 4 }, 3, { 2 }, indices, error));
+    CHECK (error.contains ("track 4 does not exist (1..3)"));
+    CHECK (indices.empty());
+
+    CHECK_FALSE (mapTrackSelection ({ 1 }, 0, {}, indices, error));
+    CHECK (error.contains ("track 1 does not exist (1..0)"));
 }
 
 // Owner request 2026-12-15 (R7): the live region scenes follow the playhead - the

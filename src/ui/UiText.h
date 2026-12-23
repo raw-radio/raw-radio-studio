@@ -648,6 +648,9 @@
     X(Main_OpenBeforeExport) \
     X(Main_ExportWavTitle) \
     X(Main_Exporting24Bit) \
+    X(Main_ExportRendering) \
+    X(Main_ExportMeasuring) \
+    X(Main_ExportCancelled) \
     X(Main_SelectRegionFirst) \
     X(Main_SelectedRegionEmpty) \
     X(Main_ExportRegionWavTitle) \

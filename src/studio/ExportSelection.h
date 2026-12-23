@@ -103,6 +103,56 @@ namespace rrs::exportsel
         return ! out.empty();
     }
 
+    /** Maps 1-based `--tracks` numbers to 0-based engine audio-track indices
+        (FR-MST-3). The cue-mix RETURN tracks are always added so a send from a
+        selected track still reaches its return (the unselected source tracks are
+        not rendered). Order: the selected tracks in CLI order, then the extra
+        return tracks; duplicates collapsed. A number outside `1..numAudioTracks`
+        is a usage error (`error` carries `track N does not exist (1..M)`), and no
+        indices are returned. Empty `trackNumbers` is "no selection" (false, no
+        error). Pure: no Edit, no engine. */
+    inline bool mapTrackSelection (const std::vector<int>& trackNumbers, int numAudioTracks,
+                                   const std::vector<int>& returnTrackIndices,
+                                   std::vector<int>& engineIndices, juce::String& error)
+    {
+        engineIndices.clear();
+        error.clear();
+
+        if (trackNumbers.empty())
+            return false;
+
+        const auto trackCount = juce::jmax (0, numAudioTracks);
+
+        for (auto number : trackNumbers)
+        {
+            if (number <= 0 || number > trackCount)
+            {
+                error = "track " + juce::String (number) + " does not exist (1.."
+                        + juce::String (trackCount) + ")";
+                engineIndices.clear();
+                return false;
+            }
+
+            const auto index = number - 1;
+
+            if (std::find (engineIndices.begin(), engineIndices.end(), index)
+                == engineIndices.end())
+                engineIndices.push_back (index);
+        }
+
+        for (auto returnIndex : returnTrackIndices)
+        {
+            if (returnIndex < 0 || returnIndex >= trackCount)
+                continue;
+
+            if (std::find (engineIndices.begin(), engineIndices.end(), returnIndex)
+                == engineIndices.end())
+                engineIndices.push_back (returnIndex);
+        }
+
+        return ! engineIndices.empty();
+    }
+
     /** One region as the selector sees it. */
     struct RegionRef
     {

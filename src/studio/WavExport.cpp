@@ -13,6 +13,7 @@
 #include "BuiltinEffects.h"
 #include "LoudnessMeterPlugin.h"
 #include "RenderReport.h"
+#include "UnicodeNfc.h"
 
 #ifndef RAW_RADIO_STUDIO_VERSION
  #define RAW_RADIO_STUDIO_VERSION "0.1.3-dev"
@@ -405,6 +406,32 @@ namespace rrs
                                                         tempReportFile, nullptr));
         };
 
+        // P4-2 / FR-MST-3: resolve the selected-track render scope BEFORE any
+        // directory is created. Empty = the full mix (Tracktion treats an empty
+        // `tracksToDo` as "all tracks"). The caller supplied 0-based AUDIO-track
+        // indices and added the cue-return tracks; `toBitSet` maps the selected
+        // AudioTrack pointers to the engine's all-tracks bit order (which also
+        // contains the fixed marker/tempo/master tracks), so a raw audio index
+        // must never be used as a bit position. A non-empty selection that
+        // resolves to NO track is a stale/invalid request: fail explicitly (and
+        // create nothing) instead of silently rendering the full mix.
+        juce::BigInteger selectedTracksToDo;
+
+        if (! range.trackIndices.empty())
+        {
+            const auto audioTracks = te::getAudioTracks (edit);
+            juce::Array<te::Track*> selectedTracks;
+
+            for (auto index : range.trackIndices)
+                if (index >= 0 && index < audioTracks.size())
+                    selectedTracks.addIfNotAlreadyThere (audioTracks[index]);
+
+            if (selectedTracks.isEmpty())
+                return fail ("The selected tracks do not exist in this session.");
+
+            selectedTracksToDo = te::toBitSet (selectedTracks);
+        }
+
         if (! destination.getParentDirectory().createDirectory())
             return fail ("Could not create the export directory:\n"
                          + destination.getParentDirectory().getFullPathName());
@@ -424,6 +451,11 @@ namespace rrs
         // backing track exported at full level and buried the voice.
         params.usePlugins         = true;
         params.useMasterPlugins   = true;
+
+        // The master plugins stay on, so the mastering chain still applies to a
+        // selected-track render.
+        if (! selectedTracksToDo.isZero())
+            params.tracksToDo = selectedTracksToDo;
 
         // FR-MST-1/2/4/5: the innovations engine's mastering pass, nothing of our own
         // (NG9). The values are recorded verbatim in the render report, so a file can
@@ -658,7 +690,8 @@ namespace rrs
 
             if (fields.isRegion)
             {
-                fields.regionLabel = range.label;
+                // FR-MST-3: the report's region label is NFC, matching the file name.
+                fields.regionLabel = nfc::normalize (range.label);
                 fields.regionStart = range.startSeconds;
                 fields.regionEnd = range.endSeconds;
             }
@@ -668,8 +701,10 @@ namespace rrs
             if (range.hasScene)
             {
                 fields.sceneId = range.sceneMarkerId;
-                fields.sceneLabel = range.sceneLabel;
+                fields.sceneLabel = nfc::normalize (range.sceneLabel);
             }
+
+            fields.selectionTrackNumbers = range.selectionTrackNumbers;
 
             fields.measuredValid = measurements.valid;
             fields.sampleRate = measurements.sampleRate;

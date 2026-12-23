@@ -75,6 +75,11 @@ namespace rrs::render_report
         std::vector<MasterChainEntry> masterChain;
         juce::String studioVersion;
         juce::String utcDate;
+
+        /** FR-MST-3: 1-based track numbers selected for a `--tracks` render.
+            Empty = the full mix (no `selection` object is written, so reports of
+            an unselected render are byte-compatible with the pre-P4-2 ones). */
+        std::vector<int> selectionTrackNumbers;
     };
 
     /** Builds the report value tree as a `juce::var` (a DynamicObject). */
@@ -109,7 +114,17 @@ namespace rrs::render_report
         (old files restored, newly installed files removed) if either install
         fails. On success the backups are deleted. On failure the caller still
         owns/cleans the remaining temp files; the previous destination/report are
-        never left half-replaced. */
+        never left half-replaced.
+
+        m4: a failed backup/restore carries its reason in `error` (never
+        swallowed), and a backup that cannot be deleted after a successful
+        install is logged — the installation itself has succeeded. The Windows
+        fallback branch composes a fresh failure message without concatenating
+        stale error text.
+
+        Known limitation (m6): a crash BETWEEN the two renames (A installed, B
+        not yet) can leave the pair half-updated with the previous file under its
+        `*.bak-<uuid>` sibling; there is no automatic recovery of that backup. */
     bool installPairAtomically (const juce::File& tempA, const juce::File& destinationA,
                                 const juce::File& tempB, const juce::File& destinationB,
                                 juce::String& error);

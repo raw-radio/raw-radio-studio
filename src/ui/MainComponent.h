@@ -184,6 +184,14 @@ namespace rrs
                              const juce::String& statusText,
                              WavExport::Mastering mastering = rrs::defaultMastering());
 
+        /** P4-2 (FR-MST-4): shared completion/cancel cleanup for one WAV export.
+            `requestId` guards against a late queued completion after a cancel
+            already finished the export (no double restore, no error toast after
+            a cancel). `cancelled` shows the friendly "Export cancelled" status
+            instead of success/failure. */
+        void finishWavExport (int requestId, bool cancelled, bool success,
+                              const juce::File& result, const juce::String& error);
+
         /** Shows `panel` centred (hiding the other overlay first) or hides it
             when already visible. */
         void toggleOverlay (juce::Component& panel);
@@ -632,6 +640,15 @@ namespace rrs
 
         std::shared_ptr<WavExport::Handle> exportHandle;
         bool exportInProgress = false;
+        /** P4-2: modal progress dialog for the single WAV export (session or
+            region) with a Cancel button, and the value its ProgressBar polls. */
+        std::unique_ptr<juce::AlertWindow> wavExportProgressWindow;
+        double wavExportProgressValue = 0.0;
+        /** Monotonic id of the current WAV export: a queued completion from an
+            already-cancelled export is ignored (no double cleanup). */
+        int wavExportRequestId = 0;
+        /** Last stage message shown in the dialog (avoids re-layout every tick). */
+        juce::String wavExportStageMessage;
         std::shared_ptr<StemsExport::Handle> stemsHandle;
         bool stemsInProgress = false;
 

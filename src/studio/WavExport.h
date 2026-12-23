@@ -16,6 +16,9 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
+
+#include "studio/WavRenderStage.h"
 
 namespace rrs
 {
@@ -46,6 +49,20 @@ namespace rrs
         bool hasScene = false;
         int sceneMarkerId = 0;
         juce::String sceneLabel;
+
+        /** FR-MST-3 render scope (`--tracks` / a future selection): 0-based
+            engine audio-track indices to render. EMPTY = every track (the full
+            mix, the pre-P4-2 behaviour). The caller includes the cue-return
+            tracks so sends from the selected tracks still reach their returns
+            (built into `Renderer::Parameters::tracksToDo` in WavExport.cpp). Master
+            plugins stay on. */
+        std::vector<int> trackIndices;
+
+        /** 1-based track numbers as the caller selected them, for the report's
+            `selection: { kind: "tracks", trackNumbers: [...] }`. Empty = no
+            `selection` object (full mix). Return tracks added to `trackIndices`
+            by the caller are NOT listed here. */
+        std::vector<int> selectionTrackNumbers;
 
         bool isFullSession() const noexcept  { return endSeconds <= startSeconds; }
     };
@@ -97,18 +114,8 @@ namespace rrs
         juce::String error;
     };
 
-    /** Lifecycle of one export handle (P4-1). `rendering` is the engine offline
-        render; `measuring` is the background engine-meter measurement + report
-        write (never on the message thread); `done`/`failed`/`cancelled` are
-        terminal. */
-    enum class WavRenderStage
-    {
-        rendering,
-        measuring,
-        done,
-        cancelled,
-        failed
-    };
+    /** Lifecycle of one export handle (P4-1; enum + pure cancel policy in
+        `WavRenderStage.h`). */
 
     class WavExport
     {
@@ -193,27 +200,42 @@ namespace rrs
         };
 
         /** Starts an asynchronous export. The callback is always invoked on the
-            message thread. Returns a handle that must be kept alive for the
-            duration of the render; cancelling or destroying it invalidates any
-            pending deferred completion work and cancels the render (the callback
-            may then be skipped).
+            message thread. The returned Handle owns the render: keep it alive
+            for the duration of the render. Destroying the Handle clears the
+            liveness token (a deferred metronome restore queued for the message
+            thread becomes a no-op) and joins the render/measurement threads;
+            cancelling while the Handle is ALIVE (`cancel()` / `cancelAndWait()`)
+            does NOT invalidate the liveness token — the completion is still
+            delivered and the metronome is restored, on every exit path.
 
             P4-1: the render completes into a sibling `.part-<uuid>` WAV, then a
             worker thread measures it with the engine meter and writes the report
             atomically; only after a successful measurement/report is the temp WAV
-            atomically moved onto `destination` (a cancel during measuring leaves
-            the previous destination/report untouched). A failed measurement still
-            installs the valid WAV and a report with `ok:false`, `measured:null`,
-            `measureError` and reports the failure through the completion callback.
-            The callback receives `success=false` on render failure, measurement
-            failure, report failure and cancel.
+            atomically moved onto `destination` (a cancel during rendering or
+            measuring leaves the previous destination/report untouched and removes
+            every temp file). A failed measurement still installs the valid WAV
+            and a report with `ok:false`, `measured:null`, `measureError` and
+            reports the failure through the completion callback.
+
+            Outcomes (`success=false` in each failure case): render success,
+            render failure, measurement failure (valid WAV + `ok:false` report),
+            report-write/install failure, and cancellation (`error == "Cancelled"`;
+            cancelled renders/measurements install nothing).
+
+            P4-2 / FR-MST-3: `range.trackIndices` (0-based engine audio-track
+            indices; empty = all tracks) becomes `Renderer::Parameters::tracksToDo`
+            so a full session or region render can contain only the selected
+            tracks (plus cue returns supplied by the caller). The master plugin
+            chain (`useMasterPlugins = true`) and the mastering targets still
+            apply. `range.selectionTrackNumbers` is reported as
+            `selection: { kind: "tracks", trackNumbers: [...] }`.
 
             FR-EXP-1: the built-in metronome/click is a real node in the render
             graph, so an enabled click would be baked into the exported WAV. When
             `suppressMetronome` is true (the default) the click is forced off for
             the duration of the render and its previous state is restored in every
-            completion path (success, failure, or render-start failure). Pass
-            false only to render the click on purpose (used by tests).
+            completion path (success, failure, cancel, or render-start failure).
+            Pass false only to render the click on purpose (used by tests).
 
             FR-EXP-2: `range` selects the span to render — the full session by
             default, or a caller-chosen region (exclusive of material outside it).
