@@ -2673,12 +2673,13 @@ namespace rrs
                             || self->exportHandle == nullptr)
                             return;
 
-                        const auto stageBefore = self->exportHandle->getStage();
+                        const auto decision = rrs::wavCancelDecisionFor (
+                            self->exportHandle->getStage());
 
-                        // The render already failed and its completion carries the
-                        // real error: let the queued completion deliver it rather
-                        // than masking the failure as "cancelled".
-                        if (stageBefore == rrs::WavRenderStage::failed)
+                        // Already failed: the queued completion carries the real
+                        // error — let it deliver that rather than masking the
+                        // failure as "cancelled".
+                        if (decision == rrs::WavCancelDecision::waitForCompletion)
                             return;
 
                         // Cancel takes effect promptly: join the renderer/worker
@@ -2686,10 +2687,12 @@ namespace rrs
                         self->exportHandle->cancelAndWait();
 
                         // The files were already installed (`done`) before the click
-                        // (completion still queued): finish as SUCCESS — never show
-                        // "cancelled" for a file that is on disk, and never a false
-                        // success for a render that really was cancelled.
-                        if (self->exportHandle->getStage() == rrs::WavRenderStage::done)
+                        // (completion still queued) or became done before the join
+                        // finished: finish as SUCCESS — never show "cancelled" for a
+                        // file that is on disk, and never a false success for a
+                        // render that really was cancelled.
+                        if (decision == rrs::WavCancelDecision::finishAsSuccess
+                            || self->exportHandle->getStage() == rrs::WavRenderStage::done)
                         {
                             self->finishWavExport (requestId, false, true, destination, {});
                             return;

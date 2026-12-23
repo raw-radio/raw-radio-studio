@@ -38286,6 +38286,46 @@ TEST_CASE ("region export: selected tracks carry selection in the report and a s
     CHECK (staleDest.loadFileAsString() == "PREVIOUS STALE - KEEP");
     CHECK (staleReport.loadFileAsString() == "PREVIOUS STALE REPORT");
 
+    // Review minor: the stale-selection check runs BEFORE the export directory
+    // is created — a missing parent folder must not be created by a refused render.
+    {
+        const auto missingDir = dir.getChildFile ("should-not-be-created");
+        const auto missingDest = missingDir.getChildFile ("fresh.wav");
+
+        struct MissingState
+        {
+            std::atomic<bool> finished { false };
+            bool ok = true;
+            juce::String message;
+        };
+        const auto missingState = std::make_shared<MissingState>();
+
+        auto missingHandle = rrs::WavExport::start (
+            *session.getEdit(), missingDest,
+            [missingState] (bool ok, juce::File, juce::String text)
+            {
+                missingState->ok = ok;
+                missingState->message = text;
+                missingState->finished.store (true);
+            },
+            true, staleRange, rrs::WavExportMastering {});
+        REQUIRE (missingHandle != nullptr);
+
+        const auto missingDeadline = juce::Time::getMillisecondCounterHiRes() + 10000.0;
+
+        while (! missingState->finished.load()
+               && juce::Time::getMillisecondCounterHiRes() < missingDeadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        REQUIRE (missingState->finished.load());
+        CHECK_FALSE (missingState->ok);
+        CHECK (missingState->message.contains ("selected tracks"));
+        missingHandle.reset();
+
+        CHECK_FALSE (missingDir.isDirectory());
+        CHECK_FALSE (missingDest.exists());
+    }
+
     juce::Array<juce::File> leftovers;
     dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
     CHECK (leftovers.isEmpty());
@@ -38629,14 +38669,14 @@ TEST_CASE ("region export: duration matches region within 1 ms and NFC Cyrillic 
 TEST_CASE ("region export: cancel during single region render leaves no partial file (P4-2)")
 {
     auto dir = scratchDirectory ("region-export-cancel");
-    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 30.0, 0.3f, 440.0);
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 60.0, 0.3f, 440.0);
     REQUIRE (tone.existsAsFile());
 
     AudioEngine audio (false);
     Session session (audio);
     REQUIRE (session.createNew (dir.getChildFile ("RegionCancel.tracktionedit")));
     REQUIRE (session.importAudioFile (tone));
-    REQUIRE (session.addRegion (0.0, 30.0));
+    REQUIRE (session.addRegion (0.0, 60.0));
 
     const auto regions = rrs::regionexport::regionsFromSession (session);
     REQUIRE (regions.size() == 1);
@@ -38647,7 +38687,7 @@ TEST_CASE ("region export: cancel during single region render leaves no partial 
     // `midMeasurement`: slow the engine measurement down and cancel while it runs.
     auto runCase = [&] (const juce::String& name, bool midMeasurement)
     {
-        hooks.setMeasureDelayMs (midMeasurement ? 2500 : 0);
+        hooks.setMeasureDelayMs (midMeasurement ? 4000 : 0);
 
         const auto outDir = dir.getChildFile (name);
         const auto plans = rrs::regionexport::planAll (regions, outDir);

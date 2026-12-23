@@ -18,6 +18,8 @@
 #include <thread>
 #include <vector>
 
+#include "studio/WavRenderStage.h"
+
 namespace rrs
 {
     /** The time span to render. Defaults to the whole session.
@@ -112,18 +114,8 @@ namespace rrs
         juce::String error;
     };
 
-    /** Lifecycle of one export handle (P4-1). `rendering` is the engine offline
-        render; `measuring` is the background engine-meter measurement + report
-        write (never on the message thread); `done`/`failed`/`cancelled` are
-        terminal. */
-    enum class WavRenderStage
-    {
-        rendering,
-        measuring,
-        done,
-        cancelled,
-        failed
-    };
+    /** Lifecycle of one export handle (P4-1; enum + pure cancel policy in
+        `WavRenderStage.h`). */
 
     class WavExport
     {

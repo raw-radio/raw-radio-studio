@@ -46,6 +46,7 @@
 #include "studio/ExportSelection.h"
 #include "studio/ExportCli.h"
 #include "studio/UnicodeNfc.h"
+#include "studio/WavRenderStage.h"
 #include "studio/MixRecipe.h"
 #include "studio/AutomationCurveMatch.h"
 #include "studio/AutomationMap.h"
@@ -2443,14 +2444,61 @@ TEST_CASE ("unicode NFC: Cyrillic, Latin, Hangul compose and unknown code points
     CHECK (normalize (fromPoints ({ 0x0418, 0x0306, 0x05B0 }))
            == fromPoints ({ 0x0419, 0x05B0 }));
 
-    // Invalid UTF-8: the strict decoder rejects it and `normalize` returns the
-    // input string untouched (no lossy replacement).
-    const char invalidBytes[] = { '\xC3', '\x28', '\xFF', '\0' };
-    std::vector<std::uint32_t> decoded;
-    CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (invalidBytes, 3, decoded));
-    CHECK (rrs::nfc::detail::decodeUtf8 ("ok", 2, decoded));
-    const auto invalidString = juce::String::fromUTF8 (invalidBytes, 3);
-    CHECK (normalize (invalidString) == invalidString);
+    // Invalid UTF-8: the strict decoder rejects malformed byte sequences
+    // (truncated, overlong, surrogate) and `normalize` returns its input string
+    // untouched. NOTE: the public normalize(juce::String) receives an already
+    // valid JUCE String (juce::String is always valid UTF-8), so the early-return
+    // path is verified directly on `detail::decodeUtf8` raw bytes.
+    {
+        const char invalidBytes[] = { '\xC3', '\x28', '\xFF', '\0' };
+        const char overlongBytes[] = { '\xC0', '\xAF', '\0' };
+        const char surrogateBytes[] = { '\xED', '\xA0', '\x80', '\0' };
+        const char truncatedBytes[] = { '\xE2', '\x82', '\0' };
+        std::vector<std::uint32_t> decoded;
+        CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (invalidBytes, 3, decoded));
+        CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (overlongBytes, 2, decoded));
+        CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (surrogateBytes, 3, decoded));
+        CHECK_FALSE (rrs::nfc::detail::decodeUtf8 (truncatedBytes, 2, decoded));
+        CHECK (rrs::nfc::detail::decodeUtf8 ("ok", 2, decoded));
+
+        // Whatever JUCE decoded from those bytes is a valid String; normalize is
+        // a no-op on it (no replacement / corruption).
+        const auto invalidString = juce::String::fromUTF8 (invalidBytes, 3);
+        CHECK (normalize (invalidString) == invalidString);
+    }
+
+    // Combining classes match UnicodeData (checked against unicodedata):
+    // 0346 bridge above 230, 035D/035E/0360/0361 double marks 234,
+    // 035C/035F/0362 233, 0345 240, 0334 1, 0327 202, 0301 230,
+    // 034F/0488/0489 are ccc 0 (starters); other used blocks are exact too.
+    CHECK (rrs::nfc::detail::combiningClass (0x0301) == 230);
+    CHECK (rrs::nfc::detail::combiningClass (0x0327) == 202);
+    CHECK (rrs::nfc::detail::combiningClass (0x0334) == 1);
+    CHECK (rrs::nfc::detail::combiningClass (0x0345) == 240);
+    CHECK (rrs::nfc::detail::combiningClass (0x0346) == 230);
+    CHECK (rrs::nfc::detail::combiningClass (0x034F) == 0);
+    CHECK (rrs::nfc::detail::combiningClass (0x035C) == 233);
+    CHECK (rrs::nfc::detail::combiningClass (0x035D) == 234);
+    CHECK (rrs::nfc::detail::combiningClass (0x035E) == 234);
+    CHECK (rrs::nfc::detail::combiningClass (0x035F) == 233);
+    CHECK (rrs::nfc::detail::combiningClass (0x0360) == 234);
+    CHECK (rrs::nfc::detail::combiningClass (0x0361) == 234);
+    CHECK (rrs::nfc::detail::combiningClass (0x0362) == 233);
+    CHECK (rrs::nfc::detail::combiningClass (0x0483) == 230);
+    CHECK (rrs::nfc::detail::combiningClass (0x0488) == 0);
+    CHECK (rrs::nfc::detail::combiningClass (0x0489) == 0);
+    CHECK (rrs::nfc::detail::combiningClass (0x1AB5) == 220);
+    CHECK (rrs::nfc::detail::combiningClass (0x1DF6) == 232);
+    CHECK (rrs::nfc::detail::combiningClass (0x20E8) == 220);
+    CHECK (rrs::nfc::detail::combiningClass (0xFE27) == 220);
+
+    // Canonical ordering + composition with 0334 (ccc 1): it sorts before the
+    // acute (230) and does not block a + acute -> á; 0328 (ccc 202) sorts before
+    // the acute and composes to ą (U+0105), leaving the acute after it.
+    CHECK (normalize (fromPoints ({ 0x0061, 0x0301, 0x0334 }))
+           == fromPoints ({ 0x00E1, 0x0334 }));
+    CHECK (normalize (fromPoints ({ 0x0061, 0x0301, 0x0328 }))
+           == fromPoints ({ 0x0105, 0x0301 }));
 
     // Mixed text: a decomposed Cyrillic word + a decomposed Latin letter.
     const auto mixed = fromPoints ({ 0x041F, 0x0435, 0x0441, 0x043D, 0x044F, 0x0020,
@@ -2597,6 +2645,25 @@ TEST_CASE ("export CLI: mastering flags require a render flag")
     CHECK_FALSE (validateRenderFlagsFromArgs (
         juce::StringArray { "--export-session", "a.wav", "--plain-render",
                             "--normalise-lufs", "-14" }).ok);
+}
+
+// P4-2 review: the Cancel button's decision per lifecycle stage (pure, unit-tested
+// without a GUI): done = files already installed -> success; failed = queued
+// completion carries the real error; live render/cancel = cancel + cleanup.
+TEST_CASE ("wav export cancel decision: done is success, failed waits, live render cancels (P4-2)")
+{
+    using namespace rrs;
+
+    CHECK (wavCancelDecisionFor (WavRenderStage::done)
+           == WavCancelDecision::finishAsSuccess);
+    CHECK (wavCancelDecisionFor (WavRenderStage::failed)
+           == WavCancelDecision::waitForCompletion);
+    CHECK (wavCancelDecisionFor (WavRenderStage::rendering)
+           == WavCancelDecision::cancelAndReportCancelled);
+    CHECK (wavCancelDecisionFor (WavRenderStage::measuring)
+           == WavCancelDecision::cancelAndReportCancelled);
+    CHECK (wavCancelDecisionFor (WavRenderStage::cancelled)
+           == WavCancelDecision::cancelAndReportCancelled);
 }
 
 // P4-2 (FR-MST-3): 1-based `--tracks` numbers become 0-based engine indices for

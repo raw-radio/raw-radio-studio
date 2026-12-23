@@ -15,10 +15,11 @@
 //     round-trip).
 //
 // Header-only (no CMake target change) and uses only `juce_core` + the standard
-// library. Canonical COMBINING class values follow UnicodeData for the
-// Combining Diacritical Marks block (U+0300..U+036F) and the common combining
-// blocks; a combining mark outside those blocks is treated as class 0 (starter)
-// by the ordering pass and is never dropped or altered.
+// library. Canonical COMBINING class values follow UnicodeData (verified against
+// Python `unicodedata` 13.0) for U+0300..U+036F and the supported combining
+// blocks (U+0483..U+0487, U+1AB0.., U+1DC0.., U+20D0.., U+FE20..); a combining
+// mark outside those blocks is treated as class 0 (starter) by the ordering pass
+// and is never dropped or altered.
 
 #pragma once
 
@@ -165,42 +166,55 @@ namespace rrs::nfc
             { 0x04F8, 0x042B, 0x0308 }, { 0x04F9, 0x044B, 0x0308 },
         };
 
-        /** Canonical combining class for the marks in the supported set (0 =
-            starter). Covers the whole Combining Diacritical Marks block
-            (U+0300..U+036F) with the UnicodeData classes and the common
-            combining blocks below; a code point outside those blocks is
-            treated as a starter (ccc 0) and is still preserved verbatim. */
+        /** Canonical combining classes for the combining blocks this header
+            supports (UnicodeData: U+0300..U+036F, U+0483..U+0487, U+1AB0..U+1ABD,
+            U+1ABF..U+1AC0, U+1DC0..U+1DFF, U+20D0..U+20F0, U+FE20..U+FE2F).
+            Code points with class 0 (starters, U+034F, U+0488/0489, U+1ABE,
+            U+20DD..U+20E0, ...) and every code point outside these blocks fall
+            through to 0 and are preserved verbatim. */
+        struct CombiningRange
+        {
+            std::uint32_t first;
+            std::uint32_t last;
+            int combiningClass;
+        };
+
+        inline constexpr CombiningRange combiningRanges[] =
+        {
+            { 0x0300, 0x0314, 230 }, { 0x0315, 0x0315, 232 }, { 0x0316, 0x0319, 220 },
+            { 0x031A, 0x031A, 232 }, { 0x031B, 0x031B, 216 }, { 0x031C, 0x0320, 220 },
+            { 0x0321, 0x0322, 202 }, { 0x0323, 0x0326, 220 }, { 0x0327, 0x0328, 202 },
+            { 0x0329, 0x0333, 220 }, { 0x0334, 0x0338, 1 },   { 0x0339, 0x033C, 220 },
+            { 0x033D, 0x0344, 230 }, { 0x0345, 0x0345, 240 }, { 0x0346, 0x0346, 230 },
+            { 0x0347, 0x0349, 220 }, { 0x034A, 0x034C, 230 }, { 0x034D, 0x034E, 220 },
+            // U+034F COMBINING GRAPHEME JOINER is ccc 0 (omitted).
+            { 0x0350, 0x0352, 230 }, { 0x0353, 0x0356, 220 }, { 0x0357, 0x0357, 230 },
+            { 0x0358, 0x0358, 232 }, { 0x0359, 0x035A, 220 }, { 0x035B, 0x035B, 230 },
+            { 0x035C, 0x035C, 233 }, { 0x035D, 0x035E, 234 }, { 0x035F, 0x035F, 233 },
+            { 0x0360, 0x0361, 234 }, { 0x0362, 0x0362, 233 }, { 0x0363, 0x036F, 230 },
+            // Cyrillic combining marks: U+0488/0489 are ccc 0 (omitted).
+            { 0x0483, 0x0487, 230 },
+            { 0x1AB0, 0x1AB4, 230 }, { 0x1AB5, 0x1ABA, 220 }, { 0x1ABB, 0x1ABC, 230 },
+            { 0x1ABD, 0x1ABD, 220 }, { 0x1ABF, 0x1AC0, 220 },
+            { 0x1DC0, 0x1DC1, 230 }, { 0x1DC2, 0x1DC2, 220 }, { 0x1DC3, 0x1DC9, 230 },
+            { 0x1DCA, 0x1DCA, 220 }, { 0x1DCB, 0x1DCC, 230 }, { 0x1DCD, 0x1DCD, 234 },
+            { 0x1DCE, 0x1DCE, 214 }, { 0x1DCF, 0x1DCF, 220 }, { 0x1DD0, 0x1DD0, 202 },
+            { 0x1DD1, 0x1DF5, 230 }, { 0x1DF6, 0x1DF6, 232 }, { 0x1DF7, 0x1DF8, 228 },
+            { 0x1DF9, 0x1DF9, 220 }, { 0x1DFB, 0x1DFB, 230 }, { 0x1DFC, 0x1DFC, 233 },
+            { 0x1DFD, 0x1DFD, 220 }, { 0x1DFE, 0x1DFE, 230 }, { 0x1DFF, 0x1DFF, 220 },
+            { 0x20D0, 0x20D1, 230 }, { 0x20D2, 0x20D3, 1 },   { 0x20D4, 0x20D7, 230 },
+            { 0x20D8, 0x20DA, 1 },   { 0x20DB, 0x20DC, 230 }, { 0x20E1, 0x20E1, 230 },
+            { 0x20E5, 0x20E6, 1 },   { 0x20E7, 0x20E7, 230 }, { 0x20E8, 0x20E8, 220 },
+            { 0x20E9, 0x20E9, 230 }, { 0x20EA, 0x20EB, 1 },   { 0x20EC, 0x20EF, 220 },
+            { 0x20F0, 0x20F0, 230 },
+            { 0xFE20, 0xFE26, 230 }, { 0xFE27, 0xFE2D, 220 }, { 0xFE2E, 0xFE2F, 230 },
+        };
+
         inline int combiningClass (std::uint32_t cp) noexcept
         {
-            if (cp >= 0x0300 && cp <= 0x0314) return 230;
-            if (cp == 0x0315 || cp == 0x031A) return 232;
-            if (cp == 0x031B) return 216;
-            if (cp == 0x0321 || cp == 0x0322 || cp == 0x0327 || cp == 0x0328) return 202;
-            if (cp >= 0x0316 && cp <= 0x0333) return 220;
-            if (cp >= 0x0334 && cp <= 0x0338) return 1;
-            if (cp >= 0x0339 && cp <= 0x033C) return 220;
-            if (cp >= 0x033D && cp <= 0x0344) return 230;
-            if (cp == 0x0345) return 240;
-            if (cp >= 0x0346 && cp <= 0x0349) return 220;
-            if (cp >= 0x034A && cp <= 0x034C) return 230;
-            if (cp >= 0x034D && cp <= 0x034E) return 220;
-            // U+034F (combining grapheme joiner) has ccc 0 -> starter, not in a range.
-            if (cp >= 0x0350 && cp <= 0x0352) return 230;
-            if (cp >= 0x0353 && cp <= 0x0356) return 220;
-            if (cp == 0x0357) return 230;
-            if (cp == 0x0358) return 232;
-            if (cp >= 0x0359 && cp <= 0x035A) return 220;
-            if (cp == 0x035B) return 230;
-            if (cp >= 0x035C && cp <= 0x0362) return 233;
-            if (cp >= 0x0363 && cp <= 0x036F) return 230;
-
-            // Other combining blocks (Cyrillic marks, Combining Diacritical Marks
-            // Extended / Supplement, Variation Selectors) sort as "above".
-            if (cp >= 0x0483 && cp <= 0x0489) return 230;
-            if (cp >= 0x1AB0 && cp <= 0x1AFF) return 230;
-            if (cp >= 0x1DC0 && cp <= 0x1DFF) return 230;
-            if (cp >= 0x20D0 && cp <= 0x20FF) return 230;
-            if (cp >= 0xFE20 && cp <= 0xFE2F) return 230;
+            for (const auto& range : combiningRanges)
+                if (cp >= range.first && cp <= range.last)
+                    return range.combiningClass;
 
             return 0;
         }
