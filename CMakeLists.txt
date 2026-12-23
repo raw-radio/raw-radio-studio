@@ -217,6 +217,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/MixRecipeApply.cpp
     src/studio/MultitrackExport.cpp
     src/studio/RegionSceneController.cpp
+    src/studio/AbReference.cpp
     src/studio/RenderReport.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp
@@ -354,6 +355,7 @@ target_sources(raw_radio_studio_tests PRIVATE
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginPresets.cpp
     src/studio/TimeStretch.cpp
+    src/studio/AbReference.cpp
     src/studio/RenderReport.cpp
     src/studio/WavRepair.cpp
     src/ui/BrandFonts.cpp
@@ -421,6 +423,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/MixRecipeApply.cpp
     src/studio/MultitrackExport.cpp
     src/studio/RegionSceneController.cpp
+    src/studio/AbReference.cpp
     src/studio/RenderReport.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp

@@ -60,6 +60,7 @@
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
 #include "studio/RenderReport.h"
+#include "studio/AbReference.h"
 #include "studio/TimeStretch.h"
 #include "studio/WavRepair.h"
 #include "ui/BrandFonts.h"
@@ -16116,5 +16117,609 @@ TEST_CASE ("mixer layout: AUTO badge keeps B and FX minimums on narrow strips (P
         CHECK (layout.autoWidth + fxRowGap + layout.bypassWidth + fxRowGap
                    + layout.fxWidth
                == width);
+    }
+}
+
+//==============================================================================
+// P4-3a (FR-AB-1..3): reference A/B model — read-only reference discovery and
+// metadata, attenuation-only loudness matching, deltas, report snapshot and
+// ASCII formatters. Scratch directories only; no engine/audio device.
+namespace
+{
+    bool writeAbTestWav (const juce::File& file, double sampleRate = 48000.0,
+                         int numChannels = 2, int numSamples = 512)
+    {
+        if (! file.getParentDirectory().createDirectory())
+            return false;
+
+        juce::AudioBuffer<float> buffer (numChannels, numSamples);
+
+        for (int ch = 0; ch < numChannels; ++ch)
+            for (int i = 0; i < numSamples; ++i)
+                buffer.setSample (ch, i, 0.25f * std::sin (0.05f * (float) i + (float) ch));
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+
+        auto writer = wav.createWriterFor (stream,
+                                           juce::AudioFormatWriterOptions {}
+                                               .withSampleRate (sampleRate)
+                                               .withNumChannels (numChannels)
+                                               .withBitsPerSample (24));
+
+        return writer != nullptr && writer->writeFromAudioSampleBuffer (buffer, 0, numSamples);
+    }
+
+    struct AbScratchDirectory
+    {
+        juce::File directory;
+
+        AbScratchDirectory()
+            : directory (juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("raw-radio-ab-" + juce::Uuid().toString()))
+        {
+            directory.createDirectory();
+        }
+
+        ~AbScratchDirectory() { directory.deleteRecursively(); }
+    };
+
+    /** Canonical 44-byte PCM WAV header with a zero-length data chunk: the
+        header is well-formed (sampleRate 48000, 2 channels) but holds no
+        samples — the reference probe must reject it. */
+    bool writeZeroLengthWav (const juce::File& file)
+    {
+        juce::FileOutputStream out (file);
+
+        if (out.failedToOpen())
+            return false;
+
+        out.write ("RIFF", 4);
+        out.writeInt (36);
+        out.write ("WAVE", 4);
+        out.write ("fmt ", 4);
+        out.writeInt (16);
+        out.writeShort (1);
+        out.writeShort (2);
+        out.writeInt (48000);
+        out.writeInt (48000 * 2 * 2);
+        out.writeShort (4);
+        out.writeShort (16);
+        out.write ("data", 4);
+        out.writeInt (0);
+        out.flush();
+        return ! out.getStatus().failed();
+    }
+
+    struct AbFileFingerprint
+    {
+        juce::String path;
+        juce::int64 size = 0;
+        juce::int64 modifiedMs = 0;
+        juce::String md5;
+
+        bool operator== (const AbFileFingerprint& other) const
+        {
+            return path == other.path && size == other.size
+                   && modifiedMs == other.modifiedMs && md5 == other.md5;
+        }
+    };
+
+    std::vector<AbFileFingerprint> fingerprintTree (const juce::File& root)
+    {
+        std::vector<AbFileFingerprint> result;
+        juce::Array<juce::File> files;
+        root.findChildFiles (files, juce::File::findFiles, true);
+        files.sort();
+
+        for (const auto& file : files)
+            result.push_back ({ file.getFullPathName(), file.getSize(),
+                                file.getLastModificationTime().toMilliseconds(),
+                                juce::MD5 (file).toHexString() });
+
+        return result;
+    }
+}
+
+TEST_CASE ("A/B reference discovery: master preferred, mix fallback, order, read-only (FR-AB-1)")
+{
+    using namespace rrs::ab_reference;
+
+    // Source spelling/parse pinned (report `reference.source`).
+    CHECK (abSourceToString (AbSource::projectMaster) == "project-master");
+    CHECK (abSourceToString (AbSource::projectMix) == "project-mix");
+    CHECK (abSourceToString (AbSource::userFile) == "user");
+    CHECK (abSourceFromString ("project-master") == AbSource::projectMaster);
+    CHECK (abSourceFromString ("project-mix") == AbSource::projectMix);
+    CHECK (abSourceFromString ("user") == AbSource::userFile);
+    CHECK_FALSE (abSourceFromString ("project-master ").has_value());
+    CHECK_FALSE (abSourceFromString ("").has_value());
+
+    AbScratchDirectory scratch;
+    REQUIRE (scratch.directory.isDirectory());
+
+    // Missing/empty project: File{} + a reason, out source untouched.
+    {
+        AbSource source = AbSource::userFile;
+        juce::String error;
+        const auto missing = findDefaultAbReference (scratch.directory.getChildFile ("missing"),
+                                                     &source, &error);
+        CHECK (missing == juce::File {});
+        CHECK (source == AbSource::userFile);
+        CHECK (error.isNotEmpty());
+
+        const auto masterDir = scratch.directory.getChildFile ("master");
+        const auto mixDir = scratch.directory.getChildFile ("mix");
+        REQUIRE (masterDir.createDirectory());
+        REQUIRE (mixDir.createDirectory());
+
+        error.clear();
+        const auto none = findDefaultAbReference (scratch.directory, &source, &error);
+        CHECK (none == juce::File {});
+        CHECK (error.isNotEmpty());
+
+        // Mix-only project: falls back to mix/.
+        const auto mixFile = mixDir.getChildFile ("show-mix.wav");
+        REQUIRE (writeAbTestWav (mixFile));
+
+        error.clear();
+        source = AbSource::userFile;
+        const auto fromMix = findDefaultAbReference (scratch.directory, &source, &error);
+        CHECK (fromMix == mixFile);
+        CHECK (source == AbSource::projectMix);
+        CHECK (error.isEmpty());
+
+        // master/ holds only a non-WAV, a hidden WAV and a .part temp: ignored,
+        // still falls back to mix/.
+        REQUIRE (masterDir.getChildFile ("notes.txt").replaceWithText ("x"));
+        const auto hidden = masterDir.getChildFile (".hidden.wav");
+        const auto partTemp = masterDir.getChildFile ("take.part-1234.wav");
+        REQUIRE (writeAbTestWav (hidden));
+        REQUIRE (writeAbTestWav (partTemp));
+        CHECK (hidden.setLastModificationTime (juce::Time (juce::int64 (1700001000) * 1000)));
+        CHECK (partTemp.setLastModificationTime (juce::Time (juce::int64 (1700001001) * 1000)));
+
+        source = AbSource::userFile;
+        const auto stillMix = findDefaultAbReference (scratch.directory, &source, &error);
+        CHECK (stillMix == mixFile);
+        CHECK (source == AbSource::projectMix);
+
+        // master/ wins over a newer mix/ file once a readable master exists.
+        const auto masterA = masterDir.getChildFile ("a.wav");
+        const auto masterB = masterDir.getChildFile ("b.WAV");   // case-insensitive ext
+        REQUIRE (writeAbTestWav (masterA));
+        REQUIRE (writeAbTestWav (masterB));
+        CHECK (masterA.setLastModificationTime (juce::Time (juce::int64 (1700000000) * 1000)));
+        CHECK (masterB.setLastModificationTime (juce::Time (juce::int64 (1700000100) * 1000)));
+
+        const auto newestMaster = findDefaultAbReference (scratch.directory, &source, &error);
+        CHECK (newestMaster == masterB);
+        CHECK (source == AbSource::projectMaster);
+        CHECK (error.isEmpty());
+
+        // A newer corrupt .wav is skipped (validator opens the header).
+        const auto corrupt = masterDir.getChildFile ("z-corrupt.wav");
+        REQUIRE (corrupt.replaceWithText ("this is not a RIFF/WAVE file"));
+        CHECK (corrupt.setLastModificationTime (juce::Time (juce::int64 (1700009999) * 1000)));
+        const auto afterCorrupt = findDefaultAbReference (scratch.directory, &source, &error);
+        CHECK (afterCorrupt == masterB);
+        CHECK (source == AbSource::projectMaster);
+
+        // An empty file and a well-formed zero-length WAV are skipped too.
+        const auto emptyFile = masterDir.getChildFile ("z-empty.wav");
+        REQUIRE (emptyFile.replaceWithText (""));
+        CHECK (emptyFile.setLastModificationTime (juce::Time (juce::int64 (1700010000) * 1000)));
+        const auto zeroLengthWav = masterDir.getChildFile ("z-zero.wav");
+        REQUIRE (writeZeroLengthWav (zeroLengthWav));
+        CHECK (zeroLengthWav.setLastModificationTime (juce::Time (juce::int64 (1700010001) * 1000)));
+        const auto afterZero = findDefaultAbReference (scratch.directory, &source, &error);
+        CHECK (afterZero == masterB);
+        CHECK (source == AbSource::projectMaster);
+
+        // The zero-length header is also rejected by the read-only info loader.
+        juce::String zeroError;
+        const auto zeroInfo = readAbReferenceInfo (zeroLengthWav, AbSource::userFile,
+                                                   &zeroError);
+        CHECK_FALSE (zeroInfo.isValid());
+        CHECK (zeroInfo.error.isNotEmpty());
+        CHECK (zeroError == zeroInfo.error);
+
+        // Equal mtime: lexicographically smallest name wins (a.wav < b.WAV).
+        CHECK (masterB.setLastModificationTime (juce::Time (juce::int64 (1700000000) * 1000)));
+        // The hidden and .part files share/surpass this time but stay ignored.
+        const auto tieBreak = findDefaultAbReference (scratch.directory, &source, &error);
+        CHECK (tieBreak == masterA);
+        CHECK (source == AbSource::projectMaster);
+
+        // Everything is read-only: no content/size/mtime change, no new files.
+        const auto before = fingerprintTree (scratch.directory);
+        const auto fileCountBefore = before.size();
+
+        const auto again = findDefaultAbReference (scratch.directory, &source, &error);
+        REQUIRE (again.existsAsFile());
+        juce::String infoError;
+        const auto info = loadAbReference (again, source, &infoError);
+        REQUIRE (info.isValid());
+        CHECK (infoError.isEmpty());
+
+        const auto after = fingerprintTree (scratch.directory);
+        CHECK (after == before);
+        CHECK (after.size() == fileCountBefore);
+    }
+}
+
+TEST_CASE ("A/B loudness matching: attenuation-only gain, deltas, invalid edges (FR-AB-3)")
+{
+    using namespace rrs::ab_reference;
+
+    // Attenuation-only: the louder side is brought down, never boosted.
+    CHECK (abMatchedGainDb (-12.0, -14.0) == doctest::Approx (-2.0));
+    CHECK (abMatchedGainDb (-16.0, -13.0) == doctest::Approx (-3.0));
+    CHECK (abMatchedGainDb (-13.5, -13.5) == 0.0);
+    CHECK_FALSE (std::signbit (abMatchedGainDb (-13.5, -13.5)));
+
+    for (const double mixLufs : { -30.0, -14.5, -13.6, -10.0, -3.0 })
+        for (const double refLufs : { -30.0, -14.5, -13.6, -10.0, -3.0 })
+            CHECK (abMatchedGainDb (mixLufs, refLufs) <= 0.0);
+
+    // Non-finite inputs / overflowed delta: no matching applied.
+    CHECK (abMatchedGainDb (std::numeric_limits<double>::quiet_NaN(), -13.5) == 0.0);
+    CHECK (abMatchedGainDb (-13.5, std::numeric_limits<double>::quiet_NaN()) == 0.0);
+    CHECK (abMatchedGainDb (std::numeric_limits<double>::infinity(), -13.5) == 0.0);
+    CHECK (abMatchedGainDb (-13.5, -std::numeric_limits<double>::infinity()) == 0.0);
+    CHECK (abMatchedGainDb (1.0e308, -1.0e308) == 0.0);
+
+    const auto measured = [] (bool valid, double lufs, double tp)
+    {
+        AbMeasurements m;
+        m.valid = valid;
+        m.integratedLufs = lufs;
+        m.truePeakDb = tp;
+        return m;
+    };
+
+    const AbEvaluationRange region { 12.5, 45.25, "Chorus" };
+
+    // Mix quieter than the reference by 0.4 LU, TP 0.7 dB hotter (FR-AB-3).
+    const auto quieter = computeAbComparison (measured (true, -14.0, -1.2),
+                                              measured (true, -13.6, -1.9), region);
+    REQUIRE (quieter.valid);
+    CHECK (quieter.deltaLufs == doctest::Approx (-0.4));
+    CHECK (quieter.deltaTruePeakDb == doctest::Approx (0.7));
+    CHECK (quieter.matchedGainDb == doctest::Approx (-0.4));
+    CHECK (quieter.matchedGainDb <= 0.0);
+    CHECK (quieter.evaluated.startSeconds == doctest::Approx (12.5));
+    CHECK (quieter.evaluated.endSeconds == doctest::Approx (45.25));
+    CHECK (quieter.evaluated.label == "Chorus");
+    CHECK (quieter.mixMeasured.valid);
+    CHECK (quieter.mixMeasured.integratedLufs == doctest::Approx (-14.0));
+    CHECK (quieter.referenceMeasured.valid);
+    CHECK (quieter.referenceMeasured.integratedLufs == doctest::Approx (-13.6));
+
+    // Mix louder: delta positive, the mix is attenuated (gain still <= 0).
+    const auto louder = computeAbComparison (measured (true, -12.5, -1.0),
+                                             measured (true, -14.5, -2.0), region);
+    REQUIRE (louder.valid);
+    CHECK (louder.deltaLufs == doctest::Approx (2.0));
+    CHECK (louder.deltaTruePeakDb == doctest::Approx (1.0));
+    CHECK (louder.matchedGainDb == doctest::Approx (-2.0));
+
+    // Equal loudness: zero delta and zero matched gain (not -0.0).
+    const auto equal = computeAbComparison (measured (true, -13.6, -1.9),
+                                            measured (true, -13.6, -1.9), region);
+    REQUIRE (equal.valid);
+    CHECK (equal.deltaLufs == 0.0);
+    CHECK (equal.deltaTruePeakDb == 0.0);
+    CHECK (equal.matchedGainDb == 0.0);
+    CHECK_FALSE (std::signbit (equal.matchedGainDb));
+
+    // Invalid measurements: comparison invalid, deltas/gain 0, inputs retained.
+    const struct { AbMeasurements mix; AbMeasurements ref; const char* name; } invalidCases[] = {
+        { measured (false, -14.0, -1.2), measured (true, -13.6, -1.9), "mix invalid" },
+        { measured (true, -14.0, -1.2), measured (false, -13.6, -1.9), "ref invalid" },
+        { measured (true, -std::numeric_limits<double>::infinity(), -1.2),
+          measured (true, -13.6, -1.9), "mix silence -inf LUFS" },
+        { measured (true, -14.0, -1.2),
+          measured (true, -std::numeric_limits<double>::infinity(), -1.9),
+          "ref silence -inf LUFS" },
+        { measured (true, std::numeric_limits<double>::quiet_NaN(), -1.2),
+          measured (true, -13.6, -1.9), "mix NaN LUFS" },
+        { measured (true, -14.0, std::numeric_limits<double>::quiet_NaN()),
+          measured (true, -13.6, -1.9), "mix NaN TP" },
+        { measured (true, -14.0, -1.2),
+          measured (true, -13.6, std::numeric_limits<double>::infinity()),
+          "ref inf TP" }
+    };
+
+    for (const auto& testCase : invalidCases)
+    {
+        INFO (testCase.name);
+        const auto result = computeAbComparison (testCase.mix, testCase.ref, region);
+        CHECK_FALSE (result.valid);
+        CHECK (result.deltaLufs == 0.0);
+        CHECK (result.deltaTruePeakDb == 0.0);
+        CHECK (result.matchedGainDb == 0.0);
+        CHECK (result.evaluated.label == "Chorus");
+        CHECK (result.evaluated.startSeconds == doctest::Approx (12.5));
+        CHECK (result.mixMeasured.valid == testCase.mix.valid);
+        CHECK (result.referenceMeasured.valid == testCase.ref.valid);
+    }
+
+    // --- report snapshot -------------------------------------------------------
+    AbReferenceInfo referenceInfo;
+    referenceInfo.file = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("ab-reference.wav");
+    referenceInfo.source = AbSource::projectMaster;
+    referenceInfo.modifiedUtc = "2026-12-01T10:20:30Z";
+    referenceInfo.sampleRate = 48000.0;
+    referenceInfo.channels = 2;
+    referenceInfo.durationSeconds = 120.0;
+    REQUIRE (referenceInfo.isValid());
+
+    const auto snapshot = buildAbReportSnapshot (referenceInfo, quieter);
+    REQUIRE (snapshot.valid);
+    CHECK (snapshot.reference.measured.valid);
+    CHECK (snapshot.reference.measured.integratedLufs == doctest::Approx (-13.6));
+    CHECK (snapshot.reference.measured.truePeakDb == doctest::Approx (-1.9));
+    CHECK (snapshot.evaluated.label == "Chorus");
+    CHECK (snapshot.mixMeasured.integratedLufs == doctest::Approx (-14.0));
+    CHECK (snapshot.deltaLufs == doctest::Approx (-0.4));
+    CHECK (snapshot.deltaTruePeakDb == doctest::Approx (0.7));
+    CHECK (snapshot.matchedGainDb == doctest::Approx (-0.4));
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    const auto reportVar = snapshot.toReportVar();
+    REQUIRE (reportVar.getDynamicObject() != nullptr);
+
+    const auto refVar = prop (reportVar, "reference");
+    REQUIRE (refVar.getDynamicObject() != nullptr);
+    CHECK (prop (refVar, "file").toString() == referenceInfo.file.getFullPathName());
+    CHECK (prop (refVar, "source").toString() == "project-master");
+    CHECK (prop (refVar, "modifiedUtc").toString() == "2026-12-01T10:20:30Z");
+    const auto refMeasured = prop (refVar, "measured");
+    CHECK ((double) prop (refMeasured, "integratedLufs") == doctest::Approx (-13.6));
+    CHECK ((double) prop (refMeasured, "truePeakDb") == doctest::Approx (-1.9));
+    CHECK (prop (refMeasured, "valid").isVoid());
+
+    const auto evaluatedVar = prop (reportVar, "evaluated");
+    CHECK ((double) prop (evaluatedVar, "start") == doctest::Approx (12.5));
+    CHECK ((double) prop (evaluatedVar, "end") == doctest::Approx (45.25));
+    CHECK (prop (evaluatedVar, "label").toString() == "Chorus");
+
+    const auto mixVar = prop (reportVar, "mixMeasured");
+    CHECK ((double) prop (mixVar, "integratedLufs") == doctest::Approx (-14.0));
+    CHECK ((double) prop (mixVar, "truePeakDb") == doctest::Approx (-1.2));
+
+    CHECK ((double) prop (reportVar, "deltaLufs") == doctest::Approx (-0.4));
+    CHECK ((double) prop (reportVar, "deltaTruePeakDb") == doctest::Approx (0.7));
+    CHECK ((double) prop (reportVar, "matchedGainDb") == doctest::Approx (-0.4));
+
+    const auto reportJson = snapshot.toJsonString();
+    CHECK (reportJson.isNotEmpty());
+    const auto parsed = juce::JSON::parse (reportJson);
+    REQUIRE (parsed.getDynamicObject() != nullptr);
+    CHECK (prop (prop (parsed, "reference"), "source").toString() == "project-master");
+    CHECK ((double) prop (parsed, "deltaLufs") == doctest::Approx (-0.4));
+
+    // Invalid snapshot: void var, empty JSON.
+    const AbReportSnapshot invalidSnapshot;
+    CHECK (invalidSnapshot.toReportVar().isVoid());
+    CHECK (invalidSnapshot.toJsonString().isEmpty());
+
+    AbReferenceInfo brokenReference = referenceInfo;
+    brokenReference.error = "open failed";
+    const auto brokenSnapshot = buildAbReportSnapshot (brokenReference, quieter);
+    CHECK_FALSE (brokenSnapshot.valid);
+    CHECK (brokenSnapshot.toReportVar().isVoid());
+
+    const auto invalidComparison = computeAbComparison (
+        measured (true, -std::numeric_limits<double>::infinity(), -1.2),
+        measured (true, -13.6, -1.9), region);
+    const auto noComparisonSnapshot = buildAbReportSnapshot (referenceInfo,
+                                                             invalidComparison);
+    CHECK_FALSE (noComparisonSnapshot.valid);
+    CHECK (noComparisonSnapshot.toJsonString().isEmpty());
+}
+
+TEST_CASE ("A/B reference info: read-only metadata and errors (FR-AB-1)")
+{
+    using namespace rrs::ab_reference;
+
+    AbScratchDirectory scratch;
+    REQUIRE (scratch.directory.isDirectory());
+
+    const auto file = scratch.directory.getChildFile ("reference.wav");
+    REQUIRE (writeAbTestWav (file, 48000.0, 2, 512));
+    const juce::Time fixedTime (juce::int64 (1609459200000));   // 2021-01-01T00:00:00Z
+    REQUIRE (file.setLastModificationTime (fixedTime));
+
+    const auto sizeBefore = file.getSize();
+    const auto mtimeBefore = file.getLastModificationTime().toMilliseconds();
+    const auto md5Before = juce::MD5 (file).toHexString();
+
+    juce::String error = "stale";
+    const auto info = readAbReferenceInfo (file, AbSource::userFile, &error);
+    REQUIRE (info.isValid());
+    CHECK (info.error.isEmpty());
+    CHECK (error.isEmpty());
+    CHECK (info.file == file);
+    CHECK (info.source == AbSource::userFile);
+    CHECK (info.sampleRate == doctest::Approx (48000.0));
+    CHECK (info.channels == 2);
+    CHECK (info.durationSeconds == doctest::Approx (512.0 / 48000.0));
+    CHECK (info.measured.valid == false);
+    CHECK (info.modifiedUtc == "2021-01-01T00:00:00Z");
+
+    // loadAbReference is the same read-only open (no copy, no modification).
+    juce::String loadError = "stale";
+    const auto loaded = loadAbReference (file, AbSource::projectMaster, &loadError);
+    REQUIRE (loaded.isValid());
+    CHECK (loadError.isEmpty());
+    CHECK (loaded.source == AbSource::projectMaster);
+    CHECK (loaded.sampleRate == doctest::Approx (48000.0));
+    CHECK (loaded.channels == 2);
+    CHECK (loaded.durationSeconds == doctest::Approx (info.durationSeconds));
+    CHECK (loaded.modifiedUtc == info.modifiedUtc);
+
+    CHECK (file.getSize() == sizeBefore);
+    CHECK (file.getLastModificationTime().toMilliseconds() == mtimeBefore);
+    CHECK (juce::MD5 (file).toHexString() == md5Before);
+    CHECK (fingerprintTree (scratch.directory).size() == 1);
+
+    // Missing file: invalid + error (returned and out parameter agree).
+    juce::String missingError;
+    const auto missingInfo = readAbReferenceInfo (scratch.directory.getChildFile ("missing.wav"),
+                                                  AbSource::userFile, &missingError);
+    CHECK_FALSE (missingInfo.isValid());
+    CHECK (missingInfo.error.isNotEmpty());
+    CHECK (missingError == missingInfo.error);
+
+    // Not a WAV (plain text with a .wav name): invalid + error, file untouched.
+    const auto textFile = scratch.directory.getChildFile ("not-audio.wav");
+    REQUIRE (textFile.replaceWithText ("plain text, not RIFF/WAVE"));
+    const auto textBefore = juce::MD5 (textFile).toHexString();
+    juce::String textError;
+    const auto textInfo = loadAbReference (textFile, AbSource::userFile, &textError);
+    CHECK_FALSE (textInfo.isValid());
+    CHECK (textInfo.error.isNotEmpty());
+    CHECK (textError == textInfo.error);
+    CHECK (juce::MD5 (textFile).toHexString() == textBefore);
+
+    // Directory path: invalid + error.
+    juce::String dirError;
+    const auto dirInfo = readAbReferenceInfo (scratch.directory, AbSource::userFile, &dirError);
+    CHECK_FALSE (dirInfo.isValid());
+    CHECK (dirInfo.error.isNotEmpty());
+    CHECK (dirError == dirInfo.error);
+
+    // Default-constructed info is invalid.
+    CHECK_FALSE (AbReferenceInfo {}.isValid());
+}
+
+TEST_CASE ("A/B formatting: deltas and matched gain are ASCII one-decimal (FR-AB-3)")
+{
+    using namespace rrs::ab_reference;
+
+    CHECK (formatAbDeltaLufs (0.84) == "+0.8 LUFS");
+    CHECK (formatAbDeltaLufs (-0.44) == "-0.4 LUFS");
+    CHECK (formatAbDeltaLufs (2.0) == "+2.0 LUFS");
+    CHECK (formatAbDeltaLufs (-2.0) == "-2.0 LUFS");
+    CHECK (formatAbDeltaLufs (0.0) == "0.0 LUFS");
+    CHECK (formatAbDeltaLufs (-0.0) == "0.0 LUFS");
+    CHECK (formatAbDeltaLufs (0.04) == "0.0 LUFS");
+    CHECK (formatAbDeltaLufs (-0.04) == "0.0 LUFS");
+    CHECK (formatAbDeltaLufs (std::numeric_limits<double>::quiet_NaN()) == "-- LUFS");
+    CHECK (formatAbDeltaLufs (std::numeric_limits<double>::infinity()) == "-- LUFS");
+    CHECK (formatAbDeltaLufs (-std::numeric_limits<double>::infinity()) == "-- LUFS");
+    CHECK (formatAbDeltaLufs (1.0e308) == "-- LUFS");
+    CHECK (formatAbDeltaLufs (-1.0e308) == "-- LUFS");
+    CHECK (formatAbDeltaLufs (std::numeric_limits<double>::max()) == "-- LUFS");
+    CHECK (formatAbDeltaTruePeak (1.0e308) == "-- dBTP");
+    CHECK (formatAbMatchedGain (1.0e308) == "-- dB");
+
+    CHECK (formatAbDeltaTruePeak (1.24) == "+1.2 dBTP");
+    CHECK (formatAbDeltaTruePeak (-0.34) == "-0.3 dBTP");
+    CHECK (formatAbDeltaTruePeak (0.0) == "0.0 dBTP");
+    CHECK (formatAbDeltaTruePeak (-0.0) == "0.0 dBTP");
+    CHECK (formatAbDeltaTruePeak (std::numeric_limits<double>::quiet_NaN()) == "-- dBTP");
+
+    CHECK (formatAbMatchedGain (-0.8) == "-0.8 dB");
+    CHECK (formatAbMatchedGain (-2.0) == "-2.0 dB");
+    CHECK (formatAbMatchedGain (0.0) == "0.0 dB");
+    CHECK (formatAbMatchedGain (-0.0) == "0.0 dB");
+    CHECK (formatAbMatchedGain (std::numeric_limits<double>::infinity()) == "-- dB");
+    CHECK (formatAbMatchedGain (-std::numeric_limits<double>::infinity()) == "-- dB");
+
+    const auto isAscii = [] (const juce::String& text)
+    {
+        for (const auto character : text)
+            if ((juce::juce_wchar) character > 127)
+                return false;
+
+        return true;
+    };
+
+    CHECK (isAscii (formatAbDeltaLufs (-0.4)));
+    CHECK (isAscii (formatAbDeltaTruePeak (0.7)));
+    CHECK (isAscii (formatAbMatchedGain (-0.4)));
+}
+
+TEST_CASE ("A/B report snapshot: pretty/compact JSON and escaping round-trip (FR-AB-3)")
+{
+    using namespace rrs::ab_reference;
+
+    AbReportSnapshot snapshot;
+    snapshot.valid = true;
+    snapshot.reference.file = juce::File ("/tmp/ref \"quoted\" \\ name.wav");
+    snapshot.reference.source = AbSource::projectMaster;
+    snapshot.reference.modifiedUtc = "2026-12-01T10:20:30Z";
+    snapshot.reference.sampleRate = 48000.0;
+    snapshot.reference.channels = 2;
+    snapshot.reference.durationSeconds = 42.0;
+    snapshot.reference.measured = { true, -13.6, -1.9 };
+
+    // Cyrillic in NFD (U+0438 U+0306) + JSON metacharacters.
+    const juce::String nfd = juce::String::charToString (0x0438)
+                             + juce::String::charToString (0x0306);
+    snapshot.evaluated.startSeconds = 1.25;
+    snapshot.evaluated.endSeconds = 3.5;
+    snapshot.evaluated.label = nfd + " \"track\" \\ 2";
+
+    snapshot.mixMeasured = { true, -14.0, -1.2 };
+    snapshot.deltaLufs = -0.4;
+    snapshot.deltaTruePeakDb = 0.7;
+    snapshot.matchedGainDb = -0.4;
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    const auto pretty = snapshot.toJsonString (true);
+    const auto compact = snapshot.toJsonString (false);
+
+    // JUCE's second JSON::toString argument is `allOnOneLine`: pretty = indented.
+    CHECK (pretty.containsChar ('\n'));
+    juce::StringArray prettyLines;
+    prettyLines.addLines (pretty);
+    CHECK (prettyLines.size() > 1);
+    CHECK (pretty.length() > compact.length());
+    CHECK_FALSE (compact.containsChar ('\n'));
+    CHECK (snapshot.toJsonString().containsChar ('\n') == false);
+
+    const auto parsedPretty = juce::JSON::parse (pretty);
+    const auto parsedCompact = juce::JSON::parse (compact);
+    REQUIRE (parsedPretty.getDynamicObject() != nullptr);
+    REQUIRE (parsedCompact.getDynamicObject() != nullptr);
+
+    for (const auto& parsed : { juce::var (parsedPretty), juce::var (parsedCompact) })
+    {
+        const auto refVar = prop (parsed, "reference");
+        CHECK (prop (refVar, "file").toString() == snapshot.reference.file.getFullPathName());
+        CHECK (prop (refVar, "source").toString() == "project-master");
+        CHECK (prop (refVar, "modifiedUtc").toString() == "2026-12-01T10:20:30Z");
+        CHECK ((double) prop (prop (refVar, "measured"), "integratedLufs")
+               == doctest::Approx (-13.6));
+        CHECK ((double) prop (prop (refVar, "measured"), "truePeakDb")
+               == doctest::Approx (-1.9));
+
+        const auto evaluatedVar = prop (parsed, "evaluated");
+        CHECK ((double) prop (evaluatedVar, "start") == doctest::Approx (1.25));
+        CHECK ((double) prop (evaluatedVar, "end") == doctest::Approx (3.5));
+        CHECK (prop (evaluatedVar, "label").toString() == snapshot.evaluated.label);
+        CHECK (prop (evaluatedVar, "label").toString()
+                   == nfd + juce::String (" \"track\" \\ 2"));
+
+        CHECK ((double) prop (prop (parsed, "mixMeasured"), "integratedLufs")
+               == doctest::Approx (-14.0));
+        CHECK ((double) prop (prop (parsed, "mixMeasured"), "truePeakDb")
+               == doctest::Approx (-1.2));
+        CHECK ((double) prop (parsed, "deltaLufs") == doctest::Approx (-0.4));
+        CHECK ((double) prop (parsed, "deltaTruePeakDb") == doctest::Approx (0.7));
+        CHECK ((double) prop (parsed, "matchedGainDb") == doctest::Approx (-0.4));
     }
 }
