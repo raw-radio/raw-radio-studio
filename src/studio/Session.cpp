@@ -2834,6 +2834,14 @@ namespace rrs
     {
         resetCueListenStateForEditReplacement();
 
+        // P4-3c (LevelMeasurer UAF): `createOrOpenEdit` already attached the
+        // track meter client to the default track that `createEmptyEdit` added.
+        // That track is deleted below, so detach the clients FIRST — otherwise
+        // `trackMeters` keeps a dangling `LevelMeasurer*` (the imported track
+        // count is still 1, so `refreshMetersIfNeeded` would not re-attach) and
+        // `Session::close()`/meter reads touch freed memory.
+        detachMeters();
+
         // `createEmptyEdit` adds one default (input) track. A concert session is
         // playback-only, so start from an empty track list.
         for (auto* track : te::getAudioTracks (*edit))
@@ -2926,6 +2934,9 @@ namespace rrs
             }
         }
 
+        // Re-attach the meters to the imported tracks (detachMeters above reset
+        // the track-count cache, so this builds fresh clients for the new tracks).
+        refreshMetersIfNeeded();
         edit->restartPlayback();
         return true;
     }

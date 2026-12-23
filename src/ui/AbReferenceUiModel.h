@@ -228,11 +228,28 @@ namespace rrs::abrefui
                                             double editLengthSeconds) noexcept
     {
         SpanRange span;
+        const bool lengthFinitePositive = std::isfinite (editLengthSeconds)
+                                          && editLengthSeconds > 0.0;
 
         if (scope == AbScope::selection && hasSelection)
         {
+            if (! std::isfinite (selectionStartSeconds)
+                || ! std::isfinite (selectionEndSeconds))
+                return span;
+
             span.startSeconds = std::min (selectionStartSeconds, selectionEndSeconds);
             span.endSeconds = std::max (selectionStartSeconds, selectionEndSeconds);
+
+            if (lengthFinitePositive)
+            {
+                span.startSeconds = std::clamp (span.startSeconds, 0.0, editLengthSeconds);
+                span.endSeconds = std::clamp (span.endSeconds, 0.0, editLengthSeconds);
+            }
+            else
+            {
+                span.startSeconds = std::max (0.0, span.startSeconds);
+                span.endSeconds = std::max (0.0, span.endSeconds);
+            }
         }
         else
         {
@@ -600,58 +617,55 @@ namespace rrs::abrefui
     {
         AbRowTexts out;
 
-        if (in.kind == AbPanelKind::empty)
-        {
-            out.row2 = tr (TextKey::Ab_EmptyHint);
-            return out;
-        }
-
-        if (in.kind == AbPanelKind::loadError)
-        {
-            out.row2 = loadFailedLine (in.loadErrorText);
-            out.row2IsError = true;
-            return out;
-        }
-
-        if (in.kind == AbPanelKind::measuring)
-        {
-            out.row2 = measuringLine (in.pendingStart, in.pendingEnd, in.pendingScope,
-                                      in.progress);
-            return out;
-        }
-
-        if (in.kind == AbPanelKind::cancelling)
-        {
-            out.row2 = tr (TextKey::Ab_Cancelling);
-            return out;
-        }
-
         if (in.kind == AbPanelKind::hidden)
             return out;
 
-        // loaded / measured (with optional error surfaces)
-        if (in.measurementError.isNotEmpty())
+        if (in.kind == AbPanelKind::empty)
         {
-            out.row2 = failedLine (in.measurementError);
-            out.row2IsError = true;
+            out.row2 = tr (TextKey::Ab_EmptyHint);
         }
-        else if (in.loadErrorText.isNotEmpty())
+        else if (in.kind == AbPanelKind::loadError)
         {
             out.row2 = loadFailedLine (in.loadErrorText);
             out.row2IsError = true;
         }
-        else if (in.kind == AbPanelKind::measured && in.comparison.valid)
+        else if (in.kind == AbPanelKind::measuring)
         {
-            out.row2 = measuredLine (in.comparison, in.comparisonScope);
+            out.row2 = measuringLine (in.pendingStart, in.pendingEnd, in.pendingScope,
+                                      in.progress);
+        }
+        else if (in.kind == AbPanelKind::cancelling)
+        {
+            out.row2 = tr (TextKey::Ab_Cancelling);
         }
         else
         {
-            out.row2 = tr (TextKey::Ab_NotMeasured);
+            // loaded / measured (with optional error surfaces)
+            if (in.measurementError.isNotEmpty())
+            {
+                out.row2 = failedLine (in.measurementError);
+                out.row2IsError = true;
+            }
+            else if (in.loadErrorText.isNotEmpty())
+            {
+                out.row2 = loadFailedLine (in.loadErrorText);
+                out.row2IsError = true;
+            }
+            else if (in.kind == AbPanelKind::measured && in.comparison.valid)
+            {
+                out.row2 = measuredLine (in.comparison, in.comparisonScope);
+            }
+            else
+            {
+                out.row2 = tr (TextKey::Ab_NotMeasured);
+            }
+
+            if (in.hasReference && in.kind == AbPanelKind::measured && in.comparison.valid)
+                out.deltas = deltasLine (in.comparison);
         }
 
-        if (in.hasReference && in.kind == AbPanelKind::measured && in.comparison.valid)
-            out.deltas = deltasLine (in.comparison);
-
+        // Row 3 meta stays visible (dim) in every non-hidden state with valid
+        // reference info, including measuring/cancelling and loadError.
         if (in.info.isValid())
             out.meta = metaLine (in.info);
 

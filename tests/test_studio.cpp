@@ -17042,6 +17042,32 @@ TEST_CASE ("A/B UI model: scope pinning and span selection")
 
     const auto emptySpan = chooseMeasurementSpan (false, AbScope::session, 0.0, 0.0, 0.0);
     CHECK_FALSE (emptySpan.valid);
+
+    // M4: a Selection span is clamped to the Edit length (finite positive).
+    const auto clampedEnd = chooseMeasurementSpan (true, AbScope::selection, 0.5, 2.0, 1.0);
+    CHECK (clampedEnd.valid);
+    CHECK (clampedEnd.startSeconds == 0.5);
+    CHECK (clampedEnd.endSeconds == 1.0);
+
+    const auto clampedStart = chooseMeasurementSpan (true, AbScope::selection, 1.5, 2.0, 1.0);
+    CHECK_FALSE (clampedStart.valid);
+    CHECK (clampedStart.startSeconds == 1.0);
+    CHECK (clampedStart.endSeconds == 1.0);
+
+    const auto outside = chooseMeasurementSpan (true, AbScope::selection, 2.0, 3.0, 1.0);
+    CHECK_FALSE (outside.valid);
+    CHECK (outside.startSeconds == 1.0);
+    CHECK (outside.endSeconds == 1.0);
+
+    const auto negativeStart = chooseMeasurementSpan (true, AbScope::selection, -1.0, 0.5, 1.0);
+    CHECK (negativeStart.valid);
+    CHECK (negativeStart.startSeconds == 0.0);
+    CHECK (negativeStart.endSeconds == 0.5);
+
+    const auto noLength = chooseMeasurementSpan (true, AbScope::selection, 0.5, 2.0, 0.0);
+    CHECK (noLength.valid);
+    CHECK (noLength.startSeconds == 0.5);
+    CHECK (noLength.endSeconds == 2.0);
 }
 
 TEST_CASE ("A/B UI model: formatters and row/status builders")
@@ -17197,11 +17223,19 @@ TEST_CASE ("A/B UI model: row 2/3 composition priority")
     measuring.pendingEnd = 210.5;
     measuring.pendingScope = AbScope::session;
     measuring.progress = 0.45f;
-    CHECK (composeRows (measuring).row2
-           == "Measuring 0:00.0 - 3:30.5 (Session)... 45%");
+    measuring.info = info;
+    const auto measuringRows = composeRows (measuring);
+    CHECK (measuringRows.row2 == "Measuring 0:00.0 - 3:30.5 (Session)... 45%");
+    CHECK (measuringRows.meta == metaLine (info));
+    CHECK (measuringRows.deltas.isEmpty());
+
     AbStatusInputs cancelling;
     cancelling.kind = AbPanelKind::cancelling;
-    CHECK (composeRows (cancelling).row2 == tr (TextKey::Ab_Cancelling));
+    cancelling.info = info;
+    const auto cancellingRows = composeRows (cancelling);
+    CHECK (cancellingRows.row2 == tr (TextKey::Ab_Cancelling));
+    CHECK (cancellingRows.meta == metaLine (info));
+    CHECK (cancellingRows.deltas.isEmpty());
 }
 
 TEST_CASE ("A/B UI model: 56 px bar layout fits 684 px content in EN and RU")

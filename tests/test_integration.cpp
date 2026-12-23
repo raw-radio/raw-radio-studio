@@ -40916,8 +40916,8 @@ TEST_CASE ("reference A/B UI panel: load default, provenance, toggle, measure an
     const auto treeBefore = fingerprintTreeInt (dir);
 
     AbPanelStatusCapture status;
-
-    {
+    // Live panel across session.close() is deliberate: it exercises the
+    // LevelMeasurer detach path after a concert import (P4-3c regression).
     ReferenceAbPanel panel (session);
     panel.onStatus = [&status] (const juce::String& message, bool isError)
     {
@@ -40955,7 +40955,20 @@ TEST_CASE ("reference A/B UI panel: load default, provenance, toggle, measure an
     CHECK (panel.getMetaText().contains ("UTC"));
     CHECK (panel.getLayout().source.getWidth() > 0);
     CHECK (panel.getLayout().showName);
+    CHECK (panel.getFileNameText() == "show-master.wav");
+    CHECK (panel.getProvenanceTipText().contains ("show-master.wav"));
     CHECK (fingerprintTreeInt (dir) == treeBefore);
+
+    // m4: direct load helpers refuse while a foreign export owns the Edit.
+    panel.setExportBusy (true);
+    CHECK_FALSE (panel.loadDefaultReference());
+    CHECK_FALSE (panel.loadReferenceFile (masterRef));
+    CHECK (session.getAbReferenceInfo().file == masterRef);
+    panel.setExportBusy (false);
+
+    // m1: Ctrl is a modifier too (macOS Ctrl+T must not toggle MIX/REF).
+    CHECK (juce::ModifierKeys (juce::ModifierKeys::ctrlModifier).isAnyModifierKeyDown());
+    CHECK (decideAbHotkey ('t', true, true, true, false, false) == AbHotkeyAction::notHandled);
 
     // Scope Selection is disabled without a timeline selection.
     CHECK_FALSE (panel.isActionEnabled (AbPanelAction::scopeSelection));
@@ -40990,6 +41003,9 @@ TEST_CASE ("reference A/B UI panel: load default, provenance, toggle, measure an
     CHECK (panel.getRow2Text().startsWith ("Measuring 0:00.0 - 0:01.0 (Session)"));
     CHECK (panel.getLayout().measure.isEmpty());
     CHECK_FALSE (panel.getLayout().cancel.isEmpty());
+    // M2: row 3 meta stays visible (dim) while measuring.
+    CHECK (panel.getMetaText().contains ("48 kHz / 2 ch / 0:01.0"));
+    CHECK (panel.isMetaVisible());
 
     pumpUntilAbUnlocked (session);
     REQUIRE_FALSE (session.isEditLockedByAbMeasurement());
@@ -41026,6 +41042,36 @@ TEST_CASE ("reference A/B UI panel: load default, provenance, toggle, measure an
     CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::measured);
     CHECK (panel.getRow2Text().contains ("Span 0:00.0 - 0:00.5 (Selection)"));
 
+    // M1: a pinned Selection is cleared when the selection disappears and must
+    // not resurrect when a new selection appears later.
+    session.setSelectionSeconds (0.0, 0.5);
+    panel.syncFromSession();
+    panel.performAction (AbPanelAction::scopeSelection);
+    CHECK (panel.getPinnedScope().has_value());
+    CHECK (*panel.getPinnedScope() == AbScope::selection);
+    CHECK (panel.getEffectiveScope() == AbScope::selection);
+    session.clearSelection();
+    panel.syncFromSession();
+    CHECK_FALSE (panel.getPinnedScope().has_value());
+    CHECK (panel.getEffectiveScope() == AbScope::session);
+    session.setSelectionSeconds (0.0, 0.5);
+    panel.syncFromSession();
+    CHECK_FALSE (panel.getPinnedScope().has_value());
+    CHECK (panel.getEffectiveScope() == AbScope::selection);
+
+    // A pinned Session is cleared the same way: after losing and re-creating
+    // the selection the default is Selection again (not a stale Session pin).
+    panel.performAction (AbPanelAction::scopeSession);
+    CHECK (panel.getPinnedScope().has_value());
+    CHECK (*panel.getPinnedScope() == AbScope::session);
+    session.clearSelection();
+    panel.syncFromSession();
+    CHECK_FALSE (panel.getPinnedScope().has_value());
+    session.setSelectionSeconds (0.0, 0.5);
+    panel.syncFromSession();
+    CHECK_FALSE (panel.getPinnedScope().has_value());
+    CHECK (panel.getEffectiveScope() == AbScope::selection);
+
     // Pin Session while the selection still exists: the next Measure spans the
     // whole session even though the selection is present.
     session.setSelectionSeconds (0.0, 0.5);
@@ -41046,7 +41092,6 @@ TEST_CASE ("reference A/B UI panel: load default, provenance, toggle, measure an
     CHECK (panel.getRow2Text() == tr (TextKey::Ab_EmptyHint));
     CHECK (status.last == "Reference cleared");
     CHECK_FALSE (status.lastIsError);
-    }
 
     session.close();
     dir.deleteRecursively();
@@ -41103,9 +41148,15 @@ TEST_CASE ("reference A/B UI panel: cancel, refusals and error rows (P4-3c)")
     REQUIRE (session.isEditLockedByAbMeasurement());
     CHECK (panel.isActionEnabled (AbPanelAction::cancel));
     REQUIRE (panel.isActionEnabled (AbPanelAction::cancel));
+    // m4: direct load helpers refuse while the measurement owns the Edit.
+    CHECK_FALSE (panel.loadReferenceFile (refFile));
+    CHECK_FALSE (panel.loadDefaultReference());
+    CHECK (session.isEditLockedByAbMeasurement());
     panel.performAction (AbPanelAction::cancel);
     CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::cancelling);
     CHECK (panel.getRow2Text() == tr (TextKey::Ab_Cancelling));
+    CHECK (panel.getMetaText().contains ("48 kHz / 2 ch / 0:01.0"));
+    CHECK (panel.isMetaVisible());
     CHECK_FALSE (panel.isActionEnabled (AbPanelAction::cancel));
     CHECK_FALSE (panel.isActionEnabled (AbPanelAction::measure));
     CHECK_FALSE (panel.isActionEnabled (AbPanelAction::clear));
@@ -41275,6 +41326,9 @@ TEST_CASE ("reference A/B UI panel: loader/load errors and foreign export busy (
     panel.performAction (AbPanelAction::toggleRef);   // ignored while busy
     CHECK (session.getAbMonitorMode() == ab_reference::AbMonitorMode::mix);
     CHECK (session.hasAbReference());
+    CHECK_FALSE (panel.loadReferenceFile (refFile));
+    CHECK_FALSE (panel.loadDefaultReference());
+    CHECK (session.getAbReferenceInfo().file == refFile);
 
     panel.setExportBusy (false);
     CHECK (panel.isActionEnabled (AbPanelAction::toggleRef));
@@ -41289,6 +41343,29 @@ TEST_CASE ("reference A/B UI panel: loader/load errors and foreign export busy (
     CHECK (panel.getState().hasReference);
     session.clearAbForRender();
 
+    // m2: replacing the reference with identical metadata/size/mtime still
+    // updates the cached provenance (file name + tooltip) and repaints.
+    const auto refA = dir.getChildFile ("same-a.wav");
+    const auto refB = dir.getChildFile ("same-b.wav");
+    REQUIRE (writeSineWav (refA, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refB, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+    const auto fixedTime = juce::Time (2026, 12, 18, 21, 41, 0);
+    REQUIRE (refA.setLastModificationTime (fixedTime));
+    REQUIRE (refB.setLastModificationTime (fixedTime));
+    REQUIRE (panel.loadReferenceFile (refA, ab_reference::AbSource::userFile));
+    panel.syncFromSession();
+    const auto metaA = panel.getMetaText();
+    const auto tipA = panel.getProvenanceTipText();
+    CHECK (panel.getFileNameText() == "same-a.wav");
+    CHECK (tipA.contains ("same-a.wav"));
+    REQUIRE (panel.loadReferenceFile (refB, ab_reference::AbSource::userFile));
+    panel.syncFromSession();
+    CHECK (session.getAbReferenceInfo().file == refB);
+    CHECK (panel.getMetaText() == metaA);
+    CHECK (panel.getFileNameText() == "same-b.wav");
+    CHECK (panel.getProvenanceTipText() != tipA);
+    CHECK (panel.getProvenanceTipText().contains ("same-b.wav"));
+
     // Loader failure after a successful load: hasAbReference() false + info.error
     // non-empty is loadError (badge error state), never `empty`.
     AbReferencePlugin::setLoaderOpenDelayMsForTests (300);
@@ -41298,6 +41375,7 @@ TEST_CASE ("reference A/B UI panel: loader/load errors and foreign export busy (
     REQUIRE (vanishing.deleteFile());
     auto* plugin = findAbPlugin (session);
     REQUIRE (plugin != nullptr);
+    status.reset();
     const auto deadline = juce::Time::getMillisecondCounterHiRes() + 4000.0;
 
     while (! plugin->hasReferenceLoadError()
@@ -41308,6 +41386,14 @@ TEST_CASE ("reference A/B UI panel: loader/load errors and foreign export busy (
     AbReferencePlugin::clearLoaderTestHooksForTests();
     panel.syncFromSession();
     CHECK_FALSE (session.hasAbReference());
+    // m3: the asynchronous loader failure is reported to the status line once.
+    CHECK (status.last.startsWith ("Reference error:"));
+    CHECK (status.lastIsError);
+    const int loaderStatusCount = status.count;
+    CHECK (loaderStatusCount >= 1);
+    panel.syncFromSession();
+    panel.syncFromSession();
+    CHECK (status.count == loaderStatusCount);
     CHECK (rrs::abrefui::panelKind (panel.getState()) == AbPanelKind::loadError);
     CHECK (panel.getState().loadError);
     CHECK (panel.isRow2Error());

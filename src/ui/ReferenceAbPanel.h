@@ -74,9 +74,16 @@ namespace rrs
         const juce::String& getRow2Text() const noexcept { return row2Text; }
         const juce::String& getDeltasText() const noexcept { return deltasText; }
         const juce::String& getMetaText() const noexcept { return metaText; }
+        const juce::String& getFileNameText() const noexcept { return fileNameText; }
+        const juce::String& getProvenanceTipText() const noexcept { return provenanceTipText; }
         bool isRow2Error() const noexcept { return row2IsError; }
         bool isMetaVisible() const noexcept { return row3Layout.metaVisible; }
         bool isDeltasEllipsized() const noexcept { return row3Layout.deltasEllipsis; }
+        std::optional<abrefui::AbScope> getPinnedScope() const noexcept { return pinned; }
+        abrefui::AbScope getEffectiveScope() const noexcept
+        {
+            return abrefui::resolveScope (state.selectionAvailable, pinned).scope;
+        }
 
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -107,6 +114,7 @@ namespace rrs
 
         juce::String localLoadError;
         juce::String measurementError;
+        juce::String lastReportedInfoError;
         bool exportBusy = false;
 
         int lastSessionSerial = -1;
@@ -125,6 +133,7 @@ namespace rrs
         bool row2IsError = false;
         juce::String deltasText;
         juce::String metaText;
+        juce::String fileNameText;
         juce::String provenanceTipText;
         juce::String row2TooltipText;
 

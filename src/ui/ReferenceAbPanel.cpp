@@ -102,6 +102,7 @@ namespace rrs
         pending.reset();
         localLoadError.clear();
         measurementError.clear();
+        lastReportedInfoError.clear();
         haveLastReference = false;
         lastReferenceFile.clear();
         lastReferenceSource = -1;
@@ -124,6 +125,7 @@ namespace rrs
             resetReferenceLocalState();
         }
 
+        const auto previousInfo = cachedInfo;
         cachedInfo = session.getAbReferenceInfo();
         cachedComparison = session.getAbComparison();
 
@@ -180,6 +182,9 @@ namespace rrs
         next.measurementError = measurementError.isNotEmpty();
         next.exportBusy = exportBusy;
         next.selectionAvailable = session.hasSelection();
+        // M1: a pinned Selection must not "resurrect" when a new selection
+        // appears later — losing the selection clears the pin (resolveScope).
+        pinned = abrefui::resolveScope (next.selectionAvailable, pinned).pinned;
         next.defaultAvailable = session.isConcertSession()
                                 && session.getStudioProject() != nullptr;
 
@@ -221,6 +226,9 @@ namespace rrs
         const bool oldRow2Error = row2IsError;
         const auto oldDeltas = deltasText;
         const auto oldMeta = metaText;
+        const auto oldFileName = fileNameText;
+        const auto oldProvenanceTip = provenanceTipText;
+        const auto oldInfoPath = previousInfo.file.getFullPathName();
 
         state = next;
         layout = abrefui::layout (getLocalBounds(), state);
@@ -258,16 +266,35 @@ namespace rrs
         deltasText = rows.deltas;
         metaText = rows.meta;
         row2TooltipText = rows.row2;
+        fileNameText = infoFilePresent ? cachedInfo.file.getFileName() : juce::String();
         provenanceTipText = infoFilePresent ? abrefui::provenanceTip (cachedInfo)
                                             : juce::String();
         row3Layout = abrefui::layoutRow3 (layout.row3, deltasText, metaText);
 
         const bool changed = ! samePanelState (oldState, state) || oldLayout.panel != layout.panel
                              || oldRow2 != row2Text || oldRow2Error != row2IsError
-                             || oldDeltas != deltasText || oldMeta != metaText;
+                             || oldDeltas != deltasText || oldMeta != metaText
+                             || oldFileName != fileNameText
+                             || oldProvenanceTip != provenanceTipText
+                             || oldInfoPath != infoPath;
 
         if (changed)
             repaint();
+
+        // m3: an asynchronous loader failure (info.error, no local load error)
+        // is reported to the status line exactly once per error text.
+        const bool asyncLoadError = ! next.hasReference && infoError.isNotEmpty()
+                                    && localLoadError.isEmpty()
+                                    && infoError != lastReportedInfoError;
+
+        if (next.hasReference || infoError.isEmpty())
+            lastReportedInfoError.clear();
+
+        if (asyncLoadError && onStatus != nullptr)
+        {
+            lastReportedInfoError = infoError;
+            onStatus (abrefui::loadFailedLine (infoError), true);
+        }
     }
 
     void ReferenceAbPanel::resized()
@@ -323,6 +350,9 @@ namespace rrs
     {
         syncFromSession();
 
+        if (! abrefui::actionEnabled (abrefui::AbPanelAction::loadDefault, state))
+            return false;
+
         if (! session.isConcertSession() || session.getStudioProject() == nullptr)
             return false;
 
@@ -349,6 +379,9 @@ namespace rrs
                                               ab_reference::AbSource source)
     {
         syncFromSession();
+
+        if (! abrefui::actionEnabled (abrefui::AbPanelAction::chooseFile, state))
+            return false;
 
         juce::String error;
 
@@ -635,8 +668,7 @@ namespace rrs
         {
             g.setColour (busyDim ? brand::textTertiary : brand::textPrimary);
             g.setFont (brand::uiMedium (11.0f));
-            g.drawText (cachedInfo.file.getFileName(), layout.name,
-                        juce::Justification::centredLeft, true);
+            g.drawText (fileNameText, layout.name, juce::Justification::centredLeft, true);
         }
 
         // --- Controls ---------------------------------------------------------

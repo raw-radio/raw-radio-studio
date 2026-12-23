@@ -2520,20 +2520,38 @@ namespace rrs
         auto chooser = std::make_shared<juce::FileChooser> (tr (TextKey::Ab_ChooseTitle),
                                                             startDir, "*.wav");
 
+        // M3: the chooser is asynchronous — the window/session may be gone by
+        // the time the callback runs. Hold a SafePointer and re-check that the
+        // session is still the same and the panel still allows a load.
+        juce::Component::SafePointer<MainComponent> safeThis (this);
+        const int serialAtOpen = session.getSessionSerial();
+
         chooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectFiles,
-                              [this, chooser] (const juce::FileChooser& fc)
+                              [safeThis, chooser, serialAtOpen] (const juce::FileChooser& fc)
                               {
+                                  if (safeThis == nullptr)
+                                      return;
+
                                   const auto file = fc.getResult();
 
                                   if (file == juce::File())
                                       return;
 
-                                  if (lastDirectories != nullptr)
-                                      lastDirectories->rememberFile (
+                                  if (safeThis->session.getSessionSerial() != serialAtOpen)
+                                      return;
+
+                                  safeThis->referencePanel.syncFromSession();
+
+                                  if (! safeThis->referencePanel.isActionEnabled (
+                                          abrefui::AbPanelAction::chooseFile))
+                                      return;
+
+                                  if (safeThis->lastDirectories != nullptr)
+                                      safeThis->lastDirectories->rememberFile (
                                           LastDirectoryStore::Kind::reference, file);
 
-                                  referencePanel.loadReferenceFile (
+                                  safeThis->referencePanel.loadReferenceFile (
                                       file, ab_reference::AbSource::userFile);
                               });
     }
@@ -8746,8 +8764,9 @@ namespace rrs
         // blocks T during a measurement or any foreign offline render.
         if (code == 't' || code == 'T')
         {
-            const bool anyModifier = mods.isCommandDown() || mods.isAltDown()
-                                     || mods.isShiftDown();
+            // m1: Ctrl (macOS) is a modifier too — `isAnyModifierKeyDown()`
+            // covers Shift/Ctrl/Alt/Cmd so Ctrl+T never toggles MIX/REF.
+            const bool anyModifier = mods.isAnyModifierKeyDown();
 
             if (abrefui::decideAbHotkey (code, session.hasAbReference(), anyModifier,
                                          transportHotkeysAllowed, anyExportBusy(), false)
