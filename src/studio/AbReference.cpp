@@ -132,12 +132,26 @@ namespace rrs::ab_reference
             if (! std::isfinite (value))
                 return juce::String ("-- ") + unit;
 
-            const double rounded = std::round (value * 10.0) / 10.0;
+            const double scaled = value * 10.0;
+            double rounded = std::isfinite (scaled) ? std::round (scaled) : scaled;
+
+            if (! std::isfinite (rounded))
+                return juce::String ("-- ") + unit;
+
+            rounded /= 10.0;
+
+            if (! std::isfinite (rounded))
+                return juce::String ("-- ") + unit;
 
             if (rounded == 0.0)
                 return juce::String ("0.0 ") + unit;
 
-            return juce::String::formatted ("%+.1f ", rounded) + juce::String (unit);
+            const auto text = juce::String::formatted ("%+.1f", rounded);
+
+            if (! text.containsOnly ("0123456789+-."))
+                return juce::String ("-- ") + unit;
+
+            return text + " " + juce::String (unit);
         }
     }
 
@@ -328,7 +342,7 @@ namespace rrs::ab_reference
         if (! valid)
             return {};
 
-        return juce::JSON::toString (toReportVar(), pretty);
+        return juce::JSON::toString (toReportVar(), ! pretty);
     }
 
     juce::String formatAbDeltaLufs (double deltaLufs)

@@ -16164,6 +16164,33 @@ namespace
         ~AbScratchDirectory() { directory.deleteRecursively(); }
     };
 
+    /** Canonical 44-byte PCM WAV header with a zero-length data chunk: the
+        header is well-formed (sampleRate 48000, 2 channels) but holds no
+        samples — the reference probe must reject it. */
+    bool writeZeroLengthWav (const juce::File& file)
+    {
+        juce::FileOutputStream out (file);
+
+        if (out.failedToOpen())
+            return false;
+
+        out.write ("RIFF", 4);
+        out.writeInt (36);
+        out.write ("WAVE", 4);
+        out.write ("fmt ", 4);
+        out.writeInt (16);
+        out.writeShort (1);
+        out.writeShort (2);
+        out.writeInt (48000);
+        out.writeInt (48000 * 2 * 2);
+        out.writeShort (4);
+        out.writeShort (16);
+        out.write ("data", 4);
+        out.writeInt (0);
+        out.flush();
+        return ! out.getStatus().failed();
+    }
+
     struct AbFileFingerprint
     {
         juce::String path;
@@ -16277,6 +16304,25 @@ TEST_CASE ("A/B reference discovery: master preferred, mix fallback, order, read
         const auto afterCorrupt = findDefaultAbReference (scratch.directory, &source, &error);
         CHECK (afterCorrupt == masterB);
         CHECK (source == AbSource::projectMaster);
+
+        // An empty file and a well-formed zero-length WAV are skipped too.
+        const auto emptyFile = masterDir.getChildFile ("z-empty.wav");
+        REQUIRE (emptyFile.replaceWithText (""));
+        CHECK (emptyFile.setLastModificationTime (juce::Time (juce::int64 (1700010000) * 1000)));
+        const auto zeroLengthWav = masterDir.getChildFile ("z-zero.wav");
+        REQUIRE (writeZeroLengthWav (zeroLengthWav));
+        CHECK (zeroLengthWav.setLastModificationTime (juce::Time (juce::int64 (1700010001) * 1000)));
+        const auto afterZero = findDefaultAbReference (scratch.directory, &source, &error);
+        CHECK (afterZero == masterB);
+        CHECK (source == AbSource::projectMaster);
+
+        // The zero-length header is also rejected by the read-only info loader.
+        juce::String zeroError;
+        const auto zeroInfo = readAbReferenceInfo (zeroLengthWav, AbSource::userFile,
+                                                   &zeroError);
+        CHECK_FALSE (zeroInfo.isValid());
+        CHECK (zeroInfo.error.isNotEmpty());
+        CHECK (zeroError == zeroInfo.error);
 
         // Equal mtime: lexicographically smallest name wins (a.wav < b.WAV).
         CHECK (masterB.setLastModificationTime (juce::Time (juce::int64 (1700000000) * 1000)));
@@ -16569,6 +16615,11 @@ TEST_CASE ("A/B formatting: deltas and matched gain are ASCII one-decimal (FR-AB
     CHECK (formatAbDeltaLufs (std::numeric_limits<double>::quiet_NaN()) == "-- LUFS");
     CHECK (formatAbDeltaLufs (std::numeric_limits<double>::infinity()) == "-- LUFS");
     CHECK (formatAbDeltaLufs (-std::numeric_limits<double>::infinity()) == "-- LUFS");
+    CHECK (formatAbDeltaLufs (1.0e308) == "-- LUFS");
+    CHECK (formatAbDeltaLufs (-1.0e308) == "-- LUFS");
+    CHECK (formatAbDeltaLufs (std::numeric_limits<double>::max()) == "-- LUFS");
+    CHECK (formatAbDeltaTruePeak (1.0e308) == "-- dBTP");
+    CHECK (formatAbMatchedGain (1.0e308) == "-- dB");
 
     CHECK (formatAbDeltaTruePeak (1.24) == "+1.2 dBTP");
     CHECK (formatAbDeltaTruePeak (-0.34) == "-0.3 dBTP");
@@ -16595,4 +16646,80 @@ TEST_CASE ("A/B formatting: deltas and matched gain are ASCII one-decimal (FR-AB
     CHECK (isAscii (formatAbDeltaLufs (-0.4)));
     CHECK (isAscii (formatAbDeltaTruePeak (0.7)));
     CHECK (isAscii (formatAbMatchedGain (-0.4)));
+}
+
+TEST_CASE ("A/B report snapshot: pretty/compact JSON and escaping round-trip (FR-AB-3)")
+{
+    using namespace rrs::ab_reference;
+
+    AbReportSnapshot snapshot;
+    snapshot.valid = true;
+    snapshot.reference.file = juce::File ("/tmp/ref \"quoted\" \\ name.wav");
+    snapshot.reference.source = AbSource::projectMaster;
+    snapshot.reference.modifiedUtc = "2026-12-01T10:20:30Z";
+    snapshot.reference.sampleRate = 48000.0;
+    snapshot.reference.channels = 2;
+    snapshot.reference.durationSeconds = 42.0;
+    snapshot.reference.measured = { true, -13.6, -1.9 };
+
+    // Cyrillic in NFD (U+0438 U+0306) + JSON metacharacters.
+    const juce::String nfd = juce::String::charToString (0x0438)
+                             + juce::String::charToString (0x0306);
+    snapshot.evaluated.startSeconds = 1.25;
+    snapshot.evaluated.endSeconds = 3.5;
+    snapshot.evaluated.label = nfd + " \"track\" \\ 2";
+
+    snapshot.mixMeasured = { true, -14.0, -1.2 };
+    snapshot.deltaLufs = -0.4;
+    snapshot.deltaTruePeakDb = 0.7;
+    snapshot.matchedGainDb = -0.4;
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    const auto pretty = snapshot.toJsonString (true);
+    const auto compact = snapshot.toJsonString (false);
+
+    // JUCE's second JSON::toString argument is `allOnOneLine`: pretty = indented.
+    CHECK (pretty.containsChar ('\n'));
+    juce::StringArray prettyLines;
+    prettyLines.addLines (pretty);
+    CHECK (prettyLines.size() > 1);
+    CHECK (pretty.length() > compact.length());
+    CHECK_FALSE (compact.containsChar ('\n'));
+    CHECK (snapshot.toJsonString().containsChar ('\n') == false);
+
+    const auto parsedPretty = juce::JSON::parse (pretty);
+    const auto parsedCompact = juce::JSON::parse (compact);
+    REQUIRE (parsedPretty.getDynamicObject() != nullptr);
+    REQUIRE (parsedCompact.getDynamicObject() != nullptr);
+
+    for (const auto& parsed : { juce::var (parsedPretty), juce::var (parsedCompact) })
+    {
+        const auto refVar = prop (parsed, "reference");
+        CHECK (prop (refVar, "file").toString() == snapshot.reference.file.getFullPathName());
+        CHECK (prop (refVar, "source").toString() == "project-master");
+        CHECK (prop (refVar, "modifiedUtc").toString() == "2026-12-01T10:20:30Z");
+        CHECK ((double) prop (prop (refVar, "measured"), "integratedLufs")
+               == doctest::Approx (-13.6));
+        CHECK ((double) prop (prop (refVar, "measured"), "truePeakDb")
+               == doctest::Approx (-1.9));
+
+        const auto evaluatedVar = prop (parsed, "evaluated");
+        CHECK ((double) prop (evaluatedVar, "start") == doctest::Approx (1.25));
+        CHECK ((double) prop (evaluatedVar, "end") == doctest::Approx (3.5));
+        CHECK (prop (evaluatedVar, "label").toString() == snapshot.evaluated.label);
+        CHECK (prop (evaluatedVar, "label").toString()
+                   == nfd + juce::String (" \"track\" \\ 2"));
+
+        CHECK ((double) prop (prop (parsed, "mixMeasured"), "integratedLufs")
+               == doctest::Approx (-14.0));
+        CHECK ((double) prop (prop (parsed, "mixMeasured"), "truePeakDb")
+               == doctest::Approx (-1.2));
+        CHECK ((double) prop (parsed, "deltaLufs") == doctest::Approx (-0.4));
+        CHECK ((double) prop (parsed, "deltaTruePeakDb") == doctest::Approx (0.7));
+        CHECK ((double) prop (parsed, "matchedGainDb") == doctest::Approx (-0.4));
+    }
 }
