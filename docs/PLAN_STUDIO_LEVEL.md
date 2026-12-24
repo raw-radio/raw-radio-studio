@@ -1491,8 +1491,28 @@ verbatim-аргументами; EN-регресс; CLI/JSON/логи EN; изв
 
 ## 5.5 Пакет P5 — стерео-спред/ширина (Haas / doubler / widener) и внешние/свои плагины (backlog)
 
-> **Статус (2026-12-24): P5-3.1 mono-check measurement — доставлено merge `3f0acce` (FR-MM-17,
-> NG9).** Ветка `feat/p5-3-mono-check` от `main` `45054a5`: `51962f8` + `3284b4c` → merge
+> **Статус (2026-12-24): P5-1 on-site — выполнено на 105 + macOS scan (кандидаты НЕ утверждены);
+> P5-2 — локальный репозиторий `raw-radio-studio-stereo` (`543f279`) собран/протестирован на
+> macOS; P5-3.1 mono-check measurement — доставлено merge `3f0acce` (FR-MM-17, NG9).**
+> **P5-1 on-site (105, 2026-12-24; scratch `$HOME` удалён, studio-дерево не менялось):**
+> `HOSTED_FORMATS LV2, VST3`, `outOfProcess=1`, скан `found=447 warnings=0`; x42-dpl v0.7.3
+> (`http://gareus.org/oss/lv2/dpl#stereo`, v1548.0, 2in/2out; `dpl#mono` 1in/1out): мастер-цепь +
+> рендер ок, threshold −1 TP ON → TP −0.981 dBTP (TP OFF +2.103), threshold −3 TP ON → −2.981,
+> state base 459 B / `dpl:mono` 455 B, recipe 1133 B, reopen+recipe — идентично, `monoSum` delta
+> 0.000 на L=R; LSP 1.2.38 (офиц. архив 39 013 963 B, sha256 `ec42b59e…`): version 0.39, 35
+> params, state 2183 B, `ovs=22` True Peak/24-bit + `boost=0` → TP −1.000 dBTP (дефолт `boost=1`
+> смещает ceiling к 0 dBFS), ставить 1.2.38 вместо apt 1.2.14; macOS только скан (dpl виден).
+> **Pending P5-1:** редактор LV2 в GUI, `ffmpeg ebur128`, end-to-end −13.5 LUFS, LSP mac,
+> приёмка. **P5-2:** локальный репо `raw-radio-studio-stereo` (`543f279`, 23 файла; AGPLv3; JUCE
+> 9.0.3; VST3 + AU, LV2 нет; не бандлится): macOS arm64 — `rrs_stereo_tests` 16/119 329,
+> `ctest` 1/1, VST3 ~9.9 MB + AU ~9.6 MB; параметры `width`/`delay`/`decay`/`mono_compatibility`/
+> `mix`/`low_cut`, mono-safe M/S; **pending:** remote/push/релиз (владелец), Linux/CI, приёмка
+> `[5-2]`. **Пакет R** (read-only аудит `~/concerts`): reclaim не нужен (over-alloc максимум
+> 3 590 B/файл, суммарно 218 014 B, GiB-хвостов нет; `cm record verify` OK на клонах;
+> `~/concerts` не менялся, 49G, 164Gi free); очистка кандидатов (12.22 / 14.02 GiB) — только по
+> решению владельца, **не удалялись** (`EPIC9_GAPS.md` §5.6).
+>
+> **P5-3.1 mono-check measurement — доставлено merge `3f0acce` (FR-MM-17, NG9).** Ветка `feat/p5-3-mono-check` от `main` `45054a5`: `51962f8` + `3284b4c` → merge
 > `3f0acce` (`--no-ff --signoff`; 8 файлов, +362/−1; новый `src/studio/MonoSum.h`); ревью
 > `approve with comments` на `3284b4c` (F1 — док-синк `MONO_CHECK.md`, m1 — нет автотеста CLI
 > `--measure`, m2 — `monoBuffer` для моно-файла); ASan-гейт на `3284b4c` (105, инкрементально):
@@ -1545,10 +1565,13 @@ verbatim-аргументами; EN-регресс; CLI/JSON/логи EN; изв
 > - Спека — `STUDIO_SPEC.md` **1.35.0** (delivery note P5-0 docs); статусы — `EPIC9_GAPS.md`
 >   §5.6, `HANDOFF_MIX_MASTERING.md` §7.32.
 >
-> **Следующий шаг — P5-1** (on-site проверка кандидатов `PLUGIN_SET.md` §4: state ≤ 2 MiB,
-> скан/загрузка, рендер −13.5/TP, mono; имена не утверждать без проверки) + **P5-3.4**
-> (гайд/примеры `MIXING_GUIDE` §6.1) → **P5-2** (свой плагин, отдельный репозиторий) → **P5-4**
-> приёмка (ручная приёмка `[5-3]` на новой сборке — pending у владельца).
+> **Статус шагов (2026-12-24):** **P5-1 on-site — сделано** (факты — `PLUGIN_SET.md` §4);
+> **P5-3.4 гайд — обновлён** (`MIXING_GUIDE.md` §6.1: свой плагин, x42/LSP, примеры, «как не
+> делать»); **P5-2 — локальный репо + сборка/тесты macOS (`543f279`)**; **P5-4 приёмка —
+> pending** (ручная приёмка `[5-1]`/`[5-2]`/`[5-3]` на новой сборке — у владельца). **Agent
+> (R7) — план готов, реализация pending** (`EPIC9_GAPS.md` §5.7); **Epic 8 — план готов,
+> реализация pending** (`EPIC8_GAPS.md`).
+> **Ранее (2026-12-19):** backlog / planned
 > **Ранее (2026-12-19):** backlog / planned — после основных работ (P3, concert-prep, P2,
 > P4, P0.5b, пакет R). **Решение владельца 2026-12-19:** использовать **и внешние, и разрабатывать
 > свои плагины**; требование **FR-MM-17**, решение **D34**, уточнение **NG9 / FR-MM-2** и
@@ -1770,12 +1793,15 @@ dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.t
     `makeup` в диалоге не трогался (0.5 дБ, без колеса — ограничение); ранний транспортный
     Record после Open до `isConcertRecordingReady()` даёт «still initialising» (может
     понадобиться второе нажатие).
-15. **P5 — стерео-спред и свои плагины (D34/FR-MM-17):** конкретный внешний кандидат **не
-    выбран** — проверять лицензию, arm64, формат (VST3/AU/LV2), state ≤ 2 MiB и моно-совместимость
-    перед рекомендацией; репозиторий/лицензия/название своего плагина — решение при старте P5;
-    **ADR 0006 (уточнение NG9/FR-MM-2, D34/FR-MM-17) — Accepted 2026-12-24**; **MONO_CHECK.md**
-    (контракт моно-измерения) — готов; **P5-3.1 mono-check measurement доставлен merge
-    `3f0acce`** (измерение движковым метром, UI-контрола нет, порог — ориентир); не обещать
+15. **P5 — стерео-спред и свои плагины (D34/FR-MM-17):** **P5-1 on-site выполнено (105 +
+    macOS scan, 2026-12-24; кандидаты НЕ утверждены)** — x42-dpl v0.7.3 (TP ON −0.981 dBTP,
+    state 459/460/455 B, `dpl:mono`, reopen/recipe, `monoSum` delta 0) и LSP 1.2.38 (`ovs=22`
+    True Peak/24-bit, `boost=0` −1.000 dBTP, state 2183 B; ставить вместо apt 1.2.14); pending —
+    редактор LV2 в GUI, `ffmpeg ebur128`, end-to-end −13.5 LUFS, LSP mac; **свой плагин P5-2 —
+    локальный репо `raw-radio-studio-stereo` (`543f279`), macOS-сборка/тесты 16/119 329 (VST3/AU),
+    remote/push — владелец, Linux/CI pending**; **ADR 0006 — Accepted**; **MONO_CHECK.md** —
+    контракт моно-измерения; **P5-3.1 доставлен `3f0acce`**; **пакет R (аудит `~/concerts`) —
+    reclaim не нужен (хвоста нет), очистка кандидатов — решение владельца**; не обещать
     пер-секционное применение до P2-2 и split-плагины на концертной сессии.
 
 ## 10. Вне scope

@@ -3012,6 +3012,101 @@ apply-предупреждений в статус; reorder треков/clip dr
 - **Детали:** `EPIC9_GAPS.md` §5.4z11; `STUDIO_SPEC.md` 1.37.0; `PLAN_STUDIO_LEVEL.md` §1.5b;
   `MANUAL_TEST_I18N.md` §8; `USAGE_RU.md`/`USAGE.md` §16.
 
+### 7.35 2026-12-24 P5-1 on-site, P5-2 plugin repo, package R audit, new dmg install (0.1.3)
+
+- **P5-1 on-site (105 + macOS scan) — выполнено, кандидаты НЕ утверждены.** 105 (2026-12-24,
+  fresh scratch `$HOME`, удалён; studio-дерево не менялось): `HOSTED_FORMATS LV2, VST3`,
+  `outOfProcess=1`, скан `completed found=447 warnings=0`. Identity: x42-dpl Stereo
+  (`http://gareus.org/oss/lv2/dpl#stereo`, version `1548.0`, 2in/2out; Mono `.../dpl#mono`,
+  1in/1out); LSP Limiter Stereo (`http://lsp-plug.in/plugins/lv2/limiter_stereo`, apt 1.2.14 →
+  version `0.18`, 29 params). **x42-dpl v0.7.3** (apt `x42-plugins 20230915+ds-1build2`):
+  мастер-цепь (`insertMasterPlugin`/`setMasterPluginState`), рендер `WavExport` plain, замер
+  `measureFile`; синтетика 48k/24bit sine 12 кГц (фаза 45°, амплитуда 0.9; source TP
+  −0.823 dBTP; +6 дБ hot baseline TP +3.103 / LUFS 6.362): threshold −1 TP OFF → TP +2.103 /
+  LUFS 5.362; TP ON → TP **−0.981** / LUFS 2.351; threshold −3 TP ON → TP **−2.981** / LUFS
+  0.351; recipe re-apply идентично; `dpl:mono` моно-клип 1in/1out, state 455 B, TP −0.981 /
+  LUFS 2.351 / SP −4.011; `monoSum` на L=R стерео-рендере: `monoSumIntegratedLufs ==
+  integratedLufs`, `monoSumTruePeakDb == truePeakDb`, `deltaStereoMonoLu = 0.000`; state base
+  **459 B** (threshold −3 — 460 B), recipe JSON 1133 B, b64 612 → 459 B; reopen
+  `.tracktionedit` (`masterPlugins=1, missing=0, enabled=1`) + apply recipe → идентичный рендер.
+  **LSP 1.2.38** (офиц. GitHub `lsp-plugins-1.2.38-Linux-x86_64.7z`, **39 013 963 B**, sha256
+  `ec42b59eae3fb5c8794c4fcc4ffbc3470e61cfa438f1988b71ace350ff1c0f1d`; распакован только
+  `LV2/lsp-plugins.lv2` в изолированный `$HOME/.lv2`; скан `found=470`, duplicate-URI warning с
+  apt): version `0.39`, **35 params** (`Oversampling` scalePoint 21 True Peak/16 bit, 22 True
+  Peak/24 bit); state base **2183 B** (edited 2190/2191), recipe 3409 B, b64 2912 → 2183 B;
+  reopen/restore ок; рендер (`th=0.891251`=−1 дБ, `alr=0`, `boost=0`, lookahead 5 мс): `ovs=0`
+  → LUFS 5.152, TP +2.010, SP −1.000; `ovs=22` → LUFS 1.746, TP **−1.000 dBTP**, SP −4.010;
+  **caveat** `boost=1` (дефолт) смещает ceiling к 0 dBFS (`th=−1, boost=1` → TP 0.000) —
+  ставить `boost=0`; apt 1.2.14 + user 1.2.38 одновременно → duplicate-URI warnings, ставить
+  1.2.38 **вместо** apt. **macOS — только скан:** офиц. `x42-limiter-v0.7.3.pkg` (4.0 MB),
+  `pkgutil --expand`, `dpl.dylib` universal x86_64+arm64 временно в
+  `~/Library/Audio/Plug-Ins/LV2/dpl.lv2` (удалён, каталог восстановлен) → `--list-plugins` видит
+  `Robin Gareus | x42-dpl - Digital Peak Limiter Mono/Stereo | LV2` (44 плагина, без dpl 42;
+  шум lilv в stderr — `Reloading plugin`, `attempt to map invalid URI …dpl.lv2`). **Pending:**
+  редактор LV2/GUI-скан/вставка, `ffmpeg ebur128` cross-check (на 105 ffmpeg нет — движковый
+  `measureFile`), end-to-end −13.5 LUFS с внешним лимитером, LSP mac, live audio-callback.
+  **Код студии не менялся** (ASan/ревью студии не требовались).
+- **P5-2 свой плагин — отдельный локальный репо `raw-radio-studio-stereo` (`543f279`).**
+  `/Users/mac/projects/raw_radio/raw-radio-studio-stereo`, ветка `main`, коммит **`543f279`**
+  (`feat: P5-2 stereo spread plugin — mono-safe M/S widener, VST3/AU (FR-MM-17, D34)`, DCO,
+  23 файла); **remote/push/тег не создавались** (владелец; имя-дефолт
+  `raw-radio/raw-radio-studio-stereo`); `raw-radio-studio`/`~/concerts` не затронуты. Структура:
+  `CMakeLists.txt` (JUCE 9.0.3, C++20, CMake ≥ 3.22; targets `RawRadioStereoSpread`, `_VST3`,
+  `_AU`, `rrs_stereo_tests`), gitlink `third_party/JUCE` (пин
+  `be29c81492b6151c8ea8d14c840e1311963b3a83`), `src/dsp/StereoSpreadDsp.{h,cpp}`,
+  `StereoSpreadParameters.h`, `src/plugin/PluginProcessor.{h,cpp}`, `PluginEditor.{h,cpp}`,
+  `tests/test_{main,dsp,plugin}.cpp` (doctest), `LICENSE` (AGPLv3), `NOTICE`, `DEPENDENCIES.md`,
+  `LICENSES/{JUCE,doctest}.txt`, `DCO`, `CONTRIBUTING.md`, `README.md`. Параметры (stable IDs):
+  `width` 0…2 default 1; `delay` 0…30 мс default 0; `decay` 0…0.95 default 0; `mono_compatibility`
+  0…1 default 0 (при 1: `width>1`→1 + side HPF до 120 Гц); `mix` 0…1 default 1; `low_cut` 0…500
+  Гц default 0; `bypass`. Mono-safe: `M` неизменен, `L'=M+S'`, `R'=M-S'`; bypass/`mix=0`/
+  дефолтная статика bit-exact; `width=0` → моно по центру; моно-вход pass-through. **macOS arm64
+  сборка (AppleClang 21, Ninja, `--parallel 2`; JUCE через sibling fallback или `-DRRS_JUCE_DIR`):**
+  `rrs_stereo_tests` **16 cases / 119 329 assertions passed**, `ctest` 1/1; `RAW Radio Stereo
+  Spread.vst3` (~9.9 MB) и `.component` (AU, `auval` id `aufx/Rrst/Rraw`, ~9.6 MB); ad-hoc
+  подпись, не notarized. **Linux x86_64/CI — не запускались.** Риски: `delay`/`decay`/`low_cut`
+  без crossfade на границе блока (сглаживаются `width`/`mix`/`mono_compatibility` ~20 мс);
+  `decay` — нормированный side-feedback; `mono_compatibility` меняет частоту HPF без
+  сглаживания; ручная проверка в хосте — P5-4/приёмка `[5-2]` pending. Не бандлится (NFR-L-5).
+- **Пакет R — read-only аудит `~/concerts` (2026-12-24): reclaim НЕ нужен; очистка кандидатов —
+  pending владельца.** Все 125 `.wav` (26 сессий): over-alloc `st_blocks*512 − st_size` максимум
+  **3 590 B/файл** (APFS-округление), суммарно **218 014 B** (~213 KiB); GiB-хвостов нет.
+  `concert-19-12-2026` создана до hotfix `5bec73a` (19.12 vs merge 20.12), но Stop/finalize хвост
+  уже освободил. `cm record verify` (Python `concert-master/.venv/bin/cm` на временных APFS-клонах
+  в `$TMPDIR`, удалены): `concert-19-12-2026` (13ch, 1:42:15) OK; `concert-19-12-2026-full` (10ch,
+  3:18:43.94) OK; все 21 `rap-061226-*` OK; `concert-2026-12-12` и `lissa-day-041226` —
+  существующие `report/record-check.json ok`. SHA256 содержимого WAV не пересчитывался;
+  `cm-record` в PATH отсутствует; `~/concerts` не изменялся (mtime 2026-12-20 17:16:17). Диск
+  2026-12-24: `/System/Volumes/Data` Used 271Gi / **Avail 164Gi**; `~/concerts` **49G**:
+  `concert-2026-12-12` 18.888 GiB (не трогать), `concert-19-12-2026-full` 15.991 GiB (не
+  трогать; открыт в GUI PID 38724), `concert-19-12-2026` **10.714 GiB** (кандидат),
+  `lissa-day-041226` 1.796 GiB (кандидат), `rap-061226-*` (21) **1.508 GiB** (кандидат),
+  `_acceptance` 92K (оставить), `_trash` 0. **Кандидаты (не удалялись):** `concert-19-12-2026` +
+  `rap-061226-*` = **12.22 GiB**; + `lissa-day-041226` = **14.02 GiB**. Не использовать глоб
+  `concert-19-12-2026*` (зацепит `-full`). **Статус R: reclaim — no-op/закрыт фактом; очистка —
+  pending решения владельца.**
+- **Новая установка dmg (devops, 2026-12-24; сборка `main` `a1dbdf4`, код `a922bbe`).**
+  `scripts/local-macos-build.sh --jobs 4 --test`: fast-set 3/3 (incremental 30.8 s; configure
+  8 s + build 12 s + test 10 s); версия `0.1.3` (JUCE 9.0.3, Tracktion 3.5.0). Бинарь sha256
+  **`d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6`**, 33 118 144 B, mtime
+  2026-12-24 19:58:03. DMG `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`, sha256
+  **`c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7`**, **15 295 314 B**,
+  mtime 2026-12-24 19:58:35, `hdiutil verify` VALID. Rollback:
+  `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261224T165747Z/` =
+  прежняя установленная `f52f156` (`51fd6e04…`, 32 420 704 B, 0.1.3); старые бэкапы не тронуты.
+  Установлено в `/Applications/raw-radio-studio.app` (atomic swap, quarantine снят `xattr -lr`
+  пуст, codesign adhoc/неподписанная ожидаемо, GUI не запускался); `--version` 0.1.3; sha
+  установленного == `d0d09ea9…`. Санити-чек бинаря: P0.5b `EngineStatusText` + 103 вхождения RU
+  «Не удалось»; P4 `MasteringSettingsDialog`/`WavExportMastering`; P5-3.1 `monoSum`;
+  P2-2 `SignalsmithStretch`/`TimeStretch`. **Замечание:** в момент установки работал старый
+  GUI-инстанс (PID 38724, запущен 10:46) на старом inode (держит read-only fd на 8 WAV
+  `concert-19-12-2026-full`) — новый бинарь подхватится после ручного перезапуска приложения;
+  не убивался. **Статус: installed — awaiting owner acceptance** (новая сборка включает
+  P2-2a–2e, P4-1–4, P2-1e, P0.5b, P5-3.1, dedup; в отличие от `f52f156`). Ручная приёмка —
+  `MANUAL_TEST_P2.md` ([1a–1e], [2-2a–2e]), `MANUAL_TEST_P4.md` ([4-1]–[4-4]),
+  `MANUAL_TEST_I18N.md` §8 (P0.5b), `MANUAL_TEST_P5.md` `[5-3]`, `MANUAL_TEST_CONCERT_PREP.md`/
+  `C4`/`P1`/`C3`/`FX_WINDOWS` — pending у владельца. Спека **1.38.0**.
+
 ## 8. Сборка, гейты, установка
 
 > **Решение владельца 2026-12-22 (процесс, ускорение без ущерба качеству).** Release-сборки и

@@ -329,17 +329,20 @@ Cut, короткий decay.
 
 ### 6.1 Стерео-спред/ширина (Haas / doubler / widener) — P5 (P5-3.1 mono-check measurement доставлено `3f0acce`; P5-1/P5-2/P5-3.4 pending; решение владельца 2026-12-19)
 
-> **Статус (2026-12-24):** **P5-3.1 mono-check measurement — доставлено merge `3f0acce`**
-> (FR-MM-17, NG9; [`MONO_CHECK.md`](MONO_CHECK.md) синхронизирован; `STUDIO_SPEC.md` 1.36.0):
-> моно-проверка — **измерение** движковым `te::LoudnessMeter` на свёрнутом моно `0.5*(L+R)`
-> (свёрнутое моно **дублируется в L/R** и подаётся в 2-канальный метр — dual-mono, BS.1770
-> сопоставим со стерео-метром того же файла); аддитивные поля `monoSumIntegratedLufs`,
-> `monoSumTruePeakDb`, `deltaStereoMonoLu` в `--measure` JSON и `.report.json` `measured`;
-> UI-контрола в v1 нет; порог — ориентир, **не авто-гейт**. P5-0 docs — [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)
+> **Статус (2026-12-24, P5-1 on-site + P5-2):** **P5-3.1 mono-check measurement — доставлено
+> merge `3f0acce`** (FR-MM-17, NG9; [`MONO_CHECK.md`](MONO_CHECK.md) синхронизирован;
+> `STUDIO_SPEC.md` 1.36.0): моно-проверка — **измерение** движковым `te::LoudnessMeter` на
+> свёрнутом моно `0.5*(L+R)` (свёрнутое моно **дублируется в L/R** и подаётся в 2-канальный
+> метр — dual-mono, BS.1770 сопоставим со стерео-метром того же файла); аддитивные поля
+> `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` в `--measure` JSON и
+> `.report.json` `measured`; UI-контрола в v1 нет; порог — ориентир, **не авто-гейт**. P5-0 docs
+> — [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)
 > (Accepted; внешние через существующий хост; свой плагин — отдельный репозиторий, не бандлится),
 > [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) (`[5-3]` можно выполнять), [`PLUGIN_SET.md`](PLUGIN_SET.md)
-> (кандидаты — on-site pending, не утверждены; категория ширины — TBD). **Pending:** P5-1 (on-site
-> внешний плагин), P5-2 (свой плагин), P5-3.4 (этот гайд/примеры).
+> (on-site факты P5-1 — §4; кандидаты не утверждены; свой плагин P5-2 — §4.5). **Pending:**
+> P5-1 (редактор LV2 в GUI, `ffmpeg ebur128`, LSP на macOS, приёмка), P5-2 (remote/push/релиз —
+> владелец, Linux-сборка/CI, приёмка `[5-2]`), P5-3.4 (интеграция/гайд — этот раздел обновлён
+> примерами).
 
 **Требование универсальное — не только для соло-гитары:** ширина/стерео-спред применима к **любому
 источнику** — отдельному треку/инструменту, группе/шине, return-шине или **мастеру**. Параметры
@@ -391,21 +394,65 @@ Split+clip плагины ранее ломались в `--verify`/`remap` (P1-
 - **UI-контрола в v1 нет:** только CLI/отчёт + ручное прослушивание (см. `[5-3]` в
   [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md)).
 
+**Свой плагин ширины `raw-radio-studio-stereo` (P5-2, коммит `543f279`, FR-MM-17 / D34) — как
+ставить и хостить:**
+
+- **Что это:** mono-safe M/S widener (VST3 + AU macOS, ad-hoc подпись, не notarized; LV2 не
+  экспортируется). Отдельный локальный репозиторий `raw-radio-studio-stereo` (AGPLv3, свой
+  NOTICE). **Не бандлится** (NFR-L-5): пользователь ставит сам в стандартные каталоги
+  (VST3/AU); в студию попадает обычным сканом/`--list-plugins`, хостится как сторонний.
+- **Параметры (stable IDs):** `width` 0…2 (default 1; 0=моно, 1=unity, 2=+6 дБ side gain);
+  `delay` 0…30 мс (default 0; Haas/doubler только на side, fractional); `decay` 0…0.95
+  (default 0; нормированный side-feedback, delayed×`(1-decay)`); `mono_compatibility` 0…1
+  (default 0; при 1 `width>1` клампится к 1 + side HPF до 120 Гц); `mix` 0…1 (default 1;
+  dry/wet только side); `low_cut` 0…500 Гц (default 0; итог HPF `max(low_cut, 120*mono)`);
+  `bypass`. **Mono-safe по построению:** mid `M` не меняется, `L'=M+S'`, `R'=M-S'`; на
+  дефолтах/bypass/`mix=0` — bit-exact; `width=0` → моно по центру; моно-вход — pass-through.
+- **Как применять:** вставить на трек (вкл. моно), шину/return или мастер; для проверки
+  моно-суммы — рендер → `--measure` (`deltaStereoMonoLu`, `monoSumTruePeakDb`) + ручная
+  моно-прослушка. **Риски:** `delay`/`decay`/`low_cut` меняются на блоке без crossfade
+  (сглаживаются только `width`/`mix`/`mono_compatibility` ≈20 мс); ручная проверка в хосте —
+  приёмка `[5-2]`. **Linux-сборка/CI/remote — pending у владельца.**
+
+**Внешние лимитеры on-site (PLUGIN_SET §4; 105, 2026-12-24) — практика для мастера:**
+- **x42-dpl v0.7.3 (LV2, GPL-3.0):** threshold = ceiling; **для рамки TP включать TP (
+  true-peak)**: threshold −1 `TP ON` → TP −0.981 dBTP (TP OFF → +2.103); threshold −3 TP ON →
+  −2.981; state мал (base 459 B, `dpl:mono` 455 B, рецепт 1133 B ≪ 2 MiB); работает в мастер-цепи
+  (`masterPlugins`, state round-trip/reopen/recipe ок); `dpl:mono` — для моно-клипа. Редактор
+  LV2 в GUI — pending manual.
+- **LSP Limiter 1.2.38 (LGPL-3.0):** ставить **официальный 1.2.38 вместо apt 1.2.14** (без
+  True Peak; одновременная установка даёт duplicate-URI warnings); для TP — `Oversampling`
+  True Peak 24-bit (`ovs=22` → TP −1.000 dBTP) и **`boost=0`** (дефолт `boost=1` смещает
+  ceiling к 0 dBFS: `th=−1, boost=1` → TP 0.000); state base 2183 B (рецепт 3409 B), reopen/restore
+  ок; macOS-сборка LSP не проверялась.
+
 **Как НЕ делать сегодня (и до P5):**
 - **Haas без моно-проверки:** короткая задержка 10–30 мс на одном канале даёт объём в стерео и
   гребенчатую фильтрацию/схлопывание в моно — всегда проверять сумму в моно (например, pan в
   центр/моно-прослушивание, а теперь и `--measure` → `deltaStereoMonoLu`) и не применять к
   низам/бочке.
 - **Ширина на весь микс / бас:** низкие частоты делать моно-совместимыми; HPF/`Low Cut` перед
-  widen-обработкой.
+  widen-обработкой (у своего плагина `low_cut`/`mono_compatibility`).
 - **`delay` как Haas:** у Tracktion `delay` L=R (одинаково в оба канала) — это не стерео-спред;
   `chorus`/`phaser` — фиксированные параметры, без автоматизации и без параметра моно-совместимости.
 - **Фиксированная задержка без проверки фазы/гребёнки** и **стерео-wet без контроля суммы** на
-  шине-return — слушать и в моно, и в стерео.
+  шине-return — слушать и в моно, и в стерео. У своего плагина после `delay`/`decay`/`low_cut` —
+  проверять `--measure`, помня про смену параметров на блоке.
 - **Обещать split-плагины на концертной сессии:** один клип на канал.
 
-**Примеры применения (не требования):** соло-гитара, барабаны (оверхеды/тал), клавиши, подпевки,
-реверб-шина. Приёмка P5 общая: трек, шина и мастер; mono-safe.
+**Примеры применения (не требования; приёмка общая: трек, шина, мастер; mono-safe):**
+- **Соло-гитара:** `width` 1.2–1.5, `delay` 8–15 мс, `mix` 0.5–1, `mono_compatibility` 1 при
+  проблемах в моно; на шине гитары, не на мастере.
+- **Барабаны (оверхеды/тал):** лёгкий `width` 1.1–1.3 без `delay` (или `delay` ≤5 мс), проверять
+  `deltaStereoMonoLu` (бочку/низ не расширять — `low_cut`/HPF).
+- **Клавиши:** `width` 1.2–1.6, `delay` 10–20 мс, `decay` 0.1–0.3 для густоты; слушать
+  гребёнку и моно-сумму.
+- **Подпевки:** `width` 1.3–1.7, `delay` 12–25 мс, `mix` 0.7–1, на группе/шине подпевок; при
+  `mono_compatibility=1` — страховка для моно-систем.
+- **Реверб-шина:** ширину задавать на return-шине (или Dragonfly `width`), а не на источнике;
+  контролировать сумму (`delta` ≈ 0…−3 LU — норма для широкого wet, не коллапс).
+- **Мастер:** только мягко (`width` ≤1.15, `delay` 0, `low_cut` 100–150 Гц), и только после
+  проверки всего микса в моно; для концертного сведения обычно не нужно.
 
 ---
 
@@ -573,13 +620,21 @@ Headroom 5–10, Attack 0.03 с, Release 0.2–0.3 с, Master Gain; `[ПРОВЕ
 **потолка/ceiling нет**, потолок фиксирован **0 dBFS**; TP не гарантирует (probe с Pre-Gain +20 дБ:
 sample peak выхода −0.00195 dBFS, **TP +0.057 dBTP**).
 
-> **Brickwall/true-peak кандидаты** — [`PLUGIN_SET.md`](PLUGIN_SET.md) §4 (проверено по
-> докам/пакетам, on-site — pending, P5-1): #1 **x42-limiter / dpl.lv2 v0.7.3** (GPL-3.0, LV2,
-> true-peak toggle 4×, ceiling = threshold −10…0 дБ шаг 0.1, macOS pkg/Linux tar.gz+apt; LV2 в
-> студии включён по умолчанию), #2 **LSP Limiter 1.2.38** (LGPL-3.0, True Peak-режимы с 1.2.24,
-> Linux офиц. архив, macOS — сборка; apt 1.2.14 True Peak не имеет), **LoudMax v1.47** — closed
-> freeware, macOS-only, по решению владельца; **`AUPeakLimiter`** — текущий baseline. Без
-> плагина — путь `cm master`/ffmpeg вне студии (`PLUGIN_SET.md` §6).
+> **Brickwall/true-peak кандидаты** — [`PLUGIN_SET.md`](PLUGIN_SET.md) §4 (on-site проверено на
+> 105, 2026-12-24; кандидаты **не утверждены**, pending: редактор LV2 в GUI, `ffmpeg ebur128`,
+> LSP mac): #1 **x42-limiter / dpl.lv2 v0.7.3** (GPL-3.0, LV2) — **on-site:** мастер-цепь +
+> рендер ок, state мал (base 459 B, `dpl:mono` 455 B), threshold −1 + **TP ON** → TP **−0.981
+> dBTP** (TP OFF → +2.103), threshold −3 TP ON → −2.981; `dpl:mono` 1in/1out; recipe/reopen
+> идентичны; **ставится как внешний плагин мастер-цепи** (`masterPlugins`). #2 **LSP Limiter
+> 1.2.38** (LGPL-3.0, Linux офиц. архив, macOS — сборка) — **on-site:** version 0.39, 35 params,
+> state base 2183 B; **ставить 1.2.38 вместо apt 1.2.14** (без True Peak; вместе — duplicate-URI
+> warnings); TP — `Oversampling` True Peak/24 bit (`ovs=22` → TP −1.000 dBTP, SP −4.010) и
+> **`boost=0`** (дефолт `boost=1` смещает ceiling к 0 dBFS: `th=−1, boost=1` → TP 0.000).
+> **LoudMax v1.47** — closed freeware, macOS-only, по решению владельца; **`AUPeakLimiter`** —
+> текущий baseline. Без плагина — путь `cm master`/ffmpeg вне студии (`PLUGIN_SET.md` §6).
+> **Свой плагин ширины `raw-radio-studio-stereo`** (P5-2, §6.1) — не лимитер; **не бандлится**. Для
+> проверки моно-суммы после widen — `--measure`: `monoSumIntegratedLufs`, `monoSumTruePeakDb`,
+> `deltaStereoMonoLu` (§6.1, `MONO_CHECK.md`).
 
 Как ставить:
 1. **Драйв** = `Pre-Gain`: поднимать по 1–2 дБ, смотреть `Limiting Amount` — цель GR **1–3 дБ** на
@@ -620,9 +675,10 @@ LUFS/TP/LRA, прослушивание на телефоне/в моно.
   `--export-stems` — pre-master.
 - **`limitTruePeak` = hold-back усиления**, а не лимитер → без лимитера в мастер-цепи цель −13.5
   не дожать (§2) `[ФАКТ]`. **Путь к −13.5:** (1) внешний лимитер в мастер-цепи через
-  существующий хост (VST3/AU/LV2; проверенные по докам кандидаты — [`PLUGIN_SET.md`](PLUGIN_SET.md)
-  §4: #1 x42-limiter/dpl.lv2 v0.7.3, #2 LSP Limiter 1.2.38 (Linux), LoudMax только macOS/по
-  решению владельца — **on-site-проверка pending**, не утверждены; LV2 включён по умолчанию),
+  существующий хост (VST3/AU/LV2; on-site проверенные кандидаты — [`PLUGIN_SET.md`](PLUGIN_SET.md)
+  §4: #1 x42-limiter/dpl.lv2 v0.7.3 — мастер-цепь, TP ON −0.981 dBTP; #2 LSP Limiter 1.2.38 —
+  Linux, `ovs=22` True Peak/24-bit, `boost=0`, 1.2.38 вместо apt 1.2.14; LoudMax только
+  macOS/по решению владельца — кандидаты **не утверждены**, см. §8.3),
   либо (2) **вне студии** — `cm`/ffmpeg на этапе доставки: студия отдаёт WAV 24/48; `cm
   master`/`deliver` (свой детерминированный true-peak look-ahead лимитер, TP ≤ ceiling+0.05 дБ
   по 8× метру) или `loudnorm`/`alimiter`; MP3 320 + ID3 — вне студии (`PLUGIN_SET.md` §6). Свой

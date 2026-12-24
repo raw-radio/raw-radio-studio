@@ -608,7 +608,8 @@ These are deliberate/deferred, not defects to be re-discovered.
     (owner decision); a rolling take is refused by RT-9 in `deleteTrackAt()` and again in
     `Session::removeAudioTrack()`.
 
-20. **Recorder prealloc tail release — plan (owner request 2026-12-15; not started).** The recorder
+20. **Recorder prealloc tail release — plan (owner request 2026-12-15) → delivered as FR-CAP-30
+    (`5bec73a`); read-only audit 2026-12-24 (package R): reclaim NOT needed.** The recorder
     reserves the take's blocks up front and finalisation is meant to shrink the file to its logical
     payload, but the filesystem still holds the reserved blocks past EOF. Measured on
     `~/concerts/concert-2026-12-12/audiofiles` (2026-12-15): every WAV is logical **1.822 GB**
@@ -664,6 +665,15 @@ These are deliberate/deferred, not defects to be re-discovered.
       §5.4y) — `PLAN_STUDIO_LEVEL.md` §2b.
     - **Until the fix:** plan disk space by `du` / allocated blocks, not by `record.json` sizes
       (`HANDOFF_MIX_MASTERING.md` §3, §7.4).
+    - **Read-only audit / package R (2026-12-24, `EPIC9_GAPS.md` §5.6):** no reclaim needed — all
+      125 `.wav` (26 sessions) have over-allocation max 3 590 B/file, total 218 014 B (~213 KiB,
+      APFS rounding), no GiB tails; `concert-19-12-2026` (pre-hotfix) already had its tail released
+      at Stop/finalize; `cm record verify` OK on temporary clones (all 21 `rap-061226-*`, the two
+      19-12 sessions); `~/concerts` unchanged (49G, 164Gi free). **Cleanup candidates — only by
+      owner decision, NOT deleted:** `concert-19-12-2026` 10.714 GiB + `rap-061226-*` 1.508 GiB =
+      12.22 GiB; + `lissa-day-041226` 1.796 GiB = 14.02 GiB. Do not touch `concert-2026-12-12`
+      (18.888 GiB) and `concert-19-12-2026-full` (15.991 GiB; open in GUI). Do not use the glob
+      `concert-19-12-2026*`. `_acceptance` 92K keep, `_trash` 0.
 
 ## 5. Open items by stage
 
@@ -3838,18 +3848,47 @@ duplicated logic in `planPlugin`; all documented here.
 | R6-8 — R6 tests + review | —, NFR-MST-2 | **partial** — tests exist (listed in §5.4k; P4-1 adds `mastering render*` 7/7 (168) and unit coverage; P4-2 adds `region export*, WavExport*` 13/13 (322) and regress 95/95 (4 843), unit 252 / 183 573; **P4-3a/3b add unit 258 / 185 834, `A/B reference:*` 16/4 753 (ASan `492.68 s`, 12/12 on `b3642ec`), verdict `approve with comments` on `b3642ec`**; **P4-3c adds unit 267 / 189 349, targeted 104 / 8 740, `A/B UI model:*` (8 `TEST_CASE`), `reference A/B UI panel:*` (3 `TEST_CASE`), B1 tests 2 / 43 (`meters: track deletion paths…`, `concert session: build failure…`), ASan `503.35 s` 12/12 on `c5bd920`, verdict `approve with comments` on `c5bd920`**; **P4-4 adds unit 271 / 193 303 (Mac 271 / 193 290), `mastering settings:*` 10/10 (454), regress 150/150 (10 131), ASan `513.82 s`, 12/12 on `57a6f4d`, verdict `approve with comments` on `57a6f4d`**); review verdict and gate 2 for the original R6 packages are not recorded (P4-1, P4-2, P4-3b, P4-3c and P4-4 verdicts/gates are recorded above); P4-3a verdict not recorded; manual acceptance of the A/B UI (`[4-3c]`) and of the mastering settings dialog (`[4-4]`) — owner-pending |
 | **R6-9 — dither policy decision** | **FR-MST-5** | **resolved (2026-12-24, owner decision, P4-4 `804fac8`) — off at 24-bit, fixed** — `ditheringEnabled = false` at 24-bit, reported as `targets.dither` (always false); no dither toggle in the dialog and no dither CLI flag in v1; the dialog shows a static line `Dither: off (24-bit)` |
 
-> **FR-MM-15 curated plugin set (P5-0/P5-1) — partial (2026-12-24).** Framework + **verified-by-docs
-> candidates** are in [`PLUGIN_SET.md`](PLUGIN_SET.md) §4 (research `scout`, docs/packages only —
-> no binaries bundled, NFR-L-5): #1 **x42-limiter / dpl.lv2 v0.7.3** (GPL-3.0, LV2, true-peak toggle
-> 4×, ceiling −10…0 dB step 0.1, macOS universal pkg / Linux tar.gz+apt; on-site check pending),
-> #2 **LSP Limiter `lsp-plugins` 1.2.38** (LGPL-3.0, True Peak modes since 1.2.24, Linux official
-> archive, macOS source-only; apt 1.2.14 lacks True Peak), **LoudMax v1.47** (closed freeware,
-> macOS-only, owner decision, no binaries), baseline **Apple AUPeakLimiter**; plugin-free path
-> `cm master`/ffmpeg (`PLUGIN_SET.md` §6). Rejected candidates and legal notes — §4.4. **LV2
-> hosting is on by default** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`). **Still open:** on-site
-> verification (state ≤ 2 MiB, scan/load, render −13.5 LUFS / TP, mono), integration and owner
-> approval — **P5-1**; stereo spread/width (FR-MM-17) candidates — TBD; **P5-0 docs delivered
-> (2026-12-24, docs-only):** **ADR 0006 Accepted**
+> **FR-MM-15 curated plugin set (P5-0/P5-1) — partial (2026-12-24; on-site P5-1 выполнена на 105
+> + macOS scan).** Framework + candidates in [`PLUGIN_SET.md`](PLUGIN_SET.md) §4 (no binaries
+> bundled, NFR-L-5): #1 **x42-limiter / dpl.lv2 v0.7.3** (GPL-3.0, LV2, true-peak toggle 4×,
+> ceiling −10…0 dB step 0.1, macOS universal pkg / Linux tar.gz+apt), #2 **LSP Limiter
+> `lsp-plugins` 1.2.38** (LGPL-3.0, True Peak modes since 1.2.24, Linux official archive, macOS
+> source-only; apt 1.2.14 lacks True Peak), **LoudMax v1.47** (closed freeware, macOS-only, owner
+> decision, no binaries), baseline **Apple AUPeakLimiter**; plugin-free path `cm master`/ffmpeg
+> (`PLUGIN_SET.md` §6). Rejected candidates and legal notes — §4.4. **LV2 hosting is on by
+> default** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`). **On-site P5-1 (2026-12-24, 105 fresh scratch
+> `$HOME`, removed; studio tree unchanged):** `HOSTED_FORMATS LV2, VST3`, `outOfProcess=1`, scan
+> `completed found=447 warnings=0`; identities x42-dpl Stereo (`http://gareus.org/oss/lv2/dpl#stereo`,
+> version `1548.0`, 2in/2out; Mono `.../dpl#mono`, 1in/1out) and LSP Limiter Stereo
+> (`http://lsp-plug.in/plugins/lv2/limiter_stereo`, apt 1.2.14 → version `0.18`, 29 params). x42
+> v0.7.3: master chain (`insertMasterPlugin`/`setMasterPluginState`), plain `WavExport` render,
+> `measureFile` — synthetic 48k/24bit sine 12 kHz (0.9 amp, source TP −0.823 dBTP; +6 dB hot
+> baseline TP +3.103 / LUFS 6.362): threshold −1 TP OFF → TP +2.103 / LUFS 5.362; TP ON → TP
+> **−0.981** / LUFS 2.351; threshold −3 TP ON → TP **−2.981** / LUFS 0.351; recipe re-apply
+> identical; `dpl:mono` mono clip 1in/1out, state 455 B, TP −0.981 / LUFS 2.351 / SP −4.011;
+> `monoSum` on L=R stereo render: `monoSumIntegratedLufs == integratedLufs`, `monoSumTruePeakDb ==
+> truePeakDb`, `deltaStereoMonoLu = 0.000`; state base **459 B** (threshold −3 — 460 B), recipe
+> JSON 1133 B, b64 612 → 459 B; reopen `.tracktionedit` (`masterPlugins=1, missing=0, enabled=1`)
+> + recipe apply → identical render. LSP 1.2.38 (official GitHub `lsp-plugins-1.2.38-Linux-x86_64.7z`,
+> **39 013 963 B**, sha256 `ec42b59eae3fb5c8794c4fcc4ffbc3470e61cfa438f1988b71ace350ff1c0f1d`;
+> only `LV2/lsp-plugins.lv2` unpacked into an isolated `$HOME/.lv2`; scan `found=470`, duplicate-URI
+> warning `Reloading plugin` alongside apt): version `0.39`, **35 params** (`Oversampling`
+> scalePoint 21 True Peak/16 bit, 22 True Peak/24 bit); state base **2183 B** (edited 2190/2191),
+> recipe 3409 B, b64 2912 → 2183 B; reopen/restore ok; render (`th=0.891251`=−1 dB, `alr=0`,
+> `boost=0`, lookahead 5 ms): `ovs=0` → LUFS 5.152, TP **+2.010**, SP −1.000; `ovs=22` → LUFS
+> 1.746, TP **−1.000 dBTP**, SP −4.010; **caveat:** `boost=1` (default) shifts the ceiling to
+> 0 dBFS (`th=−1, boost=1` → TP 0.000) — use `boost=0`; apt 1.2.14 + user 1.2.38 together →
+> duplicate-URI warnings, install 1.2.38 **instead of** apt. **macOS scan only:** official
+> `x42-limiter-v0.7.3.pkg` (4.0 MB), `pkgutil --expand`, `dpl.dylib` universal x86_64+arm64
+> temporarily in `~/Library/Audio/Plug-Ins/LV2/dpl.lv2` (removed after test, catalog restored) →
+> `--list-plugins` sees `Robin Gareus | x42-dpl - Digital Peak Limiter Mono/Stereo | LV2` (44
+> plugins, 42 without dpl; lilv noise in stderr — `Reloading plugin`, `attempt to map invalid URI
+> …dpl.lv2`). **Still open (candidates NOT approved):** LV2 editor (X11UI/CocoaUI) and GUI
+> scan/insert, `ffmpeg ebur128` cross-check (no ffmpeg on 105 — engine `measureFile` used),
+> end-to-end −13.5 LUFS with an external limiter (only the ceiling checked), LSP on macOS,
+> live audio-callback, owner approval — **P5-1**. Stereo spread/width (FR-MM-17) own plugin —
+> P5-2 below; external category candidates — not chosen; **P5-0 docs delivered (2026-12-24,
+> docs-only):** **ADR 0006 Accepted**
 > ([`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)) —
 > NG9/FR-MM-2/D34/FR-MM-17 clarification, own plugin as a separate repository (AGPLv3, JUCE 9.0.3,
 > VST3 macOS arm64 + Linux x86_64, AU macOS, LV2 not exported, never bundled; `NOTICE`/`LICENSES`/
@@ -3886,8 +3925,60 @@ duplicated logic in `planPlugin`; all documented here.
 > `USAGE_RU.md`/`USAGE.md`, `PLAN_STUDIO_LEVEL.md` §5.5, `STUDIO_SPEC.md` 1.36.0,
 > `HANDOFF_MIX_MASTERING.md` §7.33. **Follow-ups (not blockers):** m1 CLI `--measure`
 > auto-test; m2; P5-1 on-site plugins; P5-2 own plugin; P5-3.4 guide/examples; manual
-> acceptance `[5-3]` on a new build. **FR-MM-15 unchanged (partial); P5-1/P5-2/P5-3.4/P5-4
-> pending.**
+> acceptance `[5-3]` on a new build. **FR-MM-15 partial; P5-1 on-site done, candidates not
+> approved; P5-2 local repo built/tested (macOS), remote/Linux/acceptance pending; P5-3.4 guide
+> updated; P5-4 pending.**
+
+> **P5-2 own plugin — local repo `raw-radio-studio-stereo` (`543f279`, 2026-12-24, FR-MM-17 /
+> D34).** Local git repo `/Users/mac/projects/raw_radio/raw-radio-studio-stereo` (branch `main`),
+> commit **`543f279`** (`feat: P5-2 stereo spread plugin — mono-safe M/S widener, VST3/AU
+> (FR-MM-17, D34)`, DCO, 23 files). **No remote/push/tag** (owner: assumed name
+> `raw-radio/raw-radio-studio-stereo`). `raw-radio-studio`/`~/concerts` untouched. Structure:
+> `CMakeLists.txt` (JUCE 9.0.3, C++20, CMake ≥ 3.22; targets `RawRadioStereoSpread`, `_VST3`,
+> `_AU` (Apple), `rrs_stereo_tests`), `.gitmodules`/gitlink `third_party/JUCE` (pin
+> `be29c81492b6151c8ea8d14c840e1311963b3a83`; JUCE not committed), `src/dsp/StereoSpreadDsp.{h,cpp}`
+> (no JUCE), `src/dsp/StereoSpreadParameters.h`, `src/plugin/PluginProcessor.{h,cpp}` (APVTS, state
+> XML, bypass), `PluginEditor.{h,cpp}`, `tests/test_{main,dsp,plugin}.cpp` (doctest), `LICENSE`
+> (AGPLv3), `NOTICE`, `DEPENDENCIES.md`, `LICENSES/{JUCE,doctest}.txt`, `DCO`, `CONTRIBUTING.md`,
+> `README.md`, `third_party/doctest` (MIT, test-only). Parameters (stable IDs): `width` 0…2
+> default 1 (side gain; 0=mono, 1=unity, 2=+6 dB); `delay` 0…30 ms default 0 (Haas/doubler side
+> only, fractional); `decay` 0…0.95 default 0 (feedback side line, delayed×`(1-decay)` — bounded);
+> `mono_compatibility` 0…1 default 0 (at 1: `width>1` clamps to 1 + side HPF to 120 Hz); `mix`
+> 0…1 default 1 (dry/wet side only); `low_cut` 0…500 Hz default 0 (1-pole side HPF; result
+> `max(low_cut, 120*mono)`); `bypass` bool. Mono-safe: `M` unchanged, `L'=M+S'`, `R'=M-S'`,
+> `0.5*(L'+R')==M`; bypass/`mix=0`/default static — bit-exact; `width=0` → mono centred; mono input
+> passthrough. **macOS arm64 build** (AppleClang 21, Ninja, `--parallel 2`; JUCE via sibling
+> fallback `../raw-radio-studio/third_party/JUCE` or `-DRRS_JUCE_DIR`): `rrs_stereo_tests`
+> **16 cases / 119 329 assertions passed**, `ctest` 1/1; built `RAW Radio Stereo Spread.vst3`
+> (~9.9 MB) and `RAW Radio Stereo Spread.component` (AU, `auval` id `aufx/Rrst/Rraw`, ~9.6 MB);
+> ad-hoc signed, not notarised. **Linux x86_64 build and CI — not run.** Tests cover IDs/ranges/
+> defaults, state round-trip + garbage/oversize >2 MiB, bypass/`mix=0`/unity bit-exact,
+> `width=0`, mono-sum (Δ<0.05 dB), clamp/low-cut/delay/bounded decay/mix/NaN/mono/extra channels/
+> determinism/reset, `processBlock` + host bypass. Risks: `delay`/`decay`/`low_cut` without block-
+> boundary crossfade (change per block; `width`/`mix`/`mono_compatibility` smoothed ~20 ms);
+> `decay` is a normalised side feedback (not a classic echo); `mono_compatibility` changes the
+> effective HPF frequency without coefficient smoothing; manual check in host/studio — P5-4/
+> acceptance. **Status: local repo + macOS build/tests DONE; pending: remote/push/release (owner),
+> Linux build/CI, manual acceptance `[5-2]`; never bundled (NFR-L-5).**
+
+> **Package R — read-only audit of `~/concerts` (2026-12-24): reclaim closed as a no-op; cleanup
+> candidates pending owner decision.** All 125 `.wav` (26 sessions): over-allocation
+> `st_blocks*512 − st_size` max **3 590 B/file** (APFS rounding), total **218 014 B** (~213 KiB);
+> no GiB tails. `concert-19-12-2026` was created before hotfix `5bec73a` (19.12 vs merge 20.12) but
+> Stop/finalize already released the tail. `cm record verify` (Python
+> `concert-master/.venv/bin/cm` on temporary APFS clones in `$TMPDIR`, removed):
+> `concert-19-12-2026` (13ch, 1:42:15) OK; `concert-19-12-2026-full` (10ch, 3:18:43.94) OK; all 21
+> `rap-061226-*` OK; `concert-2026-12-12` and `lissa-day-041226` — existing
+> `report/record-check.json ok`. WAV content sha256 not recomputed; `cm-record` absent from PATH;
+> `~/concerts` unchanged (mtime 2026-12-20 17:16:17). Disk 2026-12-24: `/System/Volumes/Data` Used
+> 271Gi / **Avail 164Gi**; `~/concerts` **49G**: `concert-2026-12-12` 18.888 GiB (do not touch),
+> `concert-19-12-2026-full` 15.991 GiB (do not touch; open in GUI PID 38724), `concert-19-12-2026`
+> **10.714 GiB** (candidate), `lissa-day-041226` 1.796 GiB (candidate), `rap-061226-*` (21)
+> **1.508 GiB** (candidate), `_acceptance` 92K (keep), `_trash` 0. **Cleanup candidates (only on
+> the owner's explicit decision; NOT deleted):** `concert-19-12-2026` + `rap-061226-*` =
+> **12.22 GiB**; + `lissa-day-041226` = **14.02 GiB**. Do not use the glob `concert-19-12-2026*`
+> (matches `-full`). **Status R: reclaim — no-op/closed by fact (no tail); cleanup — pending
+> owner decision.**
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)
 
