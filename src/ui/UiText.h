@@ -585,6 +585,22 @@
     X(CompactMeters_OutR) \
     X(Timeline_Tooltip) \
     X(Timeline_Title) \
+    X(Timeline_FitButton) \
+    X(Timeline_ZoomOutTip) \
+    X(Timeline_ZoomInTip) \
+    X(Timeline_ZoomFitTip) \
+    X(Timeline_SnapChipOff) \
+    X(Timeline_SnapChipTenth) \
+    X(Timeline_SnapChipQuarter) \
+    X(Timeline_SnapChipSecond) \
+    X(Timeline_SnapTooltip) \
+    X(Timeline_SnapStatusOff) \
+    X(Timeline_SnapStatusOn) \
+    X(Timeline_SnapMenuHeader) \
+    X(Timeline_SnapOptionOff) \
+    X(Timeline_SnapOptionTenth) \
+    X(Timeline_SnapOptionQuarter) \
+    X(Timeline_SnapOptionSecond) \
     X(Sidebar_Device) \
     X(Sidebar_Channels) \
     X(Sidebar_Status) \

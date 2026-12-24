@@ -72,6 +72,8 @@
 #include "studio/WavRepair.h"
 #include "ui/BrandFonts.h"
 #include "ui/ClipSnap.h"
+#include "ui/TimeGridSnap.h"
+#include "ui/TimelineRulerControls.h"
 #include "ui/InputMeterPairs.h"
 #include "ui/MeterPanelSource.h"
 #include "ui/ClipWaveform.h"
@@ -1233,6 +1235,175 @@ TEST_CASE ("clip edge snapping picks the nearest boundary within the threshold")
     const auto b = clipsnap::snapTimeToEdges (2.9, edges, 0.5);
     CHECK (a.time == doctest::Approx (b.time));
     CHECK (a.snapped == b.snapped);
+}
+
+//==============================================================================
+// Epic 8 phase 4 (E8-4.2): seconds-grid snap is pure, O(1), off by default, with
+// deterministic tie-breaks and an edge-wins rule; the hairline grid is hidden
+// below the readable spacing.
+TEST_CASE ("clip snap: grid is off by default and steps are validated")
+{
+    using namespace rrs::timesnap;
+
+    CHECK_FALSE (defaultEnabled);
+    CHECK (defaultSeconds == doctest::Approx (0.25));
+
+    // Off means the effective step is 0; edge snapping stays untouched.
+    CHECK (stepForSetting (false, 0.25) == 0.0);
+    CHECK (stepForSetting (true, 0.25) == doctest::Approx (0.25));
+    CHECK (stepForSetting (true, 0.1) == doctest::Approx (0.1));
+    CHECK (stepForSetting (true, 1.0) == doctest::Approx (1.0));
+
+    // An invalid step falls back to the default.
+    CHECK (stepForSetting (true, 0.5) == doctest::Approx (0.25));
+    CHECK (stepForSetting (true, 0.0) == doctest::Approx (0.25));
+    CHECK (stepForSetting (true, -1.0) == doctest::Approx (0.25));
+
+    // Persisted text: only 0.1 / 0.25 / 1; missing/garbled/"off" -> default 0.25.
+    CHECK (stepFromSetting ("0.1") == doctest::Approx (0.1));
+    CHECK (stepFromSetting ("0.25") == doctest::Approx (0.25));
+    CHECK (stepFromSetting ("1") == doctest::Approx (1.0));
+    CHECK (stepFromSetting ("") == doctest::Approx (0.25));
+    CHECK (stepFromSetting ("off") == doctest::Approx (0.25));
+    CHECK (stepFromSetting ("0.5") == doctest::Approx (0.25));
+    CHECK (stepFromSetting ("garbage") == doctest::Approx (0.25));
+    CHECK (juce::String (stepSettingName (0.1)) == "0.1");
+    CHECK (juce::String (stepSettingName (0.25)) == "0.25");
+    CHECK (juce::String (stepSettingName (1.0)) == "1");
+
+    // Grid off: the combined snap leaves the candidate alone when no edge is near.
+    const auto off = snapTime (1.37, 0.0, {}, 0.1);
+    CHECK_FALSE (off.snapped);
+    CHECK (off.time == doctest::Approx (1.37));
+
+    // ... but edges still pull (edge snap is always on, grid or not).
+    const auto edgeOnly = snapTime (1.88, 0.0, { 1.9 }, 0.1);
+    CHECK (edgeOnly.snapped);
+    CHECK (edgeOnly.edge);
+    CHECK (edgeOnly.time == doctest::Approx (1.9));
+}
+
+TEST_CASE ("clip snap: 0.25 s snaps to nearest with deterministic ties")
+{
+    using namespace rrs::timesnap;
+
+    CHECK (nearestGrid (0.0, 0.25) == doctest::Approx (0.0));
+    CHECK (nearestGrid (1.06, 0.25) == doctest::Approx (1.0));
+    CHECK (nearestGrid (1.2, 0.25) == doctest::Approx (1.25));
+    CHECK (nearestGrid (2.6, 0.25) == doctest::Approx (2.5));
+    CHECK (nearestGrid (3.9, 0.25) == doctest::Approx (4.0));
+
+    // Exact half-way rounds UP (to the later line), in both positions.
+    CHECK (nearestGrid (1.125, 0.25) == doctest::Approx (1.25));
+    CHECK (nearestGrid (1.375, 0.25) == doctest::Approx (1.5));
+    CHECK (nearestGrid (0.125, 0.25) == doctest::Approx (0.25));
+    CHECK (nearestGrid (0.625, 0.25) == doctest::Approx (0.75));
+
+    // 0.1 s and 1 s steps (O(1): no iteration over the session length).
+    CHECK (nearestGrid (0.36, 0.1) == doctest::Approx (0.4));
+    CHECK (nearestGrid (0.04, 0.1) == doctest::Approx (0.0));
+    CHECK (nearestGrid (2.6, 1.0) == doctest::Approx (3.0));
+    CHECK (nearestGrid (2.4, 1.0) == doctest::Approx (2.0));
+
+    // The grid applies to a move/trim candidate through `snapTime` too.
+    const auto gridOnly = snapTime (1.37, 0.25, {}, 0.05);
+    CHECK (gridOnly.snapped);
+    CHECK_FALSE (gridOnly.edge);
+    CHECK (gridOnly.time == doctest::Approx (1.25));
+
+    // Non-finite / non-positive inputs are safe.
+    CHECK (nearestGrid (1.0, 0.0) == doctest::Approx (1.0));
+    CHECK (nearestGrid (1.0, -0.25) == doctest::Approx (1.0));
+}
+
+TEST_CASE ("clip snap: edge wins when closer than grid")
+{
+    using namespace rrs::timesnap;
+
+    // Candidate 1.97: grid 0.25 -> 2.0 (0.03 away); edge 1.99 is closer (0.02).
+    const auto edgeWins = snapTime (1.97, 0.25, { 1.99 }, 0.1);
+    CHECK (edgeWins.snapped);
+    CHECK (edgeWins.edge);
+    CHECK (edgeWins.time == doctest::Approx (1.99));
+
+    // Same candidate, the grid is closer than the edge -> the grid wins.
+    const auto gridWins = snapTime (1.97, 0.25, { 2.07 }, 0.2);
+    CHECK (gridWins.snapped);
+    CHECK_FALSE (gridWins.edge);
+    CHECK (gridWins.time == doctest::Approx (2.0));
+
+    // Equal distance: the edge wins deterministically (and keeps the historic
+    // "smaller time wins" edge tie-break inside edges).
+    const auto tie = snapTime (1.95, 0.25, { 1.90 }, 0.2);
+    CHECK (tie.edge);
+    CHECK (tie.time == doctest::Approx (1.90));
+
+    // An edge outside the threshold is ignored even with the grid on.
+    const auto farEdge = snapTime (1.30, 0.25, { 1.35 }, 0.02);
+    CHECK_FALSE (farEdge.edge);
+    CHECK (farEdge.time == doctest::Approx (1.25));
+
+    // Edge snap works with the grid off (always on).
+    const auto noGrid = snapTime (1.33, 0.0, { 1.35 }, 0.05);
+    CHECK (noGrid.edge);
+    CHECK (noGrid.time == doctest::Approx (1.35));
+}
+
+TEST_CASE ("clip snap: hairlines hidden below readable spacing")
+{
+    using namespace rrs::timesnap;
+
+    // 0.25 s at 24 px/s = 6 px between lines -> readable (at the threshold).
+    CHECK (hairlinesReadable (24.0, 0.25));
+    CHECK (hairlinesReadable (24.0, 0.25, 6.0));
+    // Below the threshold (5.75 px) -> hidden.
+    CHECK_FALSE (hairlinesReadable (23.0, 0.25));
+    // 0.1 s needs >= 60 px/s; 1 s needs >= 6 px/s.
+    CHECK_FALSE (hairlinesReadable (59.0, 0.1));
+    CHECK (hairlinesReadable (60.0, 0.1));
+    CHECK (hairlinesReadable (6.0, 1.0));
+    CHECK_FALSE (hairlinesReadable (5.0, 1.0));
+    // Degenerate inputs never show a grid.
+    CHECK_FALSE (hairlinesReadable (100.0, 0.0));
+    CHECK_FALSE (hairlinesReadable (0.0, 0.25));
+    CHECK_FALSE (hairlinesReadable (-10.0, 0.25));
+}
+
+//==============================================================================
+// Epic 8 phase 4 (E8-4.3): ruler controls geometry + RU chip/tooltip budgets.
+TEST_CASE ("timeline ruler: zoom buttons and snap chip fit inside the ruler")
+{
+    using namespace rrs::ruler_controls;
+
+    const juce::Rectangle<int> bounds { 0, 0, 628, 28 };
+    const auto l = layout (bounds);
+    REQUIRE (l.valid);
+    CHECK (bounds.contains (l.zoomOut));
+    CHECK (bounds.contains (l.fit));
+    CHECK (bounds.contains (l.zoomIn));
+    CHECK (bounds.contains (l.snap));
+    CHECK (l.zoomIn.getRight() == bounds.getRight() - rightInset);
+    CHECK (l.snap.getRight() < l.zoomOut.getX());
+    CHECK (l.zoomOut.getRight() < l.fit.getX());
+    CHECK (l.fit.getRight() < l.zoomIn.getX());
+    CHECK (l.zoomOut.getHeight() == buttonHeight);
+    CHECK (l.zoomIn.getCentreY() == bounds.getCentreY());
+
+    CHECK (hitTest (l, l.zoomOut.getCentre()) == Part::zoomOut);
+    CHECK (hitTest (l, l.fit.getCentre()) == Part::fit);
+    CHECK (hitTest (l, l.zoomIn.getCentre()) == Part::zoomIn);
+    CHECK (hitTest (l, l.snap.getCentre()) == Part::snap);
+    CHECK (hitTest (l, { 10, 4 }) == Part::none);
+    CHECK (clusterBounds (l).contains (l.zoomOut));
+    CHECK (clusterBounds (l).contains (l.snap));
+
+    // Narrow ruler: the zoom cluster still fits, the snap chip is omitted.
+    const auto narrow = layout ({ 0, 0, 104, 28 });
+    CHECK (narrow.valid);
+    CHECK (narrow.snap.isEmpty());
+    CHECK (hitTest (narrow, narrow.zoomIn.getCentre()) == Part::zoomIn);
+    CHECK_FALSE (layout ({ 0, 0, 90, 28 }).valid);
+
 }
 
 //==============================================================================
@@ -10615,6 +10786,108 @@ TEST_CASE ("Timeline view: the recording frame update keeps the span while the s
 }
 
 //==============================================================================
+// Epic 8 phase 4 (E8-4.1): follow auto-scroll only while the transport rolls.
+TEST_CASE ("timeline view: follow only runs while transport rolls")
+{
+    using namespace rrs::timeline_view;
+
+    CHECK_FALSE (shouldFollowTransport (false, false, true));
+    CHECK_FALSE (shouldFollowTransport (false, false, false));
+    CHECK (shouldFollowTransport (true, false, true));
+    CHECK (shouldFollowTransport (false, true, true));
+    CHECK_FALSE (shouldFollowTransport (true, false, false));
+    CHECK_FALSE (shouldFollowTransport (false, true, false));
+
+    const auto view = zoomAt (fitAll (600.0, true), 4.0, 100.0, 600.0);
+    REQUIRE (view.followPlayhead);
+
+    // Stopped: a head far right does nothing.
+    const auto stopped = followPlayheadIfRolling (view, false, false, 599.0, 600.0);
+    CHECK (stopped == view);
+
+    // Playing or recording: the window pans (span fixed).
+    const auto playing = followPlayheadIfRolling (view, true, false, 599.0, 600.0);
+    CHECK (playing.originSeconds > view.originSeconds);
+    CHECK (playing.spanSeconds == doctest::Approx (view.spanSeconds));
+
+    const auto recording = followPlayheadIfRolling (view, false, true, 599.0, 600.0);
+    CHECK (recording.originSeconds > view.originSeconds);
+    CHECK (recording.spanSeconds == doctest::Approx (view.spanSeconds));
+
+    // Follow flag off: neither playing nor recording moves the window.
+    auto noFollow = view;
+    noFollow.followPlayhead = false;
+    CHECK (followPlayheadIfRolling (noFollow, true, false, 599.0, 600.0) == noFollow);
+    CHECK (followPlayheadIfRolling (noFollow, false, true, 599.0, 600.0) == noFollow);
+}
+
+TEST_CASE ("timeline view: stopped seek does not pan")
+{
+    using namespace rrs::timeline_view;
+
+    // Zoomed-in view with follow ON (the default after a fit).
+    auto view = zoomAt (fitAll (600.0, true), 4.0, 100.0, 600.0);
+    REQUIRE (view.followPlayhead);
+
+    const auto originBefore = view.originSeconds;
+    const auto spanBefore = view.spanSeconds;
+
+    // Stopped seeks all over the session leave the window exactly where it was.
+    for (const double head : { 0.0, 50.0, 300.0, 599.0, 500.0 })
+    {
+        view = followPlayheadIfRolling (view, false, false, head, 600.0);
+        CHECK (view.originSeconds == doctest::Approx (originBefore));
+        CHECK (view.spanSeconds == doctest::Approx (spanBefore));
+        CHECK (view.followPlayhead);
+    }
+
+    // Pressing play with the head near the right edge pans again.
+    const auto rolling = followPlayheadIfRolling (view, true, false, 599.0, 600.0);
+    CHECK (rolling.originSeconds > originBefore);
+    CHECK (rolling.spanSeconds == doctest::Approx (spanBefore));
+}
+
+TEST_CASE ("Timeline view: ruler zoom buttons stop at the view limits and detect fit")
+{
+    using namespace rrs::timeline_view;
+
+    CHECK (zoomButtonStep == doctest::Approx (1.25));
+
+    const auto fitted = fitAll (600.0, false);
+    CHECK (isFitView (fitted, 600.0));
+    CHECK (isFitView (clamp (fitted, 600.0), 600.0));
+    CHECK (canZoomIn (fitted, 600.0));
+
+    // Zoom out with the button step until it stops at maxSpanSeconds.
+    auto out = fitted;
+    for (int i = 0; i < 200; ++i)
+        out = zoomAt (out, 1.0 / zoomButtonStep, 300.0, 600.0);
+    CHECK (out.spanSeconds == doctest::Approx (maxSpanSeconds (600.0)));
+    CHECK_FALSE (canZoomOut (out, 600.0));
+
+    // Zoom in until the 1 s floor.
+    auto in = fitted;
+    for (int i = 0; i < 200; ++i)
+        in = zoomAt (in, zoomButtonStep, 300.0, 600.0);
+    CHECK (in.spanSeconds == doctest::Approx (minViewSpanSeconds));
+    CHECK_FALSE (canZoomIn (in, 600.0));
+    CHECK_FALSE (isFitView (in, 600.0));
+
+    // A 56-minute concert still fits (explicit exception to any 4 px/s floor).
+    constexpr double longSession = 56.0 * 60.0;
+    const auto longFit = clamp (fitAll (longSession, false), longSession);
+    CHECK (isFitView (longFit, longSession));
+    CHECK (longFit.spanSeconds == doctest::Approx (longSession));
+    CHECK (canZoomIn (longFit, longSession));
+
+    // Pixel-rate helper for the range verification (usable ruler width passed in).
+    CHECK (pixelsPerSecond (longFit.spanSeconds, 1000) == doctest::Approx (1000.0 / 3360.0));
+    CHECK (pixelsPerSecond (minViewSpanSeconds, 1000) == doctest::Approx (1000.0));
+    CHECK (pixelsPerSecond (0.0, 1000) == 0.0);
+    CHECK (pixelsPerSecond (60.0, 0) == 0.0);
+}
+
+//==============================================================================
 // M8: the monitor limiter must NOT raise quiet material (the old juce limiter's
 // makeup added ~+3.75 dB). -30 dBFS in -> -30 dBFS out (+/-0.5 dB).
 TEST_CASE ("monitor limiter leaves below-ceiling material at unity (no makeup)")
@@ -13791,6 +14064,24 @@ TEST_CASE ("ui text: RU strings stay within fixed-slot budgets")
 
     // Status row is 22 px tall; the 12 px UI font fits with room to spare.
     CHECK (brand::uiRegular (12.0f).getHeight() <= 22.0f);
+
+    // Epic 8 phase 4: ruler labels fit the snap chip (text + 8 px padding) and
+    // the tooltips stay within the 360 px tooltip budget at 12 px UI font.
+    for (const auto key : { TextKey::Timeline_FitButton, TextKey::Timeline_SnapChipOff,
+                            TextKey::Timeline_SnapChipTenth, TextKey::Timeline_SnapChipQuarter,
+                            TextKey::Timeline_SnapChipSecond })
+    {
+        INFO ("ruler label " << (int) key << " " << tr (key).toStdString());
+        CHECK (textWidth (brand::uiMedium (10.0f), tr (key))
+               <= (double) ruler_controls::snapChipWidth - 8.0);
+    }
+
+    for (const auto key : { TextKey::Timeline_ZoomOutTip, TextKey::Timeline_ZoomInTip,
+                            TextKey::Timeline_ZoomFitTip, TextKey::Timeline_SnapTooltip })
+    {
+        INFO ("ruler tooltip " << (int) key << " " << tr (key).toStdString());
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (key)) <= 360.0);
+    }
 
     // Guidance: labels fit the 150 px parameter label column and hints stay at
     // most two lines in the panel's right column (360 px per line budget).

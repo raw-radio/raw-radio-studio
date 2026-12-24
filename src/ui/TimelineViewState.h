@@ -14,6 +14,10 @@
 //     time pan — including a plain horizontal swipe — vertical lane scroll, or
 //     nothing at all), so the mouse handler stays a switch,
 //   * `followPlayhead()` pans only when the head leaves the visible window,
+//   * `shouldFollowTransport()` / `followPlayheadIfRolling()` gate that follow to a
+//     ROLLING transport (playing or recording): a stopped seek never pans (E8-4.1),
+//   * `canZoomIn()` / `canZoomOut()` / `isFitView()` drive the ruler `[-][Fit][+]`
+//     buttons (E8-4.3),
 //   * `clamp()` enforces sane bounds (min span, no negative origin, a little
 //     empty space past the end so the last clip is not glued to the edge).
 //
@@ -47,15 +51,33 @@ namespace rrs::timeline_view
         }
     };
 
+    /** The span of the explicit "Fit" view (the historic whole-session fit). */
+    inline double fitSpanSeconds (double sessionLengthSeconds) noexcept
+    {
+        return juce::jlimit (minViewSpanSeconds, maxViewSpanSeconds,
+                             std::max (sessionLengthSeconds, 10.0));
+    }
+
     /** Whole-session view, with the historical 10 s floor (see Session). */
     inline ViewState fitAll (double sessionLengthSeconds, bool follow = false) noexcept
     {
         ViewState view;
         view.originSeconds = 0.0;
-        view.spanSeconds = juce::jlimit (minViewSpanSeconds, maxViewSpanSeconds,
-                                         std::max (sessionLengthSeconds, 10.0));
+        view.spanSeconds = fitSpanSeconds (sessionLengthSeconds);
         view.followPlayhead = follow;
         return view;
+    }
+
+    /** Ruler zoom buttons zoom by 1.25x per click (UX §7.2; the keyboard +/- keeps
+        its historic 1.5x step). */
+    inline constexpr double zoomButtonStep = 1.25;
+
+    /** The widest span `clamp` allows: the session + the end padding, capped at the
+        6 h hardware ceiling. */
+    inline double maxSpanSeconds (double sessionLengthSeconds) noexcept
+    {
+        const auto contentEnd = std::max (sessionLengthSeconds, 10.0) * (1.0 + endPaddingFraction);
+        return juce::jmin (maxViewSpanSeconds, contentEnd);
     }
 
     /** Keeps the window inside `[0, contentEnd]` with a little padding.
@@ -78,6 +100,40 @@ namespace rrs::timeline_view
         view.originSeconds = juce::jlimit (0.0, juce::jmax (0.0, contentEnd - span),
                                            view.originSeconds);
         return view;
+    }
+
+    /** Smallest span difference that counts as a real zoom change. */
+    inline constexpr double viewLimitEpsilon = 1.0e-9;
+
+    /** Ruler `[+]` enabled: the view can still get narrower. */
+    inline bool canZoomIn (const ViewState& view, double sessionLengthSeconds) noexcept
+    {
+        return clamp (view, sessionLengthSeconds).spanSeconds
+               > minViewSpanSeconds + viewLimitEpsilon;
+    }
+
+    /** Ruler `[-]` enabled: the view can still get wider (up to `maxSpanSeconds`). */
+    inline bool canZoomOut (const ViewState& view, double sessionLengthSeconds) noexcept
+    {
+        return clamp (view, sessionLengthSeconds).spanSeconds
+               < maxSpanSeconds (sessionLengthSeconds) - viewLimitEpsilon;
+    }
+
+    /** True when the view is the explicit whole-session fit (origin 0, fit span). */
+    inline bool isFitView (const ViewState& view, double sessionLengthSeconds) noexcept
+    {
+        const auto clamped = clamp (view, sessionLengthSeconds);
+        return std::abs (clamped.originSeconds) <= 1.0e-6
+            && std::abs (clamped.spanSeconds - fitSpanSeconds (sessionLengthSeconds)) <= 1.0e-6;
+    }
+
+    /** Screen pixels per second for a drawn width (ruler usable width). */
+    inline double pixelsPerSecond (double spanSeconds, int widthPx) noexcept
+    {
+        if (! (spanSeconds > 0.0) || widthPx <= 0)
+            return 0.0;
+
+        return (double) widthPx / spanSeconds;
     }
 
     /** Zooms by `factor` (> 1 zooms in) keeping `anchorSeconds` under the same x. */
@@ -257,6 +313,30 @@ namespace rrs::timeline_view
             view.originSeconds = playheadSeconds - view.spanSeconds + margin;
 
         return clamp (view, sessionLengthSeconds);
+    }
+
+    /** Epic 8 phase 4 (E8-4.1): follow is an AUTO-SCROLL for a rolling transport.
+        The window follows the playhead only while the transport plays or records; a
+        stopped seek, or dragging the playhead with the transport stopped, must leave
+        the view where the operator put it. `followFlag` is the user's `F` toggle. */
+    inline bool shouldFollowTransport (bool isPlaying, bool isRecording,
+                                       bool followFlag) noexcept
+    {
+        return followFlag && (isPlaying || isRecording);
+    }
+
+    /** Applies `followPlayhead` only while the transport rolls (`shouldFollowTransport`).
+        While a take records the caller's take tracker still owns the continuous pan;
+        this gate only stops the STOPPED view from chasing a seek. */
+    inline ViewState followPlayheadIfRolling (ViewState view, bool isPlaying,
+                                              bool isRecording, double playheadSeconds,
+                                              double sessionLengthSeconds,
+                                              double marginFraction = 0.15) noexcept
+    {
+        if (! shouldFollowTransport (isPlaying, isRecording, view.followPlayhead))
+            return view;
+
+        return followPlayhead (view, playheadSeconds, sessionLengthSeconds, marginFraction);
     }
 
     /** Per-frame update used by the arrangement: the first frame fits once, every

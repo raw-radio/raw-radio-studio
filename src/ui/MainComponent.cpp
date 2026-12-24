@@ -18,6 +18,7 @@
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 #include "ui/ClipSnap.h"
+#include "ui/TimeGridSnap.h"
 #include "ui/ClipWaveformDraw.h"
 #include "ui/DevicePanelLayout.h"
 #include "ui/HotkeyGate.h"
@@ -201,6 +202,19 @@ namespace rrs
         mixerTabButton.onClick = [this] { setBottomPanel (false); };
         inputsTabButton.onClick = [this] { setBottomPanel (true); };
         addAndMakeVisible (timeline);
+        // Epic 8 phase 4: the ruler's right-cluster controls drive the ONE view
+        // state (`timelineView`) / snap state through the same helpers as the
+        // keyboard, so buttons and hotkeys can never disagree.
+        timeline.onZoomIn = [this] { timelineZoomIn(); };
+        timeline.onZoomOut = [this] { timelineZoomOut(); };
+        timeline.onZoomFit = [this] { timelineFit(); };
+        timeline.onSnapClicked = [this] (bool showMenu, juce::Point<int> screenPosition)
+        {
+            if (showMenu)
+                showTimeSnapMenu (screenPosition);
+            else
+                cycleTimeSnap();
+        };
         addAndMakeVisible (transportLabel);
         addAndMakeVisible (statusLabel);
         addAndMakeVisible (selectionLabel);
@@ -3505,6 +3519,145 @@ namespace rrs
                                + timelinePersistDelayMs;
     }
 
+    //==============================================================================
+    // Epic 8 phase 4: ruler controls, time snap (E8-4.2/E8-4.3)
+    void MainComponent::persistTimeSnap()
+    {
+        if (settings == nullptr)
+            return;
+
+        settings->setValue ("ui.timeSnapEnabled", timeSnapEnabled);
+        settings->setValue ("ui.timeSnapSeconds",
+                           timesnap::stepSettingName (timeSnapSeconds));
+        settings->saveIfNeeded();
+    }
+
+    void MainComponent::setTimeSnap (bool enabled, double seconds)
+    {
+        const double valid = timesnap::validStepOr (seconds);
+
+        if (enabled == timeSnapEnabled
+            && std::abs (valid - timeSnapSeconds) <= 1.0e-9)
+            return;
+
+        timeSnapEnabled = enabled;
+        timeSnapSeconds = valid;
+        persistTimeSnap();
+        pushTimelineControls();
+        timeline.repaint();
+        repaint();
+
+        if (timeSnapEnabled)
+            showStatus (tr (TextKey::Timeline_SnapStatusOn,
+                            { { "s", juce::String (timesnap::stepSettingName (timeSnapSeconds)) } }));
+        else
+            showStatus (tr (TextKey::Timeline_SnapStatusOff));
+    }
+
+    void MainComponent::cycleTimeSnap()
+    {
+        if (! timeSnapEnabled)
+            setTimeSnap (true, 0.1);
+        else if (std::abs (timeSnapSeconds - 0.1) <= 1.0e-9)
+            setTimeSnap (true, 0.25);
+        else if (std::abs (timeSnapSeconds - 0.25) <= 1.0e-9)
+            setTimeSnap (true, 1.0);
+        else
+            setTimeSnap (false, timeSnapSeconds);
+    }
+
+    void MainComponent::showTimeSnapMenu (juce::Point<int> screenPosition)
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader (tr (TextKey::Timeline_SnapMenuHeader));
+        menu.addItem (1, tr (TextKey::Timeline_SnapOptionOff), true, ! timeSnapEnabled);
+        menu.addSeparator();
+        menu.addItem (2, tr (TextKey::Timeline_SnapOptionTenth), true,
+                      timeSnapEnabled && std::abs (timeSnapSeconds - 0.1) <= 1.0e-9);
+        menu.addItem (3, tr (TextKey::Timeline_SnapOptionQuarter), true,
+                      timeSnapEnabled && std::abs (timeSnapSeconds - 0.25) <= 1.0e-9);
+        menu.addItem (4, tr (TextKey::Timeline_SnapOptionSecond), true,
+                      timeSnapEnabled && std::abs (timeSnapSeconds - 1.0) <= 1.0e-9);
+
+        juce::Component::SafePointer<MainComponent> safe (this);
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (
+                                juce::Rectangle<int> (screenPosition.x, screenPosition.y, 1, 1)),
+                            [safe] (int result)
+                            {
+                                auto* self = safe.getComponent();
+
+                                if (self == nullptr || result == 0)
+                                    return;
+
+                                if (result == 1)
+                                    self->setTimeSnap (false, self->timeSnapSeconds);
+                                else if (result == 2)
+                                    self->setTimeSnap (true, 0.1);
+                                else if (result == 3)
+                                    self->setTimeSnap (true, 0.25);
+                                else if (result == 4)
+                                    self->setTimeSnap (true, 1.0);
+                            });
+    }
+
+    void MainComponent::pushTimelineControls()
+    {
+        const auto length = session.getTimelineLengthSeconds();
+        const auto view = timeline_view::clamp (timelineView, length);
+
+        timeline.setControls ({ timeline_view::canZoomIn (view, length),
+                                timeline_view::canZoomOut (view, length),
+                                timeline_view::isFitView (view, length),
+                                timeSnapEnabled, timeSnapSeconds });
+    }
+
+    double MainComponent::timelineButtonAnchor() const
+    {
+        const auto length = session.getTimelineLengthSeconds();
+        const auto view = timeline_view::clamp (timelineView, length);
+        const auto head = session.getPositionSeconds();
+
+        if (head >= view.originSeconds && head <= view.originSeconds + view.spanSeconds)
+            return head;
+
+        return view.originSeconds + view.spanSeconds * 0.5;
+    }
+
+    void MainComponent::zoomTimelineBy (double factor, double anchorSeconds)
+    {
+        if (session.getEdit() == nullptr || ! (factor > 0.0))
+            return;
+
+        timelineView = timeline_view::zoomAt (timelineView, factor, anchorSeconds,
+                                              session.getTimelineLengthSeconds());
+        timelineViewInitialised = true;
+        noteUserTimelineViewChange();
+        pushTimelineControls();
+        repaint();
+    }
+
+    void MainComponent::timelineZoomIn()
+    {
+        zoomTimelineBy (timeline_view::zoomButtonStep, timelineButtonAnchor());
+    }
+
+    void MainComponent::timelineZoomOut()
+    {
+        zoomTimelineBy (1.0 / timeline_view::zoomButtonStep, timelineButtonAnchor());
+    }
+
+    void MainComponent::timelineFit()
+    {
+        timelineView = timeline_view::fitAll (session.getTimelineLengthSeconds(),
+                                              timelineView.followPlayhead);
+        timelineViewInitialised = true;
+        noteUserTimelineViewChange();
+        pushTimelineControls();
+        repaint();
+        showStatus (tr (TextKey::Main_TimelineFit));
+    }
+
     void MainComponent::saveSettings()
     {
         if (settings != nullptr && session.getEditFile() != juce::File())
@@ -4142,6 +4295,9 @@ namespace rrs
         settings->setValue ("ui.waveformScale", clipwave::waveformScaleToString (waveformScale));
         settings->setValue ("ui.waveformNormalise",
                            clipwave::waveformNormaliseToString (waveformNormalise));
+        settings->setValue ("ui.timeSnapEnabled", timeSnapEnabled);
+        settings->setValue ("ui.timeSnapSeconds",
+                           timesnap::stepSettingName (timeSnapSeconds));
         settings->setValue (autolane::laneOpenSettingKey, automationLaneOpen);
         settings->setValue (autolane::masterLaneOpenSettingKey, automationMasterLaneOpen);
         settings->setValue (autolane::paramSettingKey,
@@ -4212,6 +4368,13 @@ namespace rrs
         waveformScale = clipwave::waveformScaleFromString (settings->getValue ("ui.waveformScale"));
         waveformNormalise = clipwave::waveformNormaliseFromString (
             settings->getValue ("ui.waveformNormalise"));
+
+        // Epic 8 phase 4 (E8-4.2b): time snap is OFF by default; the step is
+        // validated on read (0.1 / 0.25 / 1 s; anything else -> default 0.25).
+        timeSnapEnabled = settings->getBoolValue ("ui.timeSnapEnabled",
+                                                  timesnap::defaultEnabled);
+        timeSnapSeconds = timesnap::stepFromSetting (
+            settings->getValue ("ui.timeSnapSeconds").toStdString());
 
         // C3/P0-2: the FX window remembers its geometry (ui.fxWindowX/Y/Width/Height);
         // old files without x/y centre the saved size; garbage falls back to
@@ -5325,6 +5488,47 @@ namespace rrs
                 g.setColour (brand::textSecondary);
                 g.setFont (brand::uiRegular (13.0f));
                 g.drawText (tr (TextKey::Main_NoSessionLoaded), lanes, juce::Justification::centred);
+            }
+
+            // Epic 8 phase 4 (E8-4.2b): seconds-grid hairlines. O(1) step from
+            // TimeGridSnap, drawn only when the step is readable at this zoom and
+            // hidden while an Alt drag bypasses snapping (UX §7.4). Bounded by the
+            // readability threshold (~one line per >= 6 px), allocation-free.
+            if (session.getEdit() != nullptr && timeSnapEnabled
+                && trackTimelineArea.getWidth() > 0
+                && ! (clipDragActive && clipDragSnapBypassed))
+            {
+                const auto usablePx = juce::jmax (1, trackTimelineArea.getWidth()
+                                                         - 2 * Timeline::hInset);
+                const auto pxPerSec = window.spanSeconds > 0.0
+                                          ? (double) usablePx / window.spanSeconds
+                                          : 0.0;
+
+                if (timesnap::hairlinesReadable (pxPerSec, timeSnapSeconds))
+                {
+                    const auto step = timeSnapSeconds;
+                    const auto end = window.originSeconds + window.spanSeconds;
+                    const auto firstIndex = (long long) std::ceil (
+                        juce::jmax (0.0, window.originSeconds) / step - 1.0e-9);
+                    const auto lastIndex = (long long) std::floor (end / step + 1.0e-9);
+                    const auto gridTop = (float) trackLaneArea.getY() + 2.0f;
+                    const auto gridBottom = (float) trackLaneArea.getBottom() - 2.0f;
+
+                    g.setColour (brand::border.withAlpha (0.55f));
+
+                    for (long long i = firstIndex; i <= lastIndex; ++i)
+                    {
+                        const auto t = (double) i * step;
+
+                        if (t < window.originSeconds - 1.0e-9)
+                            continue;
+
+                        const auto x = (float) Timeline::xForTime (t, window,
+                                                                   trackTimelineArea);
+                        g.fillRect (juce::Rectangle<float> (x, gridTop, 1.0f,
+                                                            gridBottom - gridTop));
+                    }
+                }
             }
 
             // P2-1d: automation lanes (cached state only; the 64 px row under the
@@ -7714,9 +7918,13 @@ namespace rrs
         const bool userEditedView = timelineViewUserEdited;
         timelineViewUserEdited = false;
 
+        // E8-4.1: follow is AUTO-SCROLL for a rolling transport. A stopped seek / a
+        // drag of the playhead with the transport stopped leaves the view where the
+        // operator put it; the take tracker below keeps its own continuous pan.
         if (! userEditedView)
-            timelineView = timeline_view::followPlayhead (timelineView,
-                                                          session.getPositionSeconds(), length);
+            timelineView = timeline_view::followPlayheadIfRolling (
+                timelineView, session.isPlaying(), session.isRecording(),
+                session.getPositionSeconds(), length);
 
         // JIT (owner: "waves tremble / the content squeezes while recording"): the
         // span is a USER setting (R3), and growing the session while a take rolls
@@ -7772,6 +7980,9 @@ namespace rrs
             timelineWindow = timeline_view::panToKeepVisible (timelineWindow, dragWindowSpan,
                                                               dragPreviewEnd, margin);
         }
+
+        // The ruler's `[-][Fit][+]` / snap chip mirror the same view state.
+        pushTimelineControls();
     }
 
     juce::Rectangle<int> MainComponent::clipRectFor (int trackIndex, const Session::ClipInfo& info) const
@@ -8380,6 +8591,7 @@ namespace rrs
 
         clipDragActive = false;
         snapActive = false;
+        clipDragSnapBypassed = false;
         const auto mode = clipDragMode;
         clipDragMode = ClipDragMode::none;
 
@@ -8458,14 +8670,11 @@ namespace rrs
                     edges.push_back (clip.endSeconds);
                 }
 
-        // Session start, the playhead and a whole-second grid are snap anchors.
+        // Session start and the playhead are snap anchors too. The seconds GRID is
+        // no longer an edge list: TimeGridSnap.h snaps to the nearest grid line in
+        // O(1) (the old whole-second loop was O(length) on every drag event).
         edges.push_back (0.0);
         edges.push_back (session.getPositionSeconds());
-
-        const auto length = session.getTimelineLengthSeconds();
-
-        for (double t = 1.0; t < length; t += 1.0)
-            edges.push_back (t);
 
         return edges;
     }
@@ -8715,6 +8924,7 @@ namespace rrs
                 dragPreviewFadeOut = info.fadeOutSeconds;
                 clipDragActive = true;
                 snapActive = false;
+                clipDragSnapBypassed = false;
                 clipDragMode = zoneForPoint (index, info, e.getPosition());
 
                 return;
@@ -8817,10 +9027,13 @@ namespace rrs
                          + (clipDragMode == ClipDragMode::move ? dragAutoScrollSeconds : 0.0);
         constexpr double minLen = 0.01;
 
-        // Snap is on by default; holding Alt bypasses it for one drag so clips can
-        // be placed free of the grid (documented in docs/USAGE*.md).
+        // Edge snap is always on and the seconds grid (E8-4.2, off by default) is
+        // quantised in O(1) by `timesnap::snapTime`; an edge closer than the grid
+        // wins. Holding Alt bypasses BOTH for one drag (documented in USAGE*.md).
         const bool snapping = ! e.mods.isAltDown();
+        clipDragSnapBypassed = ! snapping;
         const auto threshold = snapping ? snapThresholdSeconds() : 0.0;
+        const auto gridStep = snapping ? timeSnapStepSeconds() : 0.0;
         const auto edges = snapping ? snapEdgesFor (dragTrackIndex, dragClipIndex)
                                     : std::vector<double> {};
 
@@ -8842,11 +9055,13 @@ namespace rrs
 
                 if (snapping)
                 {
-                    const auto startSnap = clipsnap::snapTimeToEdges (dragPreviewStart, edges, threshold);
+                    const auto startSnap = timesnap::snapTime (dragPreviewStart, gridStep,
+                                                               edges, threshold);
 
                     // The trailing edge is a snap candidate too; an end-snap that
                     // would push the start before 0 is rejected.
-                    const auto endSnap = clipsnap::snapTimeToEdges (dragPreviewEnd, edges, threshold);
+                    const auto endSnap = timesnap::snapTime (dragPreviewEnd, gridStep,
+                                                             edges, threshold);
                     const bool endUsable = endSnap.snapped && endSnap.time - clipLength >= 0.0;
 
                     const auto startCorrection = startSnap.snapped
@@ -8883,7 +9098,8 @@ namespace rrs
 
                 if (snapping)
                 {
-                    const auto snap = clipsnap::snapTimeToEdges (dragPreviewStart, edges, threshold);
+                    const auto snap = timesnap::snapTime (dragPreviewStart, gridStep,
+                                                           edges, threshold);
 
                     // Never let a snap collapse the clip past the minimum length.
                     if (snap.snapped && snap.time <= dragOriginalEnd - minLen)
@@ -8903,7 +9119,8 @@ namespace rrs
 
                 if (snapping)
                 {
-                    const auto snap = clipsnap::snapTimeToEdges (dragPreviewEnd, edges, threshold);
+                    const auto snap = timesnap::snapTime (dragPreviewEnd, gridStep,
+                                                           edges, threshold);
 
                     if (snap.snapped && snap.time >= dragOriginalStart + minLen)
                     {
@@ -9152,12 +9369,7 @@ namespace rrs
             if (isRepeat (code))
                 return true;
 
-            const auto anchor = session.getPositionSeconds();
-            timelineView = timeline_view::zoomAt (timelineView, 1.5, anchor,
-                                                  session.getTimelineLengthSeconds());
-            timelineViewInitialised = true;
-            noteUserTimelineViewChange();
-            repaint();
+            zoomTimelineBy (1.5, session.getPositionSeconds());
             return true;
         }
         else if (code == '-' || code == '_' || code == juce::KeyPress::numberPadSubtract)
@@ -9165,12 +9377,7 @@ namespace rrs
             if (isRepeat (code))
                 return true;
 
-            const auto anchor = session.getPositionSeconds();
-            timelineView = timeline_view::zoomAt (timelineView, 1.0 / 1.5, anchor,
-                                                  session.getTimelineLengthSeconds());
-            timelineViewInitialised = true;
-            noteUserTimelineViewChange();
-            repaint();
+            zoomTimelineBy (1.0 / 1.5, session.getPositionSeconds());
             return true;
         }
         else if (code == juce::KeyPress::homeKey
@@ -9179,12 +9386,7 @@ namespace rrs
             if (isRepeat (code))
                 return true;
 
-            timelineView = timeline_view::fitAll (session.getTimelineLengthSeconds(),
-                                                  timelineView.followPlayhead);
-            timelineViewInitialised = true;
-            noteUserTimelineViewChange();
-            repaint();
-            showStatus (tr (TextKey::Main_TimelineFit));
+            timelineFit();
             return true;
         }
         else if (code == 'Z')
@@ -10123,7 +10325,23 @@ namespace rrs
         if (! selectedClipExists())
             return;
 
-        const auto playhead = session.getPositionSeconds();
+        const auto info = selectedClipInfo();
+        const auto rawPlayhead = session.getPositionSeconds();
+        auto playhead = rawPlayhead;
+
+        // E8-4.2b: a split respects the seconds grid when it is on (Alt bypasses,
+        // like the drag snap). The snapped time must stay strictly inside the clip;
+        // otherwise the raw playhead is used (a split at the edge is refused by the
+        // session anyway).
+        const bool bypass = juce::ModifierKeys::getCurrentModifiersRealtime().isAltDown();
+
+        if (! bypass && timeSnapEnabled)
+        {
+            const auto snapped = timesnap::nearestGrid (rawPlayhead, timeSnapSeconds);
+
+            if (snapped > info.startSeconds + 1.0e-6 && snapped < info.endSeconds - 1.0e-6)
+                playhead = snapped;
+        }
 
         if (! session.splitClip (selectedTrackIndex, selectedClipIndex, playhead))
             showStatus (session.getLastError().isNotEmpty()

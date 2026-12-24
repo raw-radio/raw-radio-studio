@@ -5637,6 +5637,98 @@ TEST_CASE ("timeline: a marker is drawn at the shared window's x")
 }
 
 //==============================================================================
+// Epic 8 phase 4 (E8-4.3): the ruler's painted `[-][Fit][+]` + snap chip hit-test
+// through the pure geometry, invoke MainComponent's callbacks and NEVER seek; a
+// click outside them keeps the historic ruler seek. A disabled button consumes the
+// click without invoking anything (and without seeking).
+TEST_CASE ("timeline: ruler zoom buttons invoke callbacks and never seek")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-ruler-controls");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("RulerControls.tracktionedit")));
+    session.setPositionSeconds (2.0);
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    timeline.setWindow ({ 0.0, 30.0 });
+    timeline.setEnabled (true);
+
+    int zoomIns = 0;
+    int zoomOuts = 0;
+    int fits = 0;
+    int snaps = 0;
+    bool lastSnapWasMenu = false;
+
+    timeline.onZoomIn = [&] { ++zoomIns; };
+    timeline.onZoomOut = [&] { ++zoomOuts; };
+    timeline.onZoomFit = [&] { ++fits; };
+    timeline.onSnapClicked = [&] (bool showMenu, juce::Point<int>)
+    {
+        ++snaps;
+        lastSnapWasMenu = showMenu;
+    };
+
+    timeline.setControls ({ true, true, true, false, 0.25 });
+
+    const auto layout = rrs::ruler_controls::layout (timeline.getLocalBounds());
+    REQUIRE (layout.valid);
+    REQUIRE (! layout.snap.isEmpty());
+
+    auto mouse = [&timeline] (juce::Point<int> position, juce::ModifierKeys mods, bool dragged)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                 position.toFloat(), mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &timeline, &timeline, juce::Time::getCurrentTime(),
+                                 position.toFloat(), juce::Time::getCurrentTime(), 1, dragged);
+    };
+
+    auto click = [&] (juce::Point<int> position, juce::ModifierKeys mods = {})
+    {
+        timeline.mouseDown (mouse (position, mods, false));
+        timeline.mouseUp (mouse (position, mods, false));
+    };
+
+    const auto startPosition = session.getPositionSeconds();
+
+    click (layout.zoomIn.getCentre());
+    CHECK (zoomIns == 1);
+    click (layout.zoomOut.getCentre());
+    CHECK (zoomOuts == 1);
+    click (layout.fit.getCentre());
+    CHECK (fits == 1);
+    click (layout.snap.getCentre());
+    CHECK (snaps == 1);
+    CHECK_FALSE (lastSnapWasMenu);
+    click (layout.snap.getCentre(),
+           juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier));
+    CHECK (snaps == 2);
+    CHECK (lastSnapWasMenu);
+
+    // None of the control clicks sought (the playhead stays at 2.0 s).
+    CHECK (session.getPositionSeconds() == doctest::Approx (startPosition));
+
+    // Disabled zoom buttons: no callback, no seek.
+    timeline.setControls ({ false, false, false, true, 1.0 });
+    click (layout.zoomIn.getCentre());
+    click (layout.zoomOut.getCentre());
+    CHECK (zoomIns == 1);
+    CHECK (zoomOuts == 1);
+    CHECK (session.getPositionSeconds() == doctest::Approx (startPosition));
+
+    // The painted controls render without crashing (snapshot valid).
+    const auto image = timeline.createComponentSnapshot (timeline.getLocalBounds(), true);
+    REQUIRE (image.isValid());
+
+    // A click to the LEFT of the cluster keeps the existing seek gesture.
+    click ({ layout.snap.getX() - 30, 14 });
+    CHECK (session.getPositionSeconds() != doctest::Approx (startPosition));
+}
+
+//==============================================================================
 // Inputs rows: renaming in place. The ROLE is cm data (sanitised, unique, locked in a
 // concert session); the MODEL track name is a label plus the FUTURE take file names —
 // nothing already recorded is renamed.

@@ -48,6 +48,7 @@
 #include "ui/PluginBrowser.h"
 #include "ui/RoutingPanel.h"
 #include "ui/SidebarPanel.h"
+#include "ui/TimeGridSnap.h"
 #include "ui/Timeline.h"
 #include "ui/AutomationFxPicker.h"
 #include "ui/AutomationLaneLayout.h"
@@ -437,11 +438,35 @@ namespace rrs
         void refreshEditButtons();
 
         /** Edge times a dragged clip can snap to: every other clip's start/end
-            (across all tracks), the playhead and the whole-second grid.
-            Excludes the clip being dragged so it cannot snap to itself. */
+            (across all tracks), the session start and the playhead. Excludes the
+            clip being dragged so it cannot snap to itself. The seconds GRID is
+            O(1) (`timesnap::snapTime`) and is NOT an edge list any more. */
         std::vector<double> snapEdgesFor (int excludeTrack, int excludeClip) const;
         /** Snap pull distance in seconds for the current arrangement width. */
         double snapThresholdSeconds() const;
+
+        // --- Epic 8 phase 4: time snap + ruler zoom controls ---
+        /** The effective snap grid in seconds (0 when off / invalid). */
+        double timeSnapStepSeconds() const noexcept
+        {
+            return timesnap::stepForSetting (timeSnapEnabled, timeSnapSeconds);
+        }
+        /** Writes `ui.timeSnapEnabled` / `ui.timeSnapSeconds` and saves. */
+        void persistTimeSnap();
+        /** Sets the snap state (validated), persists, updates the chip/status. */
+        void setTimeSnap (bool enabled, double seconds);
+        /** Snap chip left click: off -> 0.1 -> 0.25 -> 1 -> off. */
+        void cycleTimeSnap();
+        /** Snap chip right click: pick one of the four modes. */
+        void showTimeSnapMenu (juce::Point<int> screenPosition);
+        /** Pushes the current view/snap state to the ruler controls. */
+        void pushTimelineControls();
+        /** Shared zoom/fit helpers (keyboard +/-/Home/F and ruler buttons). */
+        void zoomTimelineBy (double factor, double anchorSeconds);
+        void timelineZoomIn();
+        void timelineZoomOut();
+        void timelineFit();
+        double timelineButtonAnchor() const;
 
         void splitSelectedAtPlayhead();
         bool deleteSelectedClip();
@@ -1017,6 +1042,14 @@ namespace rrs
             land (seconds) and whether the indicator should be drawn. */
         bool snapActive = false;
         double snapTime = 0.0;
+        /** True while the current clip drag holds Alt (snap bypassed: no grid
+            hairlines, no edge pull — UX §7.4). */
+        bool clipDragSnapBypassed = false;
+
+        /** Epic 8 phase 4 (E8-4.2): seconds-grid snap settings (app preferences,
+            never part of the project). Defaults: OFF, 0.25 s step. */
+        bool timeSnapEnabled = timesnap::defaultEnabled;
+        double timeSnapSeconds = timesnap::defaultSeconds;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
     };
