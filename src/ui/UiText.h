@@ -1457,7 +1457,8 @@ namespace rrs
 
         /** RU engine-argument dictionary (P0.5b-3): localises well-known
             argument values captured by an Engine_* template (parameter/label
-            names, action phrases, owner prefix, input counts, session limit);
+            names, action phrases, owner/scope prefixes, input counts, session
+            limit);
             unknown values and all names/paths/numbers come back verbatim. */
         juce::String russianEngineArgument (const juce::String& name,
                                             const juce::String& value);

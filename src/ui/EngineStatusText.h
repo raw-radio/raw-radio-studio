@@ -19,8 +19,10 @@
 //     well-known argument VALUES of a captured template are translated at the
 //     boundary - `{parameter}` / `{label}` (volume/pan), `{action}` (the known
 //     `rejectAbMeasurementMutation` phrases), `{owner}` (`track ...` prefix ->
-//     `трек ...`, the name stays verbatim), `{inputs}` (`N input(s)` ->
-//     `N вх.`), `{limit}` (`of N min` / `(no duration limit: reserving N min)`);
+//     `трек ...`, the name stays verbatim), `{scope}` (`track N` / `bus "X"` /
+//     `master` / `clip "X" on track N` -> `трек N` / `шина "X"` / `мастер` /
+//     `клип "X" на треке N`), `{inputs}` (`N input(s)` -> `N вх`), `{limit}`
+//     (`of N min` / `(no duration limit: reserving N min)`, incl. 1..9 min);
 //     any unknown value is left verbatim;
 //   * leading `warning: ` / `error: ` prefix: the remainder is localised
 //     recursively and the prefix becomes `предупреждение: ` / `ошибка: `

@@ -273,7 +273,7 @@ namespace rrs::detail
             case TextKey::Engine_InputNoUsableRole: return "У входа {n} нет пригодного имени роли.";
             case TextKey::Engine_RoleWillBeSavedAs: return "Роль входа {n} \"{raw}\" будет сохранена как \"{role}\".";
             case TextKey::Engine_DuplicateChannelRoleUniqueFiles: return "Повторяющаяся роль канала \"{role}\" (имена файлов должны быть уникальны).";
-            case TextKey::Engine_NotEnoughDiskForTake: return "Недостаточно свободного места для дубля на {n} каналов{limit}: нужно {needed} + {reserve} запаса, свободно {free}.";
+            case TextKey::Engine_NotEnoughDiskForTake: return "Недостаточно свободного места для записи ({n} кан.){limit}: нужно {needed} + {reserve} запаса, свободно {free}.";
             case TextKey::Engine_ChooseDestinationFolder: return "Выберите папку для записи концертной сессии.";
             case TextKey::Engine_EnterConcertName: return "Введите название концерта для сессии.";
             case TextKey::Engine_ConcertFixed48000: return "Концертная сессия фиксирована на 48000 Гц (устройство работает на {n} Гц).";
@@ -403,14 +403,14 @@ namespace rrs::detail
             case TextKey::Engine_MixBusExisted: return "предупреждение: шина \"{name}\" уже существовала (её выход не менялся)";
             case TextKey::Engine_MixClipAtPluginLimit: return "{where}: клип \"{clip}\" на треке {track} достиг лимита плагинов ({limit}); необязательный плагин пропущен";
             case TextKey::Engine_MixTooManyPluginAutomationEntries: return "pluginAutomation: слишком много записей: {n} (не более {m})";
-            case TextKey::Engine_TransferBuiltinNotFound: return "встроенный эффект \"{name}\" не найден в {scope}";
-            case TextKey::Engine_TransferExternalNotFound: return "внешний плагин \"{vendor} / {name}\" не найден в {scope}";
-            case TextKey::Engine_TransferWarnNoBuiltin: return "пропущено: несовместимый плагин - встроенного \"{name}\" нет в {scope}";
-            case TextKey::Engine_TransferWarnNoExternal: return "пропущено: несовместимый плагин - внешнего \"{vendor} / {name}\" нет в {scope}";
-            case TextKey::Engine_TransferWarnNoSettings: return "пропущено: несовместимо - нет переносимых настроек для {scope}";
+            case TextKey::Engine_TransferBuiltinNotFound: return "встроенный эффект \"{name}\" не найден ({scope})";
+            case TextKey::Engine_TransferExternalNotFound: return "внешний плагин \"{vendor} / {name}\" не найден ({scope})";
+            case TextKey::Engine_TransferWarnNoBuiltin: return "пропущено: несовместимый плагин - встроенного \"{name}\" нет ({scope})";
+            case TextKey::Engine_TransferWarnNoExternal: return "пропущено: несовместимый плагин - внешнего \"{vendor} / {name}\" нет ({scope})";
+            case TextKey::Engine_TransferWarnNoSettings: return "пропущено: несовместимо - нет переносимых настроек ({scope})";
             case TextKey::Engine_TransferExactSparseSource: return "пропущено: несовместимый точный перенос цепочки - исходная цепочка является неполным снимком (для точных цепочек нужен pluginsExact и в источнике, и в цели)";
             case TextKey::Engine_TransferExactSparseTarget: return "пропущено: несовместимый точный перенос цепочки - целевая сцена неполная (для точных цепочек нужен pluginsExact и в источнике, и в цели)";
-            case TextKey::Engine_TransferSourceScopeNoPlugins: return "в исходной области {scope} нет плагинов";
+            case TextKey::Engine_TransferSourceScopeNoPlugins: return "в исходной области нет плагинов ({scope})";
             case TextKey::Engine_TransferResultingRecipeEmpty: return "получившийся рецепт пуст";
             case TextKey::Engine_TransferSourceChainEmpty: return "исходная цепочка пуста";
             case TextKey::Engine_TransferWarnBusNotDefined: return "пропущено: несовместимая шина \"{name}\" не определена в целевом рецепте";
@@ -1443,9 +1443,31 @@ namespace rrs::detail
             return value;
         }
 
+        if (name == "scope")
+        {
+            if (value == "master")
+                return juce::String::fromUTF8 ("мастер");
+
+            if (value.startsWith ("track ") && value.length() > 6)
+                return juce::String::fromUTF8 ("трек ") + value.substring (6);
+
+            if (value.startsWith ("bus \"") && value.endsWith ("\"") && value.length() > 6)
+                return juce::String::fromUTF8 ("шина ") + value.substring (4);
+
+            const int onTrack = value.indexOf ("\" on track ");
+
+            if (value.startsWith ("clip \"") && onTrack > 6 && onTrack + 11 < value.length())
+                return juce::String::fromUTF8 ("клип ") + value.substring (5, onTrack + 1)
+                       + juce::String::fromUTF8 (" на треке ")
+                       + value.substring (onTrack + 11);
+
+            return value;
+        }
+
         if (name == "limit")
         {
-            if (value.startsWith (" of ") && value.endsWith (" min") && value.length() > 9)
+            // " of N min": minimum input is " of 1 min" (9 characters).
+            if (value.startsWith (" of ") && value.endsWith (" min") && value.length() >= 9)
                 return juce::String::fromUTF8 (" на ") + value.substring (4, value.length() - 4) + juce::String::fromUTF8 (" мин");
 
             const juce::String reservingPrefix (" (no duration limit: reserving ");

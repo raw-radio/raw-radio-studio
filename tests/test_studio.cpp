@@ -14241,16 +14241,44 @@ TEST_CASE ("ui engine text: RU argument dictionary and prefixed/where fallbacks 
            == placeholderText (TextKey::Engine_InputChannelNotAvailable,
                                { { "n", "4" }, { "inputs", juce::String::fromUTF8 ("1 вх") } }));
 
-    // session take limit phrase.
+    // 0 / 10 inputs keep the count verbatim.
+    CHECK (localizeEngineMessage (
+               "Input channel 4 is not available: the current device has only 0 inputs.")
+           == placeholderText (TextKey::Engine_InputChannelNotAvailable,
+                               { { "n", "4" },
+                                 { "inputs", juce::String::fromUTF8 ("0 вх") } }));
+    CHECK (localizeEngineMessage (
+               "Input channel 4 is not available: the current device has only 10 inputs.")
+           .contains (juce::String::fromUTF8 ("10 вх")));
+
+    // session take limit phrase (m4: neutral count wording; m1: 1..9 min).
     const auto diskMessage = localizeEngineMessage (
         "Not enough free disk space for a 18-channel take of 30 min: need 12.3 GB + 3.1 GB head-room, free 5.0 GB.");
-    CHECK (diskMessage.contains ("дубля на 18 каналов"));
-    CHECK (diskMessage.contains ("на 30 мин"));
+    CHECK (diskMessage.contains (juce::String::fromUTF8 ("для записи (18 кан.)")));
+    CHECK (diskMessage.contains (juce::String::fromUTF8 ("на 30 мин")));
     CHECK_FALSE (diskMessage.contains (" of 30 min"));
     CHECK (onlyAllowedRuChars (diskMessage));
+    const auto diskOneChannel = localizeEngineMessage (
+        "Not enough free disk space for a 1-channel take of 30 min: need 0.7 GB + 0.2 GB head-room, free 0.5 GB.");
+    CHECK (diskOneChannel.contains (juce::String::fromUTF8 ("для записи (1 кан.)")));
+    const auto diskShortLimit = localizeEngineMessage (
+        "Not enough free disk space for a 2-channel take of 1 min: need 0.1 GB + 0.1 GB head-room, free 0.0 GB.");
+    CHECK (diskShortLimit.contains (juce::String::fromUTF8 ("на 1 мин")));
+    CHECK_FALSE (diskShortLimit.contains (" of 1 min"));
+    CHECK (onlyAllowedRuChars (diskShortLimit));
+    const auto disk9Min = localizeEngineMessage (
+        "Not enough free disk space for a 2-channel take of 9 min: need 0.1 GB + 0.1 GB head-room, free 0.0 GB.");
+    CHECK (disk9Min.contains (juce::String::fromUTF8 ("на 9 мин")));
+    CHECK_FALSE (disk9Min.contains (" of 9 min"));
+    const auto disk10Min = localizeEngineMessage (
+        "Not enough free disk space for a 2-channel take of 10 min: need 0.1 GB + 0.1 GB head-room, free 0.0 GB.");
+    CHECK (disk10Min.contains (juce::String::fromUTF8 ("на 10 мин")));
     const auto diskMessageNoLimit = localizeEngineMessage (
         "Not enough free disk space for a 8-channel take (no duration limit: reserving 30 min): need 5.0 GB + 1.3 GB head-room, free 1.0 GB.");
-    CHECK (diskMessageNoLimit.contains ("без лимита: резерв 30 мин"));
+    CHECK (diskMessageNoLimit.contains (juce::String::fromUTF8 ("без лимита: резерв 30 мин")));
+    const auto diskMessageNoLimit1 = localizeEngineMessage (
+        "Not enough free disk space for a 2-channel take (no duration limit: reserving 1 min): need 0.1 GB + 0.1 GB head-room, free 0.0 GB.");
+    CHECK (diskMessageNoLimit1.contains (juce::String::fromUTF8 ("без лимита: резерв 1 мин")));
 
     // --- m2: trim templates, mix scene, render/export, device, session ----
     CHECK (localizeEngineMessage ("This track has no volume automation to trim.")
@@ -14405,9 +14433,41 @@ TEST_CASE ("ui engine text: RU argument dictionary and prefixed/where fallbacks 
                                      { { "where", "tracks[0]" }, { "vendor", "\"Vendor\"" },
                                        { "name", "\"Synth\"" } }));
 
+    // `{scope}` dictionary: track N / bus "X" / master / clip "X" on track N.
     CHECK (localizeEngineMessage ("skipped: incompatible plugin - no built-in \"eq\" in track 1")
            == placeholderText (TextKey::Engine_TransferWarnNoBuiltin,
-                               { { "name", "eq" }, { "scope", "track 1" } }));
+                               { { "name", "eq" },
+                                 { "scope", juce::String::fromUTF8 ("трек 1") } }));
+    CHECK (localizeEngineMessage (
+               "skipped: incompatible plugin - no built-in \"eq\" in bus \"Reverb\"")
+           == placeholderText (TextKey::Engine_TransferWarnNoBuiltin,
+                               { { "name", "eq" },
+                                 { "scope", juce::String::fromUTF8 ("шина \"Reverb\"") } }));
+    CHECK (localizeEngineMessage ("skipped: incompatible plugin - no built-in \"eq\" in master")
+           == placeholderText (TextKey::Engine_TransferWarnNoBuiltin,
+                               { { "name", "eq" },
+                                 { "scope", juce::String::fromUTF8 ("мастер") } }));
+    CHECK (localizeEngineMessage (
+               "skipped: incompatible plugin - no built-in \"eq\" in clip \"X\" on track 2")
+           == placeholderText (TextKey::Engine_TransferWarnNoBuiltin,
+                               { { "name", "eq" },
+                                 { "scope",
+                                   juce::String::fromUTF8 ("клип \"X\" на треке 2") } }));
+    CHECK (localizeEngineMessage ("built-in \"eq\" not found in track 7")
+           == placeholderText (TextKey::Engine_TransferBuiltinNotFound,
+                               { { "name", "eq" },
+                                 { "scope", juce::String::fromUTF8 ("трек 7") } }));
+    CHECK (localizeEngineMessage (
+               "external plugin \"Vendor / Synth\" not found in bus \"FX\"")
+           == placeholderText (TextKey::Engine_TransferExternalNotFound,
+                               { { "vendor", "Vendor" }, { "name", "Synth" },
+                                 { "scope", juce::String::fromUTF8 ("шина \"FX\"") } }));
+    CHECK (localizeEngineMessage ("the source scope master has no plugins")
+           == placeholderText (TextKey::Engine_TransferSourceScopeNoPlugins,
+                               { { "scope", juce::String::fromUTF8 ("мастер") } }));
+    // An unknown scope token stays verbatim.
+    CHECK (localizeEngineMessage ("skipped: incompatible - no transferable settings for monitor")
+           .contains ("monitor"));
     CHECK (localizeEngineMessage ("warning: the plugin scan was cancelled by a quit")
            == uiText (TextKey::Engine_MixScanCancelledByQuit, UiLanguage::Ru));
 

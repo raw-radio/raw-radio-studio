@@ -43877,7 +43877,8 @@ TEST_CASE ("engine status i18n: UI surfaces localise engine errors under RU and 
             const auto status = transferui::sceneApplyStatus (warned);
             CHECK (status.contains (applyPlaceholders (
                 uiText (TextKey::Engine_TransferWarnNoBuiltin, UiLanguage::Ru),
-                { { "name", "eq" }, { "scope", "track 1" } })));
+                { { "name", "eq" },
+                  { "scope", juce::String::fromUTF8 ("трек 1") } })));
             CHECK (hasCyrillic (status));
 
             CHECK (transferui::pasteFailedStatus ("error: tracks[0]: unknown pair \"p1\"")
