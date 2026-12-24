@@ -84,7 +84,7 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
   `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` fallback was not needed — `cmake@3` is not required.
 - **One audio device at a time** (single input + single output; one clock).
 - Plugins host **in-process** (only scan is out-of-process); a crash can take down the host.
-- **VST2 / CLAP unsupported**; LV2 opt-in (`-DRAW_RADIO_STUDIO_ENABLE_LV2=ON`).
+- **VST2 / CLAP unsupported**; **VST3 always, AU — macOS only, LV2 — on by default** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`, `JUCE_PLUGINHOST_LV2=1` on all targets incl. macOS; opt out with `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`).
 - **The Mac has no `Xcode.app`** — only Command Line Tools (`xcode-select -p` →
   `/Library/Developer/CommandLineTools`; `xcodebuild` unavailable); cmake + Apple clang from CLT build
   the project; code signing / notarisation stay deferred.

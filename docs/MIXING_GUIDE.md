@@ -533,6 +533,14 @@ Headroom 5–10, Attack 0.03 с, Release 0.2–0.3 с, Master Gain; `[ПРОВЕ
 **потолка/ceiling нет**, потолок фиксирован **0 dBFS**; TP не гарантирует (probe с Pre-Gain +20 дБ:
 sample peak выхода −0.00195 dBFS, **TP +0.057 dBTP**).
 
+> **Brickwall/true-peak кандидаты** — [`PLUGIN_SET.md`](PLUGIN_SET.md) §4 (проверено по
+> докам/пакетам, on-site — pending, P5-1): #1 **x42-limiter / dpl.lv2 v0.7.3** (GPL-3.0, LV2,
+> true-peak toggle 4×, ceiling = threshold −10…0 дБ шаг 0.1, macOS pkg/Linux tar.gz+apt; LV2 в
+> студии включён по умолчанию), #2 **LSP Limiter 1.2.38** (LGPL-3.0, True Peak-режимы с 1.2.24,
+> Linux офиц. архив, macOS — сборка; apt 1.2.14 True Peak не имеет), **LoudMax v1.47** — closed
+> freeware, macOS-only, по решению владельца; **`AUPeakLimiter`** — текущий baseline. Без
+> плагина — путь `cm master`/ffmpeg вне студии (`PLUGIN_SET.md` §6).
+
 Как ставить:
 1. **Драйв** = `Pre-Gain`: поднимать по 1–2 дБ, смотреть `Limiting Amount` — цель GR **1–3 дБ** на
    громких местах, редко > 4 (больше — слышно «сжатие»/pump).
@@ -572,12 +580,15 @@ LUFS/TP/LRA, прослушивание на телефоне/в моно.
   `--export-stems` — pre-master.
 - **`limitTruePeak` = hold-back усиления**, а не лимитер → без лимитера в мастер-цепи цель −13.5
   не дожать (§2) `[ФАКТ]`. **Путь к −13.5:** (1) внешний лимитер в мастер-цепи через
-  существующий хост (VST3/AU/LV2; кандидаты и критерии — `PLUGIN_SET.md`, **пока не
-  утверждены**), либо (2) **вне студии** — `cm`/ffmpeg (`loudnorm`/`alimiter`) на этапе
-  доставки: студия отдаёт WAV 24/48, финальная громкость и MP3 320 — вне студии. Свой лимитер
-  не пишем (NG9/D34). Рабочая связка: `masterPlugins` (glue + `AUPeakLimiter`) → `masterGainDb`
-  → R6-этап (`−13.5` / `−1.0`) → проверить `.report.json` + `ffmpeg` на WAV и MP3. Ceiling
-  важнее цели: лучше −15 LUFS и TP −1.0, чем −13.5 и перегруз.
+  существующий хост (VST3/AU/LV2; проверенные по докам кандидаты — [`PLUGIN_SET.md`](PLUGIN_SET.md)
+  §4: #1 x42-limiter/dpl.lv2 v0.7.3, #2 LSP Limiter 1.2.38 (Linux), LoudMax только macOS/по
+  решению владельца — **on-site-проверка pending**, не утверждены; LV2 включён по умолчанию),
+  либо (2) **вне студии** — `cm`/ffmpeg на этапе доставки: студия отдаёт WAV 24/48; `cm
+  master`/`deliver` (свой детерминированный true-peak look-ahead лимитер, TP ≤ ceiling+0.05 дБ
+  по 8× метру) или `loudnorm`/`alimiter`; MP3 320 + ID3 — вне студии (`PLUGIN_SET.md` §6). Свой
+  лимитер в студии не пишем (NG9/D34). Рабочая связка: `masterPlugins` (glue + `AUPeakLimiter`)
+  → `masterGainDb` → R6-этап (`−13.5` / `−1.0`) → проверить `.report.json` + `ffmpeg` на WAV и
+  MP3. Ceiling важнее цели: лучше −15 LUFS и TP −1.0, чем −13.5 и перегруз.
 - **Статус:** **P4 (P4-1..P4-4) полностью доставлен в коде**; P4-4 — merge `804fac8`
   (`feat/p4-4-mastering` от `main` `b707f37`, UX-спека `docs/UX_MASTERING_SETTINGS.md`:
   `40a3902` + `075f7c4` + `57a6f4d`; ASan на `57a6f4d` 12/12 `513.82 s` (105); unit 271 /
@@ -670,6 +681,8 @@ LUFS/TP/LRA, прослушивание на телефоне/в моно.
   опционально `ordinal` (0-based среди **внешних** плагинов своего scope — порядок цепи) и `state`
   (непустой канонический base64, декодированный кэп **2 MiB**). `params` — только built-in.
   `version: 1` отвергает `ordinal`, `state`, external в `masterPlugins[]` и `clipPlugins[]`.
+  Кандидаты внешних плагинов/лимитеров — [`PLUGIN_SET.md`](PLUGIN_SET.md) §4 (state ≤ 2 MiB
+  обязательно; LV2 включён по умолчанию, VST3 всегда, AU — macOS; VST2/CLAP не поддерживаются).
 - Отсутствующий плагин: `optional: false` (дефолт) → ошибка, **ничего не применяется**;
   `optional: true` → warning, state пропускается. Повтор того же рецепта идемпотентен.
 - `state` > 2 MiB / пустые vendor/name / ошибка чтения state при capture — warning; часть VST

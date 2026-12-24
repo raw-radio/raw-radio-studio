@@ -36,8 +36,8 @@ Recorded takes live in a `Recordings/` folder next to the session file.
 
 ## 2. Plugins
 
-VST3 is always available; **LV2** is opt-in at build time; **AU** on macOS only.
-VST2 is never shipped.
+VST3 is always available; **LV2** is on by default (opt out at build time with
+`-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`); **AU** on macOS only. VST2 is never shipped.
 
 1. Click **Plugins** in the action row (`waveform` icon) to open the **Plugins**
    panel.
@@ -586,7 +586,7 @@ The concert is recorded and imported **in `concert-master`**; the studio only mi
 4. **Markers and regions.** `edits.markers` (`kind=point`) → timeline markers; `kind=region` →
    a **named region** (start/end + label). A region is a **scope**: focus/solo, metering, A/B
    and rendering all evaluate over it. Navigation: next/previous marker, zoom to region.
-5. **Mix.** Processing is third-party plugins only (VST3, LV2 when built with the opt-in, AU on
+5. **Mix.** Processing is third-party plugins only (VST3, LV2 on by default, AU on
    macOS): EQ, compressor, gate, reverb — no DSP of our own. Automation covers fader and pan
    with write-on-move. Meters are stereo (separate L/R).
 6. **Master.** Master plugin chain, then a render normalised by LUFS (default **−13.5 LUFS**)
@@ -650,7 +650,7 @@ scenes keep working and are **not rewritten automatically** — a scene becomes 
 ### Clip plugins (C2 delivered 2026-12-16)
 
 Plugins can sit not only on a track/bus/master, but on the **audio clip itself** (`AudioClipBase`):
-**external** (VST3; LV2 with the opt-in build; AU on macOS) and **studio built-in effects**
+**external** (VST3; LV2 on by default; AU on macOS) and **studio built-in effects**
 (`reverb`, `delay`, `chorus`, `phaser`, `eq`, `compressor`, `lowpass`, `pitchshift`). A MIDI clip has
 no plugin list; native track `<EFFECTS>/<EFFECT>` are untouched.
 
