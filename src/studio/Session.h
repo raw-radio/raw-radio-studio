@@ -30,6 +30,7 @@
 #include "InputTrackModel.h"
 #include "RoutingModel.h"
 #include "AbReference.h"
+#include "MasteringTargets.h"
 #include "MonitorLimiter.h"
 #include "InputGrouping.h"
 #include "InputMapping.h"
@@ -541,6 +542,33 @@ namespace rrs
 
         /** All stored region scene recipe JSONs, keyed by marker id (one map read). */
         std::map<int, juce::String> getMixSceneRecipes() const;
+
+        //==============================================================================
+        // Per-session mastering targets (P4-4, FR-MM-10, FR-MST-2/5/7, R6-9)
+        //
+        // Four values + fixed `dither=false` stored in one root state property
+        // `rrsMasteringTargets` (JSON, five keys). The Edit is the source of truth:
+        // the values survive save/open, a new session reads defaultMastering(), and
+        // they are NOT part of the mix recipe, region scenes, notes.json or the
+        // application settings. CLI flags override them for one render and are
+        // never written back.
+        /** Stored targets, or `defaultMastering()` when unset/unreadable (per-field
+            fallback for a partial/corrupt JSON; `dither` is always false). */
+        WavExportMastering getMasteringSettings() const;
+
+        /** Validates first (range/finite), then stores the targets in ONE undo
+            transaction ("Mastering settings") + one save. Equal values are a no-op
+            (no transaction, no save); an invalid value / A/B measurement lock / no
+            open session is refused with `error` and changes nothing. `dither` is
+            always stored false (24-bit policy, R6-9). */
+        bool setMasteringSettings (const WavExportMastering& settings, juce::String& error);
+
+        /** Spec-named aliases (`docs/UX_MASTERING_SETTINGS.md` §3.6/§6). */
+        WavExportMastering getMasteringTargets() const { return getMasteringSettings(); }
+        bool setMasteringTargets (const WavExportMastering& settings, juce::String& error)
+        {
+            return setMasteringSettings (settings, error);
+        }
 
         /** Removes the region's scene (one undo transaction) and deletes its audit
             file. Clearing a region that has no scene succeeds as a no-op. */
@@ -3546,6 +3574,13 @@ namespace rrs
             and in headless runs parentless) dialog. */
         bool saveInternal (bool warnOfFailure);
 
+        /** Quiet save for authoring calls that persist themselves: lifts the
+            transient monitoring bypass / bus-listen before serialising (same
+            contract as `save()`), writes without Tracktion's modal alert and
+            reports false when the write did not land (the Edit is still dirty
+            after `saveInternal`). */
+        bool saveInternalQuietLiftingTransients();
+
         /** Silent save that VERIFIES the write landed: `save()` only reports that the file
             exists, and Tracktion renames a temp file (a failed rename is invisible to it).
             Success = the timestamp moved, or the Edit was clean and the folder accepts a
@@ -4022,4 +4057,12 @@ namespace rrs
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Session)
     };
+
+    /** P4-4 helper shared by every GUI/CLI export path: the mastering targets of
+        the open session (`defaultMastering()` without a session). Never a hidden
+        fallback to the defaults for an open session. */
+    inline WavExportMastering masteringForSession (const Session& session)
+    {
+        return session.getMasteringSettings();
+    }
 }

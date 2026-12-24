@@ -1000,7 +1000,9 @@ namespace
         juce::File regionsDir;
         juce::String applyMixPath;
         juce::File exportSessionFile;
-        rrs::WavExportMastering mastering;
+        // P4-4: CLI mastering flags override the session targets for THIS render
+        // only (the base comes from `session.getMasteringSettings()` once opened).
+        rrs::masteringtargets::CliOverrides masteringOverrides;
 
         // `--export-multitrack <dir>` (raw slices) / `--export-stems <dir>` (processed).
         juce::File multitrackDir;
@@ -1326,6 +1328,14 @@ namespace
             // A transient monitoring bypass is listening-only: never in a render.
             session.clearMonitoringBypass();
 
+            // P4-4 (FR-MST-2): CLI base = the open session's stored targets (defaults
+            // when none/unreadable); explicit flags override only their own fields for
+            // this render and are never written back into the session.
+            const auto mastering = rrs::masteringtargets::applyCliOverrides (
+                session.getEdit() != nullptr ? session.getMasteringSettings()
+                                             : rrs::defaultMastering(),
+                request.masteringOverrides);
+
             // P4-2 (FR-MST-3): `--tracks 1,2,7` (1-based) is validated BEFORE any
             // render and applies to `--export-session` / `--export-regions` too.
             // A selected-track render of a session/region also includes every cue
@@ -1373,7 +1383,7 @@ namespace
                 }
 
                 const auto sessionResult = renderSessionHeadless (session, request.exportSessionFile,
-                                                                  request.mastering,
+                                                                  mastering,
                                                                   sessionRange);
 
                 if (sessionResult != 0)
@@ -1599,7 +1609,7 @@ namespace
 
                         std::cout << std::endl;
                     },
-                    /*timeoutMs*/ -1, request.mastering, request.applyScenes, {},
+                    /*timeoutMs*/ -1, mastering, request.applyScenes, {},
                     request.trackNumbers.empty() ? std::vector<int>{}
                                                  : selectedWithReturns,
                     request.trackNumbers);
@@ -3310,23 +3320,11 @@ int main (int argc, char* argv[])
         double normaliseValue = -13.5;
         double truePeakValue = -1.0;
 
+        // Locale-independent parse (shared strict ASCII decimal parser; the
+        // global locale must never decide whether `--normalise-lufs` parses).
         auto parseFiniteNumber = [] (const juce::String& text, double& out)
         {
-            const auto trimmed = text.trim().toStdString();
-
-            if (trimmed.empty())
-                return false;
-
-            char* end = nullptr;
-            errno = 0;
-            const double value = std::strtod (trimmed.c_str(), &end);
-
-            if (end == trimmed.c_str() || *end != '\0' || errno == ERANGE
-                || ! std::isfinite (value))
-                return false;
-
-            out = value;
-            return true;
+            return rrs::masteringtargets::parseNumeric (text, out);
         };
 
         // Both flags take an OPTIONAL-OR-REQUIRED value with the SAME rule: the value
@@ -3408,35 +3406,37 @@ int main (int argc, char* argv[])
                 exportSessionFile = exportSessionFile.withFileExtension ("wav");
         }
 
-        if (hasNormalise && (! parseFiniteNumber (valueAfter ("--normalise-lufs"), normaliseValue)
-                             || normaliseValue > 0.0 || normaliseValue < -70.0))
+        if (hasNormalise
+            && (! parseFiniteNumber (valueAfter ("--normalise-lufs"), normaliseValue)
+                || normaliseValue > (double) rrs::masteringtargets::maxTargetLufs
+                || normaliseValue < (double) rrs::masteringtargets::minTargetLufs))
         {
             std::cerr << "error: --normalise-lufs needs a target in -70 .. 0 LUFS\n" << usage;
             return 2;
         }
 
-        if (hasTruePeak && (! parseFiniteNumber (valueAfter ("--true-peak"), truePeakValue)
-                            || truePeakValue > 0.0 || truePeakValue < -30.0))
+        if (hasTruePeak
+            && (! parseFiniteNumber (valueAfter ("--true-peak"), truePeakValue)
+                || truePeakValue > (double) rrs::masteringtargets::maxCeilingDb
+                || truePeakValue < (double) rrs::masteringtargets::minCeilingDb))
         {
             std::cerr << "error: --true-peak needs a ceiling in -30 .. 0 dBTP\n" << usage;
             return 2;
         }
 
-        rrs::WavExportMastering mastering = rrs::defaultMastering();
-
-        if (plainRender)
-        {
-            mastering.normaliseByLUFS = false;
-            mastering.limitTruePeak = false;
-        }
+        rrs::masteringtargets::CliOverrides masteringOverrides;
+        masteringOverrides.plainRender = plainRender;
 
         if (hasNormalise)
-            mastering.normaliseToLevelDb = (float) normaliseValue;
+        {
+            masteringOverrides.hasNormalise = true;
+            masteringOverrides.normaliseTarget = (float) normaliseValue;
+        }
 
         if (hasTruePeak)
         {
-            mastering.limitTruePeak = true;
-            mastering.truePeakCeilingDb = (float) truePeakValue;
+            masteringOverrides.hasTruePeak = true;
+            masteringOverrides.truePeakCeiling = (float) truePeakValue;
         }
 
         CliExportRequest request;
@@ -3444,7 +3444,7 @@ int main (int argc, char* argv[])
         request.regionsDir = exportRegionsDir;
         request.applyMixPath = applyMixPath;
         request.exportSessionFile = exportSessionFile;
-        request.mastering = mastering;
+        request.masteringOverrides = masteringOverrides;
 
         const bool exportMultitrack = args.contains ("--export-multitrack");
         const bool exportStems = args.contains ("--export-stems");

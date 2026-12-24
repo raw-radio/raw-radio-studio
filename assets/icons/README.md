@@ -22,7 +22,8 @@ fetched at build time) and compiled into the binary via `juce_add_binary_data`.
 `download-simple`, `x`, `gear-six`, `info`, `record`, `headphones`, `play`,
 `pause`, `stop`, `skip-back`, `metronome`, `timer`, `plus`, `trash`, `waveform`,
 `arrows-clockwise`, `arrow-counter-clockwise`, `arrow-clockwise`, `scissors`,
-`copy`, `repeat`, `arrows-left-right`, `arrows-horizontal`, `bookmark-simple`.
+`copy`, `repeat`, `arrows-left-right`, `arrows-horizontal`, `bookmark-simple`,
+`sliders-horizontal`.
 
 Semantic mapping used by the UI (`src/ui/MainComponent.cpp`,
 `src/ui/DevicePanel.cpp`):
@@ -59,6 +60,7 @@ Semantic mapping used by the UI (`src/ui/MainComponent.cpp`,
 | Crossfade (edit row) | `arrows-left-right` |
 | Stretch (edit row) | `arrows-horizontal` |
 | Markers & regions (markup panel) | `bookmark-simple` |
+| Mastering settings (toolbar) | `sliders-horizontal` |
 
 ## Local modification
 
@@ -87,7 +89,7 @@ for name in file-plus folder-open floppy-disk floppy-disk-back upload-simple \
             download-simple x gear-six info record headphones play pause stop \
             skip-back metronome timer plus trash waveform arrows-clockwise \
             arrow-counter-clockwise arrow-clockwise scissors copy repeat \
-            arrows-left-right arrows-horizontal bookmark-simple; do
+            arrows-left-right arrows-horizontal bookmark-simple sliders-horizontal; do
   curl -sSL "https://raw.githubusercontent.com/phosphor-icons/core/$PHOSPHOR_SHA/assets/regular/$name.svg" \
     -o "/tmp/$name.svg"
   python3 - "$name" <<'PY'

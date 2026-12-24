@@ -45,6 +45,9 @@
 #include "studio/RegionSceneController.h"
 #include "studio/ExportSelection.h"
 #include "studio/ExportCli.h"
+#include "studio/MasteringTargets.h"
+#include "ui/MasteringSettingsModel.h"
+#include "ui/ActionRowLayout.h"
 #include "studio/UnicodeNfc.h"
 #include "studio/WavRenderStage.h"
 #include "ui/RegionExportOutcomeUi.h"
@@ -17662,4 +17665,570 @@ TEST_CASE ("last directory: reference kind is separate from every other kind")
 
     refDir.deleteRecursively();
     impDir.deleteRecursively();
+}
+
+//==============================================================================
+// P4-4: per-session mastering targets (pure model)
+TEST_CASE ("Mastering settings: defaults, validation, numeric parse, JSON round-trip and CLI override precedence")
+{
+    using namespace rrs;
+    using namespace rrs::masteringtargets;
+
+    const auto defaults = defaultMastering();
+    CHECK (defaults.normaliseByLUFS);
+    CHECK (defaults.normaliseToLevelDb == doctest::Approx (-13.5f));
+    CHECK (defaults.limitTruePeak);
+    CHECK (defaults.truePeakCeilingDb == doctest::Approx (-1.0f));
+    CHECK_FALSE (defaults.dither);
+
+    // Validation: range endpoints are inclusive; finite only; dither is forced
+    // off by the adapter.
+    juce::String error;
+    CHECK (validate (defaults, error));
+    CHECK (error.isEmpty());
+
+    {
+        auto s = defaults;
+        s.normaliseToLevelDb = minTargetLufs;
+        CHECK (validate (s, error));
+        s.normaliseToLevelDb = maxTargetLufs;
+        CHECK (validate (s, error));
+        s.normaliseToLevelDb = 0.5f;
+        CHECK_FALSE (validate (s, error));
+        CHECK (error == "The mastering target must be between -70 and 0 LUFS.");
+        s.normaliseToLevelDb = std::numeric_limits<float>::quiet_NaN();
+        CHECK_FALSE (validate (s, error));
+        CHECK (error.contains ("mastering target"));
+    }
+    {
+        auto s = defaults;
+        s.truePeakCeilingDb = minCeilingDb;
+        CHECK (validate (s, error));
+        s.truePeakCeilingDb = maxCeilingDb;
+        CHECK (validate (s, error));
+        s.truePeakCeilingDb = 1.0f;
+        CHECK_FALSE (validate (s, error));
+        CHECK (error == "The true-peak ceiling must be between -30 and 0 dBTP.");
+        s.truePeakCeilingDb = std::numeric_limits<float>::infinity();
+        CHECK_FALSE (validate (s, error));
+        CHECK (error.contains ("true-peak ceiling"));
+    }
+    {
+        auto s = defaults;
+        s.dither = true;
+        CHECK (validate (s, error));   // range validation ignores dither
+        CHECK_FALSE (toWavExportMastering (s).dither);
+    }
+
+    // Strict numeric parsing: comma accepted as decimal separator, no silent
+    // clamping, no exponent/nan/inf/trailing garbage/trailing dot; locale-free
+    // (ASCII digits by hand only).
+    double value = 0.0;
+    CHECK (parseNumeric ("-13.5", value));
+    CHECK (value == doctest::Approx (-13.5));
+    CHECK (parseNumeric (" -14,5 ", value));
+    CHECK (value == doctest::Approx (-14.5));
+    CHECK (parseNumeric ("-70", value));
+    CHECK (value == doctest::Approx (-70.0));
+    CHECK (parseNumeric ("0", value));
+    CHECK (value == doctest::Approx (0.0));
+    CHECK (parseNumeric ("+0.0", value));
+    CHECK (value == doctest::Approx (0.0));
+    CHECK (parseNumeric ("-0", value));
+    CHECK (value == doctest::Approx (0.0));
+
+    {
+        // Very deep fractional digits are accepted (no exponent, no locale).
+        CHECK (parseNumeric ("-0.000000000000000000000000000001", value));
+        CHECK (value <= 0.0);
+        CHECK (value > -1.0e-20);
+    }
+    {
+        // A value beyond the double range is rejected, not clamped.
+        const juce::String huge (juce::String::repeatedString ("9", 400));
+        CHECK_FALSE (parseNumeric (huge, value));
+        CHECK_FALSE (parseNumeric ("-" + huge, value));
+    }
+
+    for (const char* bad : { "", "   ", "abc", "-14,", "14.", "nan", "inf", "-inf",
+                             "1e-3", "-.5", "1,2,3", "1.2,3", "-14 5", "--1", "12x",
+                             "1e", "+", "-", ".", ",", "1e3", "1..2", "1,,2" })
+    {
+        INFO ("input: " << bad);
+        value = 123.0;
+        CHECK_FALSE (parseNumeric (juce::String (bad), value));
+        CHECK (value == doctest::Approx (123.0));
+    }
+
+    // Canonical stored precision: 0.1 dB grid (what the dialog displays/JSON writes).
+    {
+        auto raw = defaults;
+        raw.normaliseToLevelDb = -13.54f;
+        raw.truePeakCeilingDb = -1.54f;
+        const auto canon = canonicalize (raw);
+        CHECK (canon.normaliseToLevelDb == doctest::Approx (-13.5f));
+        CHECK (canon.truePeakCeilingDb == doctest::Approx (-1.5f));
+        raw.normaliseToLevelDb = -13.56f;
+        raw.truePeakCeilingDb = -1.56f;
+        const auto canon2 = canonicalize (raw);
+        CHECK (canon2.normaliseToLevelDb == doctest::Approx (-13.6f));
+        CHECK (canon2.truePeakCeilingDb == doctest::Approx (-1.6f));
+        CHECK_FALSE (canon2.dither);
+
+        const auto quantizedJson = toJson (raw);
+        const auto quantizedBack = fromJson (quantizedJson);
+        CHECK (quantizedBack.normaliseToLevelDb == doctest::Approx (-13.6f));
+        CHECK (quantizedBack.truePeakCeilingDb == doctest::Approx (-1.6f));
+
+        // A legacy/partial JSON with extra precision is canonicalised on read.
+        const auto legacy = fromJson ("{ \"normaliseToLevelDb\": -13.54,"
+                                      " \"truePeakCeilingDb\": -1.54 }");
+        CHECK (legacy.normaliseToLevelDb == doctest::Approx (-13.5f));
+        CHECK (legacy.truePeakCeilingDb == doctest::Approx (-1.5f));
+    }
+
+    // JSON round-trip: exactly five keys, dither always false.
+    auto custom = defaults;
+    custom.normaliseToLevelDb = -16.0f;
+    custom.limitTruePeak = false;
+    custom.truePeakCeilingDb = -1.5f;
+    const auto json = toJson (custom);
+    const auto parsed = juce::JSON::parse (json);
+    auto* object = parsed.getDynamicObject();
+    REQUIRE (object != nullptr);
+    CHECK (object->getProperties().size() == 5);
+    CHECK ((bool) object->getProperty ("normaliseByLUFS"));
+    CHECK ((double) object->getProperty ("normaliseToLevelDb") == doctest::Approx (-16.0));
+    CHECK_FALSE ((bool) object->getProperty ("limitTruePeak"));
+    CHECK ((double) object->getProperty ("truePeakCeilingDb") == doctest::Approx (-1.5));
+    CHECK (object->getProperty ("dither").isBool());
+    CHECK_FALSE ((bool) object->getProperty ("dither"));
+
+    const auto restored = fromJson (json);
+    CHECK (sameSettings (restored, custom));
+    CHECK_FALSE (restored.dither);
+
+    // Missing / broken / partial / out-of-range fields fall back per field.
+    CHECK (sameSettings (fromJson (""), defaults));
+    CHECK (sameSettings (fromJson ("not json"), defaults));
+    CHECK (sameSettings (fromJson ("[1,2,3]"), defaults));
+
+    {
+        const auto partial = fromJson ("{ \"normaliseToLevelDb\": -16.0 }");
+        CHECK (partial.normaliseByLUFS);
+        CHECK (partial.normaliseToLevelDb == doctest::Approx (-16.0f));
+        CHECK (partial.limitTruePeak);
+        CHECK (partial.truePeakCeilingDb == doctest::Approx (-1.0f));
+        CHECK_FALSE (partial.dither);
+    }
+    {
+        const auto broken = fromJson (
+            "{ \"normaliseByLUFS\": false, \"normaliseToLevelDb\": 50,"
+            "  \"limitTruePeak\": \"yes\", \"truePeakCeilingDb\": 10,"
+            "  \"dither\": true, \"unknown\": 1 }");
+        CHECK_FALSE (broken.normaliseByLUFS);
+        CHECK (broken.normaliseToLevelDb == doctest::Approx (-13.5f));
+        CHECK (broken.limitTruePeak);
+        CHECK (broken.truePeakCeilingDb == doctest::Approx (-1.0f));
+        CHECK_FALSE (broken.dither);
+    }
+    {
+        const auto dithered = fromJson ("{ \"dither\": true }");
+        CHECK_FALSE (dithered.dither);
+    }
+
+    // Equality is float-tolerant and ignores dither.
+    {
+        auto a = defaults;
+        auto b = defaults;
+        b.dither = true;
+        CHECK (sameSettings (a, b));
+        b.normaliseToLevelDb = -14.0f;
+        CHECK_FALSE (sameSettings (a, b));
+        b = defaults;
+        b.limitTruePeak = false;
+        CHECK_FALSE (sameSettings (a, b));
+        b = defaults;
+        b.truePeakCeilingDb = -2.0f;
+        CHECK_FALSE (sameSettings (a, b));
+    }
+
+    // CLI override precedence (decision 1): each flag overrides only its own
+    // fields over the session base; --plain-render clears both modes.
+    {
+        auto base = defaults;
+        base.normaliseToLevelDb = -15.0f;
+        base.truePeakCeilingDb = -2.0f;
+
+        CliOverrides none;
+        CHECK (none.isEmpty());
+        const auto untouched = applyCliOverrides (base, none);
+        CHECK (sameSettings (untouched, base));
+
+        CliOverrides normalise;
+        normalise.hasNormalise = true;
+        normalise.normaliseTarget = -12.0f;
+        const auto onlyNormalise = applyCliOverrides (base, normalise);
+        CHECK (onlyNormalise.normaliseByLUFS);
+        CHECK (onlyNormalise.normaliseToLevelDb == doctest::Approx (-12.0f));
+        CHECK (onlyNormalise.limitTruePeak);
+        CHECK (onlyNormalise.truePeakCeilingDb == doctest::Approx (-2.0f));
+
+        CliOverrides truePeak;
+        truePeak.hasTruePeak = true;
+        truePeak.truePeakCeiling = -0.5f;
+        const auto onlyTruePeak = applyCliOverrides (base, truePeak);
+        CHECK (onlyTruePeak.normaliseByLUFS);
+        CHECK (onlyTruePeak.normaliseToLevelDb == doctest::Approx (-15.0f));
+        CHECK (onlyTruePeak.limitTruePeak);
+        CHECK (onlyTruePeak.truePeakCeilingDb == doctest::Approx (-0.5f));
+
+        // On a plain session --true-peak overrides its own fields AND turns
+        // normalisation on (UX §7.4/§10.1: the ceiling is inert without LUFS
+        // mode, and a flag must never silently do nothing). The target stays the
+        // session/default one.
+        auto plainBase = base;
+        plainBase.normaliseByLUFS = false;
+        plainBase.limitTruePeak = false;
+        const auto plainTruePeak = applyCliOverrides (plainBase, truePeak);
+        CHECK (plainTruePeak.normaliseByLUFS);
+        CHECK (plainTruePeak.limitTruePeak);
+        CHECK (plainTruePeak.normaliseToLevelDb == doctest::Approx (-15.0f));
+        CHECK (plainTruePeak.truePeakCeilingDb == doctest::Approx (-0.5f));
+        CHECK (plainTruePeak.isMastering());
+
+        // --normalise-lufs alone also turns LUFS mode on (ceiling stays stored).
+        CliOverrides normaliseOnly;
+        normaliseOnly.hasNormalise = true;
+        normaliseOnly.normaliseTarget = -12.0f;
+        const auto plainNormalise = applyCliOverrides (plainBase, normaliseOnly);
+        CHECK (plainNormalise.normaliseByLUFS);
+        CHECK_FALSE (plainNormalise.limitTruePeak);
+        CHECK (plainNormalise.normaliseToLevelDb == doctest::Approx (-12.0f));
+
+        CliOverrides plain;
+        plain.plainRender = true;
+        const auto plainOut = applyCliOverrides (base, plain);
+        CHECK_FALSE (plainOut.normaliseByLUFS);
+        CHECK_FALSE (plainOut.limitTruePeak);
+        CHECK (plainOut.normaliseToLevelDb == doctest::Approx (-15.0f));
+        CHECK (plainOut.truePeakCeilingDb == doctest::Approx (-2.0f));
+        CHECK_FALSE (plainOut.dither);
+
+        // Combined flags (both values override, normalise stays on).
+        CliOverrides both;
+        both.hasNormalise = true;
+        both.normaliseTarget = -12.0f;
+        both.hasTruePeak = true;
+        both.truePeakCeiling = -0.5f;
+        const auto bothOut = applyCliOverrides (base, both);
+        CHECK (bothOut.normaliseToLevelDb == doctest::Approx (-12.0f));
+        CHECK (bothOut.truePeakCeilingDb == doctest::Approx (-0.5f));
+        CHECK_FALSE (bothOut.dither);
+    }
+}
+
+TEST_CASE ("Mastering settings UI model: states/validation/dirty/plain")
+{
+    using namespace rrs;
+    using namespace rrs::masteringui;
+
+    // Always ASCII '.', one decimal, sign kept, no "-0.0".
+    CHECK (formatMasteringValue (-13.5f) == "-13.5");
+    CHECK (formatMasteringValue (-1.0f) == "-1.0");
+    CHECK (formatMasteringValue (-14.0f) == "-14.0");
+    CHECK (formatMasteringValue (0.0f) == "0.0");
+    CHECK (formatMasteringValue (-0.0f) == "0.0");
+    CHECK (formatMasteringValue (-69.99f) == "-70.0");
+
+    // Strict UI parsing + ranges (comma accepted; no silent clamping).
+    float value = 0.0f;
+    TextKey key = TextKey::Mst_InvalidTarget;
+    CHECK (parseMasteringValue ("-14,5", false, value, key));
+    CHECK (value == doctest::Approx (-14.5f));
+    CHECK (key == TextKey::Mst_InvalidTarget);
+    CHECK (parseMasteringValue ("-70", false, value, key));
+    CHECK (value == doctest::Approx (-70.0f));
+    CHECK (parseMasteringValue ("0", false, value, key));
+    CHECK (value == doctest::Approx (0.0f));
+    CHECK (parseMasteringValue ("-1,5", true, value, key));
+    CHECK (value == doctest::Approx (-1.5f));
+    CHECK (key == TextKey::Mst_InvalidCeiling);
+    CHECK (parseMasteringValue ("-30", true, value, key));
+    CHECK (parseMasteringValue ("0", true, value, key));
+
+    for (const char* bad : { "-75", "0.5", "abc", "", "-14,", "nan", "-70.1" })
+    {
+        INFO ("target input: " << bad);
+        key = TextKey::Mst_InvalidCeiling;
+        CHECK_FALSE (parseMasteringValue (juce::String (bad), false, value, key));
+        CHECK (key == TextKey::Mst_InvalidTarget);
+    }
+
+    for (const char* bad : { "-31", "1", "abc", "", "-1.0x", "-30.1" })
+    {
+        INFO ("ceiling input: " << bad);
+        key = TextKey::Mst_InvalidTarget;
+        CHECK_FALSE (parseMasteringValue (juce::String (bad), true, value, key));
+        CHECK (key == TextKey::Mst_InvalidCeiling);
+    }
+
+    // Status text picks the template by the stored booleans.
+    {
+        const ScopedUiLanguage en (UiLanguage::En);
+        auto targets = defaultMastering();
+        targets.normaliseToLevelDb = -14.0f;
+        targets.truePeakCeilingDb = -1.5f;
+        CHECK (savedStatusText (targets)
+               == "Mastering: normalise -14.0 LUFS, ceiling -1.5 dBTP");
+        targets.limitTruePeak = false;
+        CHECK (savedStatusText (targets)
+               == "Mastering: normalise -14.0 LUFS, no true-peak ceiling");
+        targets.normaliseByLUFS = false;
+        CHECK (savedStatusText (targets) == "Mastering: plain render (normalise off)");
+    }
+    {
+        const ScopedUiLanguage ru (UiLanguage::Ru);
+        auto targets = defaultMastering();
+        CHECK (savedStatusText (targets)
+               == "Мастеринг: нормализация -13.5 LUFS, потолок -1.0 dBTP");
+        CHECK (savedStatusText (targets).contains ("LUFS"));
+    }
+
+    // Equality ignores dither; phase: default / dirty / plain.
+    {
+        auto stored = defaultMastering();
+        stored.normaliseToLevelDb = -15.0f;
+        stored.truePeakCeilingDb = -2.0f;
+        CHECK (masteringTargetsEqual (stored, stored));
+        auto changed = stored;
+        changed.normaliseToLevelDb = -14.0f;
+        CHECK_FALSE (masteringTargetsEqual (stored, changed));
+        CHECK (dialogPhase (stored, stored) == DialogPhase::defaults);
+        CHECK (dialogPhase (stored, changed) == DialogPhase::dirty);
+        auto plain = stored;
+        plain.normaliseByLUFS = false;
+        CHECK (dialogPhase (stored, plain) == DialogPhase::plain);
+    }
+
+    // Entry availability: needs a session and no export/A-B measurement.
+    CHECK_FALSE (dialogAvailable (false, false));
+    CHECK_FALSE (dialogAvailable (true, true));
+    CHECK_FALSE (dialogAvailable (false, true));
+    CHECK (dialogAvailable (true, false));
+
+    // Dialog geometry from the UX spec (440x330, 14 px margins).
+    const auto l = layoutDialog ({ 0, 0, dialogWidth, dialogHeight }, 150);
+    CHECK (l.intro == juce::Rectangle<int> (14, 14, 412, 16));
+    CHECK (l.normaliseToggle == juce::Rectangle<int> (14, 38, 190, 22));
+    CHECK (l.targetLabel == juce::Rectangle<int> (254, 38, 96, 22));
+    CHECK (l.targetEditor == juce::Rectangle<int> (354, 38, 72, 22));
+    CHECK (l.targetHint == juce::Rectangle<int> (354, 62, 72, 12));
+    CHECK (l.ceilingToggle == juce::Rectangle<int> (14, 80, 190, 22));
+    CHECK (l.ceilingLabel == juce::Rectangle<int> (254, 80, 96, 22));
+    CHECK (l.ceilingEditor == juce::Rectangle<int> (354, 80, 72, 22));
+    CHECK (l.ceilingHint == juce::Rectangle<int> (354, 104, 72, 12));
+    CHECK (l.separator == juce::Rectangle<int> (14, 122, 412, 1));
+    CHECK (l.dither == juce::Rectangle<int> (14, 129, 412, 16));
+    CHECK (l.caveat == juce::Rectangle<int> (14, 151, 412, 58));
+    CHECK (l.message == juce::Rectangle<int> (14, 217, 412, 28));
+    CHECK (l.resetButton == juce::Rectangle<int> (14, 286, 150, 30));
+    CHECK (l.cancelButton == juce::Rectangle<int> (258, 286, 80, 30));
+    CHECK (l.okButton == juce::Rectangle<int> (346, 286, 80, 30));
+
+    // A very wide Reset clamp stays inside the left slot (never overlaps Cancel).
+    const auto clamped = layoutDialog ({ 0, 0, dialogWidth, dialogHeight }, 300);
+    CHECK (clamped.resetButton.getRight() <= clamped.cancelButton.getX() - buttonGap);
+    CHECK (clamped.resetButton.getWidth() == 236);
+}
+
+TEST_CASE ("Mastering settings UI: 28 keys exist and stay within layout budgets")
+{
+    using namespace rrs;
+
+    const TextKey keys[] = {
+        TextKey::Main_BtnMastering, TextKey::Main_MasteringTip,
+        TextKey::Marker_MenuMastering, TextKey::Mst_DialogTitle, TextKey::Mst_Intro,
+        TextKey::Mst_NormaliseLabel, TextKey::Mst_NormaliseTip, TextKey::Mst_TargetField,
+        TextKey::Mst_TargetTip, TextKey::Mst_TargetRange, TextKey::Mst_CeilingLabel,
+        TextKey::Mst_CeilingTip, TextKey::Mst_CeilingField, TextKey::Mst_CeilingFieldTip,
+        TextKey::Mst_CeilingRange, TextKey::Mst_DitherFixed, TextKey::Mst_DitherTip,
+        TextKey::Mst_HoldBackCaveat, TextKey::Mst_CliScopeNote,
+        TextKey::Mst_PlainRenderHint, TextKey::Mst_InvalidTarget,
+        TextKey::Mst_InvalidCeiling, TextKey::Mst_ResetDefaults, TextKey::Mst_ResetTip,
+        TextKey::Mst_SavedStatus, TextKey::Mst_SavedNoCeilingStatus,
+        TextKey::Mst_SavedPlainStatus, TextKey::Mst_SaveFailed
+    };
+    REQUIRE (sizeof (keys) / sizeof (keys[0]) == 28);
+
+    const auto textWidth = [] (const juce::Font& font, const juce::String& text)
+    {
+        return juce::GlyphArrangement::getStringWidthInt (font, text);
+    };
+
+    for (auto language : { UiLanguage::En, UiLanguage::Ru })
+    {
+        const ScopedUiLanguage scoped (language);
+
+        // Reset button: preferred width (2*padX + text) within the 168 px cap.
+        CHECK (textWidth (brand::uiMedium (14.0f), tr (TextKey::Mst_ResetDefaults)) + 2 * 12
+               <= 168);
+
+        // Toggle labels (190 px slot, uiRegular 12).
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Mst_NormaliseLabel)) <= 190);
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Mst_CeilingLabel)) <= 190);
+
+        // Field labels (96 px slot).
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Mst_TargetField)) <= 96);
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Mst_CeilingField)) <= 96);
+
+        // Hints (100 px, mono 10).
+        CHECK (textWidth (brand::monoRegular (10.0f), tr (TextKey::Mst_TargetRange)) <= 100);
+        CHECK (textWidth (brand::monoRegular (10.0f), tr (TextKey::Mst_CeilingRange)) <= 100);
+
+        // Intro / Dither single line (412 px, uiRegular 12).
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Mst_Intro)) <= 412);
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Mst_DitherFixed)) <= 412);
+
+        // Caveat block: up to 2 lines each (2 x 412 px, uiRegular 11).
+        CHECK (textWidth (brand::uiRegular (11.0f), tr (TextKey::Mst_HoldBackCaveat))
+               <= 2 * 412);
+        CHECK (textWidth (brand::uiRegular (11.0f), tr (TextKey::Mst_CliScopeNote))
+               <= 2 * 412);
+
+        // Message row (2 lines x 412, uiRegular 11).
+        for (auto key : { TextKey::Mst_InvalidTarget, TextKey::Mst_InvalidCeiling,
+                          TextKey::Mst_PlainRenderHint })
+            CHECK (textWidth (brand::uiRegular (11.0f), tr (key)) <= 2 * 412);
+
+        CHECK (textWidth (brand::uiRegular (11.0f),
+                          applyPlaceholders (tr (TextKey::Mst_SaveFailed),
+                                             { { "error", juce::String ("x") } }))
+               <= 2 * 412);
+
+        // Tooltips: <= 360 px at uiRegular 12.
+        const TextKey tooltips[] = {
+            TextKey::Main_MasteringTip, TextKey::Mst_NormaliseTip,
+            TextKey::Mst_TargetTip, TextKey::Mst_CeilingTip,
+            TextKey::Mst_CeilingFieldTip, TextKey::Mst_DitherTip, TextKey::Mst_ResetTip
+        };
+
+        for (auto key : tooltips)
+        {
+            INFO ("tooltip " << (int) key);
+            CHECK (textWidth (brand::uiRegular (12.0f), tr (key)) <= 360);
+        }
+
+        // Status templates carry the documented units and placeholders.
+        auto targets = defaultMastering();
+        targets.normaliseToLevelDb = -14.0f;
+        targets.truePeakCeilingDb = -1.5f;
+        const auto status = masteringui::savedStatusText (targets);
+        CHECK (status.contains ("LUFS"));
+        CHECK (status.contains ("-14.0"));
+        CHECK (status.contains ("-1.5"));
+        CHECK (status.contains ("dBTP"));
+        CHECK (brand::uiRegular (12.0f).getHeight() <= 22.0f);
+    }
+
+    // All 28 strings are distinct within each language.
+    for (auto language : { UiLanguage::En, UiLanguage::Ru })
+    {
+        const ScopedUiLanguage scoped (language);
+        std::set<juce::String> seen;
+
+        for (auto key : keys)
+            CHECK (seen.insert (tr (key)).second);
+    }
+}
+
+TEST_CASE ("action row: mastering button keeps the 1100x820 minimum a single row")
+{
+    using namespace rrs;
+
+    const auto stemsWidth = [] (const juce::String& text)
+    {
+        // BrandButton: 2*padX (12) + icon (16) + gap (6) + text, clamped [72,168].
+        const auto width = 2 * 12 + 16 + 6
+                           + juce::GlyphArrangement::getStringWidthInt (
+                               brand::uiMedium (14.0f), text);
+        return juce::jlimit (72, 168, width);
+    };
+
+    const auto buildEntries = [] (int stemsW)
+    {
+        std::vector<actionrow::Entry> entries;
+        const auto addButton = [&entries, stemsW] (int width)
+        {
+            entries.push_back ({ width == -1 ? stemsW : width, false });
+        };
+
+        for (int i = 0; i < 5; ++i)
+            addButton (32);                    // New/Open/Concert/Save/Save As
+        entries.push_back ({ actionrow::dividerWidth, true });
+        for (int i = 0; i < 6; ++i)
+            addButton (32);                    // Close/Import/Normalise/Export/Region/Clear
+        addButton (-1);                        // Stems (text + icon)
+        addButton (32);                        // Mastering
+        for (int i = 0; i < 9; ++i)
+            addButton (32);                    // Plugins..Piano roll
+        entries.push_back ({ actionrow::dividerWidth, true });
+        addButton (32);                        // Settings
+        addButton (32);                        // About
+        return entries;
+    };
+
+    const auto checkLayout = [] (const actionrow::Result& result, int width)
+    {
+        CHECK (result.rows >= 1);
+        CHECK (result.height == result.rows * actionrow::rowHeight
+                                  + (result.rows - 1) * result.gapUsed);
+
+        for (const auto& placement : result.placements)
+        {
+            INFO ("placement " << placement.x << "," << placement.y << " "
+                               << placement.width);
+            CHECK (placement.x >= 0);
+            CHECK (placement.x + placement.width <= width);
+        }
+
+        // No two controls overlap within a row.
+        for (size_t i = 0; i < result.placements.size(); ++i)
+            for (size_t j = i + 1; j < result.placements.size(); ++j)
+            {
+                const auto& a = result.placements[i];
+                const auto& b = result.placements[j];
+
+                if (a.y != b.y)
+                    continue;
+
+                const bool separated = a.x + a.width <= b.x || b.x + b.width <= a.x;
+                CHECK (separated);
+            }
+    };
+
+    for (auto language : { UiLanguage::En, UiLanguage::Ru })
+    {
+        const ScopedUiLanguage scoped (language);
+        const auto entries = buildEntries (
+            stemsWidth (tr (TextKey::Main_BtnExportStems)));
+        REQUIRE (entries.size() == 26);   // 24 buttons + 2 group dividers
+
+        // 1100 px window - 2*12 outer margin = 1076 px action row.
+        const auto single = actionrow::layout (0, 1076, 100, entries);
+        CHECK (single.rows == 1);
+        CHECK (single.height == actionrow::rowHeight);
+        CHECK (single.gapUsed == actionrow::tightGap);
+        checkLayout (single, 1076);
+
+        // Narrow: wraps to multiple rows with no overlap and stays in bounds.
+        const auto narrow = actionrow::layout (0, 776, 100, entries);
+        CHECK (narrow.rows > 1);
+        checkLayout (narrow, 776);
+
+        // Very narrow: every control still lands inside the bounds.
+        const auto tiny = actionrow::layout (0, 320, 100, entries);
+        CHECK (tiny.rows > narrow.rows);
+        checkLayout (tiny, 320);
+    }
 }

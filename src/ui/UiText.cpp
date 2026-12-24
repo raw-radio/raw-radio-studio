@@ -943,6 +943,34 @@ namespace rrs::detail
             case TextKey::Ab_MeasuredStatus: return "A/B measured: {dLufs}, {dTp}, matched gain {gain}";
             case TextKey::Ab_CancelledStatus: return "A/B measurement cancelled.";
             case TextKey::Ab_ProvTip: return "{path}\n{date} UTC - read-only (never copied or rendered)";
+            case TextKey::Main_BtnMastering: return "Mastering";
+            case TextKey::Main_MasteringTip: return "Mastering settings: LUFS target and true-peak ceiling";
+            case TextKey::Marker_MenuMastering: return "Mastering settings...";
+            case TextKey::Mst_DialogTitle: return "Mastering settings";
+            case TextKey::Mst_Intro: return "Targets for WAV mix renders of this session (24-bit).";
+            case TextKey::Mst_NormaliseLabel: return "Normalise by LUFS";
+            case TextKey::Mst_NormaliseTip: return "Normalise the render to the target integrated loudness";
+            case TextKey::Mst_TargetField: return "Target (LUFS)";
+            case TextKey::Mst_TargetTip: return "Loudness target in LUFS, -70.0 to 0.0 (default -13.5)";
+            case TextKey::Mst_TargetRange: return "-70.0 .. 0.0";
+            case TextKey::Mst_CeilingLabel: return "Limit true peak";
+            case TextKey::Mst_CeilingTip: return "Holds the gain back so true peak stays under the ceiling";
+            case TextKey::Mst_CeilingField: return "Ceiling (dBTP)";
+            case TextKey::Mst_CeilingFieldTip: return "Ceiling in dBTP, -30.0 to 0.0 (default -1.0)";
+            case TextKey::Mst_CeilingRange: return "-30.0 .. 0.0";
+            case TextKey::Mst_DitherFixed: return "Dither: off (24-bit)";
+            case TextKey::Mst_DitherTip: return "Dither is off at 24-bit; reports record dither: false";
+            case TextKey::Mst_HoldBackCaveat: return "Gain hold-back only, not a brickwall limiter: add a limiter plugin to the master chain for -13.5 LUFS delivery.";
+            case TextKey::Mst_CliScopeNote: return "Saved in this session; CLI flags override it for command-line renders.";
+            case TextKey::Mst_PlainRenderHint: return "Normalise is off: plain render (no loudness or true-peak processing).";
+            case TextKey::Mst_InvalidTarget: return "Enter a target from -70.0 to 0.0 LUFS.";
+            case TextKey::Mst_InvalidCeiling: return "Enter a ceiling from -30.0 to 0.0 dBTP.";
+            case TextKey::Mst_ResetDefaults: return "Reset to defaults";
+            case TextKey::Mst_ResetTip: return "Reset to -13.5 LUFS / -1.0 dBTP defaults";
+            case TextKey::Mst_SavedStatus: return "Mastering: normalise {target} LUFS, ceiling {ceiling} dBTP";
+            case TextKey::Mst_SavedNoCeilingStatus: return "Mastering: normalise {target} LUFS, no true-peak ceiling";
+            case TextKey::Mst_SavedPlainStatus: return "Mastering: plain render (normalise off)";
+            case TextKey::Mst_SaveFailed: return "Could not save mastering settings: {error}";
         }
 
         return "";

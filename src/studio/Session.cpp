@@ -602,6 +602,12 @@ namespace rrs
         // `<studio>/mix/regions/<markerId>.json` is only an audit copy.
         const juce::Identifier idMixScenes { "rrsMixScenes" };
 
+        // Per-session mastering targets (P4-4): one root state property holding a
+        // JSON object with five keys (normaliseByLUFS, normaliseToLevelDb,
+        // limitTruePeak, truePeakCeilingDb, dither=false). Not mix data: never in
+        // recipes/scenes/notes.json/app settings.
+        const juce::Identifier idMasteringTargets { "rrsMasteringTargets" };
+
         // When an input track is deliberately converted to a MIDI track (legacy
         // sessions, or the fallback path when a fresh MIDI track cannot be
         // created), the original input mapping is snapshotted here so removing
@@ -3821,6 +3827,99 @@ namespace rrs
         // session has no cm sidecar (its take-sidecar shape is another writer's) and
         // this call is a no-op there.
         writeConcertRecordingNotes();
+    }
+
+    //==============================================================================
+    // Per-session mastering targets (P4-4)
+    WavExportMastering Session::getMasteringSettings() const
+    {
+        if (edit == nullptr)
+            return defaultMastering();
+
+        const auto value = edit->state.getProperty (idMasteringTargets);
+        juce::String text;
+
+        if (value.isString())
+            text = value.toString();
+        else if (value.getDynamicObject() != nullptr)
+            text = juce::JSON::toString (value, false);
+
+        return masteringtargets::fromJson (text);
+    }
+
+    bool Session::setMasteringSettings (const WavExportMastering& settingsIn,
+                                        juce::String& error)
+    {
+        if (rejectAbMeasurementMutation ("change mastering targets", &error))
+            return false;
+
+        error.clear();
+
+        auto settings = masteringtargets::toWavExportMastering (settingsIn);
+
+        if (! masteringtargets::validate (settings, error))
+        {
+            lastError = error;
+            return false;
+        }
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        // Stored targets are canonicalised to the dialog/JSON precision (0.1 dB),
+        // so the dialog display, the equality check (no-op) and the property
+        // always agree. CLI overrides never go through this step (the report
+        // records the exact override value that was rendered).
+        settings = masteringtargets::canonicalize (settings);
+
+        if (masteringtargets::sameSettings (getMasteringSettings(), settings))
+        {
+            clearLastError();
+            return true;   // no change: no transaction, no save
+        }
+
+        const bool wasDirty = edit->hasChangedSinceSaved();
+        const auto previous = edit->state.getProperty (idMasteringTargets);
+        const auto priorError = lastError;
+
+        beginUndoTransaction ("Mastering settings");
+        edit->state.setProperty (idMasteringTargets,
+                                 masteringtargets::toJson (settings),
+                                 &edit->getUndoManager());
+
+        // Quiet save (no modal) that also lifts monitoring bypass / bus-listen
+        // first (same contract as `save()`): transient monitoring state must
+        // never leak into the .tracktionedit. Success requires the Edit to be
+        // clean afterwards (a failed temp-file rename leaves it dirty).
+        const bool saved = saveInternalQuietLiftingTransients();
+
+        if (! saved)
+        {
+            // Roll back ONLY this transaction: removes the failed step from the
+            // undo history and never leaves it on the redo stack (a redo must not
+            // be able to apply targets that were never written).
+            const bool rolledBack = edit->getUndoManager().undoCurrentTransactionOnly();
+
+            if (! rolledBack)
+                edit->state.setProperty (idMasteringTargets, previous, nullptr);
+
+            if (! wasDirty)
+                edit->resetChangedStatus();
+
+            // Use the engine's fresh reason when it produced one for THIS attempt;
+            // otherwise a fixed static text (never a stale/empty message).
+            error = (lastError.isNotEmpty() && lastError != priorError)
+                        ? lastError
+                        : juce::String ("Could not save the session.");
+            lastError = error;
+            return false;
+        }
+
+        notifyChanged();
+        return true;
     }
 
     //==============================================================================
@@ -20046,6 +20145,53 @@ namespace rrs
             clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
 
         return saveInternal (/*warnOfFailure*/ true);
+    }
+
+    bool Session::saveInternalQuietLiftingTransients()
+    {
+        // A transient monitoring bypass must never leak into the project: lift it
+        // (restoring the real `enabled` values) before the Edit is serialised.
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
+
+        // A transient bus-listen mode is monitoring-only too: restore the real
+        // output routing before the Edit is serialised.
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
+        const auto stampBefore = editFile != juce::File()
+                                     ? editFile.getLastModificationTime()
+                                     : juce::Time();
+        const bool saved = saveInternal (/*warnOfFailure*/ false);
+
+        if (! saved || edit == nullptr)
+            return false;
+
+        if (editFile == juce::File())
+            return true;
+
+        // A failed temp-file rename leaves the OLD file in place, so saveInternal
+        // still reports true. Verify the write the same way saveVerified() does:
+        // timestamp moved, or the folder accepted a real probe and the Edit is
+        // clean (the dirty flag comes from async undo messages, so flush them).
+        const bool fileStillThere = editFile.existsAsFile();
+
+        if (fileStillThere && editFile.getLastModificationTime() != stampBefore)
+            return true;
+
+        const auto probe = editFile.getSiblingFile (".rrs-mastering-save-probe-"
+                                                    + juce::Uuid().toString());
+        const bool probeWrote = probe.replaceWithText ("probe");
+        probe.deleteFile();
+
+        edit->getUndoManager().dispatchPendingMessages();
+
+        if (fileStillThere && probeWrote && ! edit->hasChangedSinceSaved())
+            return true;
+
+        lastError = probeWrote ? "the write did not land (the temp file was not renamed)"
+                               : "the session folder did not accept a write";
+        return false;
     }
 
     bool Session::saveInternal (bool warnOfFailure)

@@ -81,6 +81,7 @@ int main (int argc, char** argv)
 #include "ui/MarkerListModel.h"
 #include "ui/MarkerListPanel.h"
 #include "ui/ReferenceAbPanel.h"
+#include "ui/MasteringSettingsDialog.h"
 #include "ui/MixerStripMeter.h"
 #include "ui/BusModel.h"
 #include "ui/Timeline.h"
@@ -41587,5 +41588,1098 @@ TEST_CASE ("concert session: build failure leaves meters detached and close is s
         session.close();
     }
 
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P4-4 — per-session mastering settings (FR-MM-10, FR-MST-2/5/7, R6-9)
+namespace
+{
+    rrs::WavExportMastering customTargets (float target, float ceiling,
+                                           bool normalise = true, bool limit = true)
+    {
+        auto out = rrs::defaultMastering();
+        out.normaliseByLUFS = normalise;
+        out.normaliseToLevelDb = target;
+        out.limitTruePeak = limit;
+        out.truePeakCeilingDb = ceiling;
+        out.dither = false;
+        return out;
+    }
+
+    bool renderSessionToFile (rrs::Session& session, const juce::File& destination,
+                              const rrs::WavExportMastering& mastering, juce::String& errorOut)
+    {
+        if (session.getEdit() == nullptr)
+        {
+            errorOut = "no open edit";
+            return false;
+        }
+
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String message;
+        };
+        const auto state = std::make_shared<State>();
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), destination,
+            [state] (bool ok, juce::File, juce::String text)
+            {
+                state->ok = ok;
+                state->message = text;
+                state->finished.store (true);
+            },
+            /*suppressMetronome*/ true, {}, mastering);
+
+        if (handle == nullptr)
+        {
+            errorOut = "could not start the render";
+            return false;
+        }
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 120000.0;
+
+        while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        handle.reset();
+        errorOut = state->message;
+        return state->finished.load() && state->ok;
+    }
+
+    juce::var reportProperty (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    }
+}
+
+TEST_CASE ("mastering settings: per-session targets survive save/open and stay out of recipe/scene/notes")
+{
+    using namespace rrs;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    auto dir = scratchDirectory ("mastering-settings-session");
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1" }, "", true, 1.0);
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getEdit() != nullptr);
+
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), defaultMastering()));
+    CHECK (masteringtargets::sameSettings (session.getMasteringTargets(), defaultMastering()));
+
+    const auto targets = customTargets (-16.0f, -1.5f);
+    juce::String error;
+    REQUIRE (session.setMasteringSettings (targets, error));
+    CHECK (error.isEmpty());
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), targets));
+
+    // Root property JSON with exactly the five keys (dither false).
+    const auto property = session.getEdit()->state.getProperty ("rrsMasteringTargets").toString();
+    CHECK (property.contains ("normaliseByLUFS"));
+    const auto parsed = juce::JSON::parse (property);
+    REQUIRE (parsed.getDynamicObject() != nullptr);
+    CHECK (parsed.getDynamicObject()->getProperties().size() == 5);
+    CHECK ((double) reportProperty (parsed, "normaliseToLevelDb") == doctest::Approx (-16.0));
+    CHECK ((double) reportProperty (parsed, "truePeakCeilingDb") == doctest::Approx (-1.5));
+    CHECK_FALSE ((bool) reportProperty (parsed, "dither"));
+
+    // Never in the mix recipe.
+    juce::String recipe;
+    juce::StringArray warnings;
+    REQUIRE (session.captureMixStateAsRecipeJson (recipe, error, &warnings));
+    INFO (recipe.toStdString());
+    CHECK_FALSE (recipe.contains ("rrsMasteringTargets"));
+    CHECK_FALSE (recipe.contains ("normaliseToLevelDb"));
+    CHECK_FALSE (recipe.contains ("truePeakCeilingDb"));
+
+    // Never in a region mix scene.
+    REQUIRE (session.addRegion (0.0, 0.5));
+    int regionId = 0;
+
+    for (const auto& marker : session.getMarkers())
+        if (marker.isRegion)
+            regionId = marker.markerId;
+
+    REQUIRE (regionId != 0);
+    REQUIRE (session.setMixScene (regionId, recipe, error));
+    const auto sceneJson = session.getMixSceneRecipeJson (regionId);
+    REQUIRE (sceneJson.isNotEmpty());
+    CHECK_FALSE (sceneJson.contains ("rrsMasteringTargets"));
+    CHECK_FALSE (sceneJson.contains ("normaliseToLevelDb"));
+    CHECK_FALSE (sceneJson.contains ("truePeakCeilingDb"));
+
+    // Never in studio/notes.json (the concert audit sidecar).
+    const auto notesFile = session.getStudioDirectory().getChildFile ("notes.json");
+
+    if (! notesFile.existsAsFile())
+        session.writeMarkerAuditCopy();
+
+    REQUIRE (notesFile.existsAsFile());
+    const auto notes = notesFile.loadFileAsString();
+    CHECK_FALSE (notes.contains ("rrsMasteringTargets"));
+    CHECK_FALSE (notes.contains ("normaliseToLevelDb"));
+    CHECK_FALSE (notes.contains ("truePeakCeilingDb"));
+
+    // Save -> close -> open: the targets survive via the Edit property.
+    const auto editFile = session.getEditFile();
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    REQUIRE (reopened.getEdit() != nullptr);
+    CHECK (masteringtargets::sameSettings (reopened.getMasteringSettings(), targets));
+    const auto reopenedJson = juce::JSON::parse (
+        reopened.getEdit()->state.getProperty ("rrsMasteringTargets").toString());
+    REQUIRE (reopenedJson.getDynamicObject() != nullptr);
+    CHECK ((double) reportProperty (reopenedJson, "normaliseToLevelDb")
+           == doctest::Approx (-16.0));
+    CHECK ((double) reportProperty (reopenedJson, "truePeakCeilingDb")
+           == doctest::Approx (-1.5));
+
+    // A fresh session starts from the defaults (per-session, not global).
+    {
+        Session fresh (audio);
+        REQUIRE (fresh.createNew (dir.getChildFile ("Fresh.tracktionedit")));
+        CHECK (masteringtargets::sameSettings (fresh.getMasteringSettings(), defaultMastering()));
+    }
+
+    reopened.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: session targets change GUI-style render and report records actual values")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-render");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Targets.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    // Custom targets (-16 LUFS / -1.5 dBTP); dither=true is forced off (R6-9).
+    auto targets = customTargets (-16.0f, -1.5f);
+    targets.dither = true;
+    juce::String error;
+    REQUIRE (session.setMasteringSettings (targets, error));
+    INFO (error.toStdString());
+    const auto stored = session.getMasteringSettings();
+    CHECK (stored.normaliseByLUFS);
+    CHECK (stored.normaliseToLevelDb == doctest::Approx (-16.0f));
+    CHECK (stored.limitTruePeak);
+    CHECK (stored.truePeakCeilingDb == doctest::Approx (-1.5f));
+    CHECK_FALSE (stored.dither);
+
+    // GUI-style render uses session.getMasteringSettings() and writes the ACTUAL
+    // targets into the report (dither false).
+    const auto dest = dir.getChildFile ("session-mix.wav");
+    REQUIRE (renderSessionToFile (session, dest, masteringForSession (session), error));
+    INFO (error.toStdString());
+    const auto reportFile = WavExport::reportFileFor (dest);
+    REQUIRE (reportFile.existsAsFile());
+    const auto report = juce::JSON::parse (reportFile.loadFileAsString());
+    REQUIRE (report.getDynamicObject() != nullptr);
+    const auto reportTargets = reportProperty (report, "targets");
+    CHECK ((bool) reportProperty (reportTargets, "normaliseByLUFS"));
+    CHECK ((double) reportProperty (reportTargets, "normaliseToLevelDb")
+           == doctest::Approx (-16.0));
+    CHECK ((bool) reportProperty (reportTargets, "limitTruePeak"));
+    CHECK ((double) reportProperty (reportTargets, "truePeakCeilingDb")
+           == doctest::Approx (-1.5));
+    CHECK_FALSE ((bool) reportProperty (reportTargets, "dither"));
+    const auto measured = reportProperty (report, "measured");
+    const auto lufs = (double) reportProperty (measured, "integratedLufs");
+    CHECK (std::abs (lufs - (-16.0)) < 0.6);
+    CHECK (reportProperty (report, "masterChain").isArray());
+
+    // Ceiling off with normalise on: report carries limitTruePeak=false and the
+    // stored ceiling; status template is the "no true-peak ceiling" one.
+    REQUIRE (session.setMasteringSettings (customTargets (-16.0f, -1.5f, true, false), error));
+    const auto noCeilingDest = dir.getChildFile ("session-no-ceiling.wav");
+    REQUIRE (renderSessionToFile (session, noCeilingDest, masteringForSession (session), error));
+    const auto noCeilingReport = juce::JSON::parse (
+        WavExport::reportFileFor (noCeilingDest).loadFileAsString());
+    const auto noCeilingTargets = reportProperty (noCeilingReport, "targets");
+    CHECK ((bool) reportProperty (noCeilingTargets, "normaliseByLUFS"));
+    CHECK_FALSE ((bool) reportProperty (noCeilingTargets, "limitTruePeak"));
+    CHECK ((double) reportProperty (noCeilingTargets, "truePeakCeilingDb")
+           == doctest::Approx (-1.5));
+    CHECK_FALSE ((bool) reportProperty (noCeilingTargets, "dither"));
+
+    // Plain render: normalise off, stored limitTruePeak stays visible in the
+    // structure/report (decision 4), dither false; the file is NOT normalised.
+    REQUIRE (session.setMasteringSettings (customTargets (-16.0f, -1.5f, false, true), error));
+    const auto plainDest = dir.getChildFile ("session-plain.wav");
+    REQUIRE (renderSessionToFile (session, plainDest, masteringForSession (session), error));
+    const auto plainReport = juce::JSON::parse (
+        WavExport::reportFileFor (plainDest).loadFileAsString());
+    const auto plainTargets = reportProperty (plainReport, "targets");
+    CHECK_FALSE ((bool) reportProperty (plainTargets, "normaliseByLUFS"));
+    CHECK ((bool) reportProperty (plainTargets, "limitTruePeak"));
+    CHECK ((double) reportProperty (plainTargets, "normaliseToLevelDb")
+           == doctest::Approx (-16.0));
+    CHECK_FALSE ((bool) reportProperty (plainTargets, "dither"));
+    const auto plainLufs = (double) reportProperty (
+        reportProperty (plainReport, "measured"), "integratedLufs");
+    CHECK (std::abs (plainLufs - (-16.0)) > 1.0);   // not normalised
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: CLI override beats session targets")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-cli");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("CliBase.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    const auto sessionTargets = customTargets (-15.0f, -2.0f);
+    juce::String error;
+    REQUIRE (session.setMasteringSettings (sessionTargets, error));
+
+    // CLI overrides only its own fields for one render; the session is untouched.
+    masteringtargets::CliOverrides cli;
+    cli.hasNormalise = true;
+    cli.normaliseTarget = -12.0f;
+    cli.hasTruePeak = true;
+    cli.truePeakCeiling = -0.5f;
+    const auto overridden = masteringtargets::applyCliOverrides (
+        session.getMasteringSettings(), cli);
+    CHECK (overridden.normaliseByLUFS);
+    CHECK (overridden.normaliseToLevelDb == doctest::Approx (-12.0f));
+    CHECK (overridden.limitTruePeak);
+    CHECK (overridden.truePeakCeilingDb == doctest::Approx (-0.5f));
+    CHECK_FALSE (overridden.dither);
+
+    const auto dest = dir.getChildFile ("cli-override.wav");
+    REQUIRE (renderSessionToFile (session, dest, overridden, error));
+    const auto report = juce::JSON::parse (
+        WavExport::reportFileFor (dest).loadFileAsString());
+    const auto targets = reportProperty (report, "targets");
+    CHECK ((double) reportProperty (targets, "normaliseToLevelDb")
+           == doctest::Approx (-12.0));
+    CHECK ((double) reportProperty (targets, "truePeakCeilingDb")
+           == doctest::Approx (-0.5));
+    CHECK ((bool) reportProperty (targets, "normaliseByLUFS"));
+
+    // The session keeps its own stored targets (CLI never writes back).
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), sessionTargets));
+    const auto savedProperty = juce::JSON::parse (
+        session.getEdit()->state.getProperty ("rrsMasteringTargets").toString());
+    REQUIRE (savedProperty.getDynamicObject() != nullptr);
+    CHECK ((double) reportProperty (savedProperty, "normaliseToLevelDb")
+           == doctest::Approx (-15.0));
+    CHECK ((double) reportProperty (savedProperty, "truePeakCeilingDb")
+           == doctest::Approx (-2.0));
+
+    // Without flags the base is the session's targets.
+    const auto base = masteringtargets::applyCliOverrides (session.getMasteringSettings(), {});
+    CHECK (masteringtargets::sameSettings (base, sessionTargets));
+
+    // M1: --true-peak on a plain session must not stay inert: it turns LUFS mode
+    // on and renders normalised to the session target with the override ceiling.
+    {
+        REQUIRE (session.setMasteringSettings (customTargets (-15.0f, -2.0f, false, false), error));
+        CHECK_FALSE (session.getMasteringSettings().normaliseByLUFS);
+        const auto plainSessionBase = session.getMasteringSettings();
+
+        masteringtargets::CliOverrides truePeakOnly;
+        truePeakOnly.hasTruePeak = true;
+        truePeakOnly.truePeakCeiling = -0.5f;
+        const auto applied = masteringtargets::applyCliOverrides (plainSessionBase,
+                                                                  truePeakOnly);
+        CHECK (applied.normaliseByLUFS);
+        CHECK (applied.limitTruePeak);
+        CHECK (applied.normaliseToLevelDb == doctest::Approx (-15.0f));
+        CHECK (applied.truePeakCeilingDb == doctest::Approx (-0.5f));
+
+        const auto truePeakDest = dir.getChildFile ("cli-true-peak-plain.wav");
+        REQUIRE (renderSessionToFile (session, truePeakDest, applied, error));
+        const auto truePeakReport = juce::JSON::parse (
+            WavExport::reportFileFor (truePeakDest).loadFileAsString());
+        const auto truePeakTargets = reportProperty (truePeakReport, "targets");
+        CHECK ((bool) reportProperty (truePeakTargets, "normaliseByLUFS"));
+        CHECK ((bool) reportProperty (truePeakTargets, "limitTruePeak"));
+        CHECK ((double) reportProperty (truePeakTargets, "normaliseToLevelDb")
+               == doctest::Approx (-15.0));
+        CHECK ((double) reportProperty (truePeakTargets, "truePeakCeilingDb")
+               == doctest::Approx (-0.5));
+        CHECK_FALSE ((bool) reportProperty (truePeakTargets, "dither"));
+
+        // The session stays plain (CLI never writes back).
+        CHECK_FALSE (session.getMasteringSettings().normaliseByLUFS);
+        CHECK (session.getMasteringSettings().limitTruePeak == false);
+
+        // Restore the baseline targets for the remaining checks.
+        REQUIRE (session.setMasteringSettings (sessionTargets, error));
+    }
+
+    // --plain-render wins for the render: both modes off in the report.
+    masteringtargets::CliOverrides plain;
+    plain.plainRender = true;
+    const auto plainApplied = masteringtargets::applyCliOverrides (
+        session.getMasteringSettings(), plain);
+    CHECK_FALSE (plainApplied.normaliseByLUFS);
+    CHECK_FALSE (plainApplied.limitTruePeak);
+    const auto plainDest = dir.getChildFile ("cli-plain.wav");
+    REQUIRE (renderSessionToFile (session, plainDest, plainApplied, error));
+    const auto plainReport = juce::JSON::parse (
+        WavExport::reportFileFor (plainDest).loadFileAsString());
+    const auto plainTargets = reportProperty (plainReport, "targets");
+    CHECK_FALSE ((bool) reportProperty (plainTargets, "normaliseByLUFS"));
+    CHECK_FALSE ((bool) reportProperty (plainTargets, "limitTruePeak"));
+    CHECK_FALSE ((bool) reportProperty (plainTargets, "dither"));
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), sessionTargets));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: invalid targets refused without mutation")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-invalid");
+    AudioEngine audio (false);
+
+    {
+        Session noSession (audio);
+        juce::String error;
+        CHECK_FALSE (noSession.setMasteringSettings (defaultMastering(), error));
+        CHECK (error == "No open session.");
+        CHECK_FALSE (noSession.setMasteringSettings (customTargets (0.5f, -1.0f), error));
+        CHECK (error.contains ("mastering target"));
+    }
+
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Invalid.tracktionedit")));
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto undoBefore = session.getUndoDescription();
+    const auto stateBefore = session.getEdit()->state.toXmlString();
+
+    juce::String error;
+    for (auto bad : { customTargets (0.5f, -1.0f), customTargets (-70.5f, -1.0f),
+                      customTargets (std::numeric_limits<float>::quiet_NaN(), -1.0f) })
+    {
+        error.clear();
+        CHECK_FALSE (session.setMasteringSettings (bad, error));
+        CHECK (error == "The mastering target must be between -70 and 0 LUFS.");
+        CHECK (session.getLastError() == error);
+    }
+
+    for (auto bad : { customTargets (-14.0f, 1.0f), customTargets (-14.0f, -31.0f),
+                      customTargets (-14.0f, std::numeric_limits<float>::infinity()) })
+    {
+        error.clear();
+        CHECK_FALSE (session.setMasteringSettings (bad, error));
+        CHECK (error == "The true-peak ceiling must be between -30 and 0 dBTP.");
+        CHECK (session.getLastError() == error);
+    }
+
+    // No mutation, no undo step, no save, no property.
+    CHECK (session.getEdit()->state.toXmlString() == stateBefore);
+    CHECK (session.getUndoDescription() == undoBefore);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK_FALSE (session.getEdit()->state.hasProperty ("rrsMasteringTargets"));
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), defaultMastering()));
+
+    // Valid values at the inclusive range endpoints are accepted.
+    CHECK (session.setMasteringSettings (customTargets (-70.0f, -30.0f), error));
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(),
+                                           customTargets (-70.0f, -30.0f)));
+    CHECK (session.setMasteringSettings (customTargets (0.0f, 0.0f), error));
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(),
+                                           customTargets (0.0f, 0.0f)));
+
+    // dither=true in the input is normalised to false.
+    auto withDither = customTargets (-14.0f, -1.0f);
+    withDither.dither = true;
+    CHECK (session.setMasteringSettings (withDither, error));
+    CHECK_FALSE (session.getMasteringSettings().dither);
+    const auto storedJson = juce::JSON::parse (
+        session.getEdit()->state.getProperty ("rrsMasteringTargets").toString());
+    REQUIRE (storedJson.getDynamicObject() != nullptr);
+    CHECK (storedJson.getDynamicObject()->getProperty ("dither").isBool());
+    CHECK_FALSE ((bool) storedJson.getDynamicObject()->getProperty ("dither"));
+
+    // Stored targets are canonicalised to the dialog/JSON 0.1 dB grid (so the
+    // dialog display, dirty check and no-op equality always agree).
+    CHECK (session.setMasteringSettings (customTargets (-13.54f, -1.54f), error));
+    CHECK (session.getMasteringSettings().normaliseToLevelDb == doctest::Approx (-13.5f));
+    CHECK (session.getMasteringSettings().truePeakCeilingDb == doctest::Approx (-1.5f));
+    CHECK (session.setMasteringSettings (customTargets (-13.56f, -1.56f), error));
+    CHECK (session.getMasteringSettings().normaliseToLevelDb == doctest::Approx (-13.6f));
+    CHECK (session.getMasteringSettings().truePeakCeilingDb == doctest::Approx (-1.6f));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: set is one undo step and equal value is a no-op")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-undo");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Undo.tracktionedit")));
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto targets = customTargets (-15.0f, -2.0f);
+    juce::String error;
+    REQUIRE (session.setMasteringSettings (targets, error));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Mastering settings");
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), targets));
+
+    // Equal value: no-op (no undo step, no save).
+    const auto savesAfter = session.getSaveInvocationCountForTest();
+    const auto undoAfter = session.getUndoDescription();
+    REQUIRE (session.setMasteringSettings (targets, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesAfter);
+    CHECK (session.getUndoDescription() == undoAfter);
+
+    // One undo returns the previous (default) targets; redo returns the new ones.
+    CHECK (session.canUndo());
+    REQUIRE (session.undo());
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), defaultMastering()));
+    REQUIRE (session.redo());
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), targets));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: refused during A/B measurement")
+{
+    using namespace rrs;
+
+    AbTestHooksCleanup hooks;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    auto dir = scratchDirectory ("mastering-settings-ab-lock");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (mixFile, 48000.0, 1.0, 0.2f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refFile, 48000.0, 1.0, 0.4f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AbLock.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String error;
+    };
+    const auto state = std::make_shared<State>();
+
+    Session::setAbMeasurementTestDelayMsForTests (4000);
+    REQUIRE (session.startAbMeasurement (
+        0.0, 1.0, error,
+        [state] (bool ok, const juce::String& message)
+        {
+            state->ok = ok;
+            state->error = message;
+            state->finished.store (true);
+        }));
+
+    REQUIRE (session.isEditLockedByAbMeasurement());
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto undoBefore = session.getUndoDescription();
+    const auto stateBefore = session.getEdit()->state.toXmlString();
+
+    juce::String mutError = "sentinel";
+    CHECK_FALSE (session.setMasteringSettings (customTargets (-14.0f, -1.5f), mutError));
+    CHECK (mutError == "Cannot change mastering targets while an A/B measurement is running.");
+    CHECK (session.getLastError() == mutError);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (session.getUndoDescription() == undoBefore);
+    CHECK (session.getEdit()->state.toXmlString() == stateBefore);
+    CHECK_FALSE (session.getEdit()->state.hasProperty ("rrsMasteringTargets"));
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), defaultMastering()));
+    CHECK (session.isEditLockedByAbMeasurement());
+
+    session.cancelAbMeasurement();
+    pumpUntilAbUnlocked (session);
+    REQUIRE (state->finished.load());
+    CHECK_FALSE (session.isEditLockedByAbMeasurement());
+
+    // Unlocked again: the same call succeeds.
+    error.clear();
+    CHECK (session.setMasteringSettings (customTargets (-14.0f, -1.5f), error));
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(),
+                                           customTargets (-14.0f, -1.5f)));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: dialog states, validation, reset, cancel and accept (headless)")
+{
+    using namespace rrs;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    const ScopedAbUiLanguage en (UiLanguage::En);
+
+    // Defaults: controls, texts, static dither line (2 toggles only), phase.
+    {
+        int accepts = 0;
+        WavExportMastering accepted;
+        MasteringSettingsDialog dialog (defaultMastering(),
+                                        [&] (const WavExportMastering& targets, juce::String&)
+                                        {
+                                            ++accepts;
+                                            accepted = targets;
+                                            return true;
+                                        });
+        dialog.setSize (masteringui::dialogWidth, masteringui::dialogHeight);
+        CHECK (dialog.getPhase() == masteringui::DialogPhase::defaults);
+        CHECK (dialog.isNormaliseOn());
+        CHECK (dialog.isLimitTruePeakOn());
+        CHECK (dialog.getTargetText() == "-13.5");
+        CHECK (dialog.getCeilingText() == "-1.0");
+        CHECK (dialog.isTargetEditorEnabled());
+        CHECK (dialog.isCeilingToggleEnabled());
+        CHECK (dialog.isCeilingEditorEnabled());
+        CHECK (dialog.getMessageKind() == MasteringSettingsDialog::MessageKind::none);
+        CHECK (dialog.getMessageText().isEmpty());
+        CHECK_FALSE (dialog.isMessageError());
+        CHECK (dialog.getDitherText() == "Dither: off (24-bit)");
+        CHECK (dialog.getToggleControlCountForTests() == 2);   // no dither toggle
+        CHECK (dialog.isOkButtonEnabled());
+        CHECK (dialog.isCancelButtonEnabled());
+        CHECK (dialog.isResetButtonEnabled());
+        CHECK_FALSE (dialog.isClosed());
+
+        // Lifecycle / focus / keyboard contract (headless hooks; the real window
+        // visuals are the manual checklist item [4-4]).
+        CHECK (dialog.getWantsKeyboardFocus());
+        CHECK_FALSE (dialog.isInitialFocusTakenForTests());   // no desktop peer yet
+        CHECK (dialog.isFocusOrderSpecifiedForTests());
+        CHECK_FALSE (dialog.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)));
+        CHECK_FALSE (dialog.isClosed());
+        CHECK_FALSE (dialog.keyPressed (juce::KeyPress (juce::KeyPress::tabKey)));
+
+        // No-change OK: closes without callback or transaction.
+        CHECK (dialog.pressOk());
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 0);
+    }
+
+    // launch() is a no-op without a desktop peer (headless tests call the
+    // Session API / construct the dialog directly).
+    {
+        int accepts = 0;
+        MasteringSettingsDialog::launch (nullptr, defaultMastering(),
+                                         [&] (const WavExportMastering&, juce::String&)
+                                         {
+                                             ++accepts;
+                                             return true;
+                                         });
+        juce::Component peerless;
+        MasteringSettingsDialog::launch (&peerless, defaultMastering(),
+                                         [&] (const WavExportMastering&, juce::String&)
+                                         {
+                                             ++accepts;
+                                             return true;
+                                         });
+        CHECK (accepts == 0);
+    }
+
+    // Display-precision contract: the dialog shows/compares on the 0.1 grid;
+    // typing a value that rounds to the stored one is a no-change (no callback),
+    // while a value that differs on the grid is saved as the rounded value.
+    {
+        int accepts = 0;
+        WavExportMastering accepted;
+        MasteringSettingsDialog dialog (customTargets (-15.0f, -2.0f),
+                                        [&] (const WavExportMastering& targets, juce::String&)
+                                        {
+                                            ++accepts;
+                                            accepted = targets;
+                                            return true;
+                                        });
+        CHECK (dialog.getTargetText() == "-15.0");
+        CHECK (dialog.getPhase() == masteringui::DialogPhase::defaults);
+        dialog.setTargetText ("-15.04");
+        CHECK (dialog.getPhase() == masteringui::DialogPhase::defaults);
+        CHECK (dialog.pressOk());
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 0);   // no-change: no transaction/status
+
+        int accepts2 = 0;
+        MasteringSettingsDialog dialog2 (customTargets (-15.0f, -2.0f),
+                                         [&] (const WavExportMastering& targets, juce::String&)
+                                         {
+                                             ++accepts2;
+                                             accepted = targets;
+                                             return true;
+                                         });
+        dialog2.setTargetText ("-15.06");
+        CHECK (dialog2.getPhase() == masteringui::DialogPhase::dirty);
+        CHECK (dialog2.pressOk());
+        CHECK (accepts2 == 1);
+        CHECK (accepted.normaliseToLevelDb == doctest::Approx (-15.1f));
+    }
+
+    // Dirty text, comma decimal and Enter key -> callback with parsed values.
+    {
+        int accepts = 0;
+        WavExportMastering accepted;
+        MasteringSettingsDialog dialog (defaultMastering(),
+                                        [&] (const WavExportMastering& targets, juce::String&)
+                                        {
+                                            ++accepts;
+                                            accepted = targets;
+                                            return true;
+                                        });
+        dialog.setTargetText ("-14,5");
+        CHECK (dialog.getPhase() == masteringui::DialogPhase::dirty);
+        dialog.setCeilingText ("-2,0");
+        CHECK (dialog.simulateReturnKey());
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 1);
+        CHECK (accepted.normaliseByLUFS);
+        CHECK (accepted.normaliseToLevelDb == doctest::Approx (-14.5f));
+        CHECK (accepted.limitTruePeak);
+        CHECK (accepted.truePeakCeilingDb == doctest::Approx (-2.0f));
+        CHECK_FALSE (accepted.dither);
+    }
+
+    // Validation: invalid target keeps the dialog open with error text + focus.
+    for (const char* bad : { "-75", "0.5", "abc", "", "-14,", "nan" })
+    {
+        int accepts = 0;
+        MasteringSettingsDialog dialog (defaultMastering(),
+                                        [&] (const WavExportMastering&, juce::String&)
+                                        {
+                                            ++accepts;
+                                            return true;
+                                        });
+        dialog.setTargetText (bad);
+        CHECK_FALSE (dialog.pressOk());
+        CHECK_FALSE (dialog.isClosed());
+        CHECK (accepts == 0);
+        CHECK (dialog.getMessageKind() == MasteringSettingsDialog::MessageKind::invalidTarget);
+        CHECK (dialog.getMessageText() == tr (TextKey::Mst_InvalidTarget));
+        CHECK (dialog.isMessageError());
+        CHECK (dialog.getFocusTarget() == MasteringSettingsDialog::FocusTarget::targetEditor);
+        CHECK (dialog.isNormaliseOn());
+        CHECK (dialog.getTargetText() == juce::String (bad));
+    }
+
+    // Validation: invalid ceiling (normalise + ceiling on) focuses the ceiling editor.
+    for (const char* bad : { "-31", "1", "abc", "" })
+    {
+        int accepts = 0;
+        MasteringSettingsDialog dialog (defaultMastering(),
+                                        [&] (const WavExportMastering&, juce::String&)
+                                        {
+                                            ++accepts;
+                                            return true;
+                                        });
+        dialog.setCeilingText (bad);
+        CHECK_FALSE (dialog.pressOk());
+        CHECK_FALSE (dialog.isClosed());
+        CHECK (accepts == 0);
+        CHECK (dialog.getMessageKind() == MasteringSettingsDialog::MessageKind::invalidCeiling);
+        CHECK (dialog.getMessageText() == tr (TextKey::Mst_InvalidCeiling));
+        CHECK (dialog.isMessageError());
+        CHECK (dialog.getFocusTarget() == MasteringSettingsDialog::FocusTarget::ceilingEditor);
+    }
+
+    // Plain state: controls disabled, values kept, plain hint shown; OK saves
+    // normalise=false with the stored numbers and the stored/selected ceiling toggle.
+    {
+        int accepts = 0;
+        WavExportMastering accepted;
+        MasteringSettingsDialog dialog (defaultMastering(),
+                                        [&] (const WavExportMastering& targets, juce::String&)
+                                        {
+                                            ++accepts;
+                                            accepted = targets;
+                                            return true;
+                                        });
+        dialog.setNormaliseToggleState (false);
+        CHECK (dialog.getPhase() == masteringui::DialogPhase::plain);
+        CHECK_FALSE (dialog.isTargetEditorEnabled());
+        CHECK_FALSE (dialog.isCeilingToggleEnabled());
+        CHECK_FALSE (dialog.isCeilingEditorEnabled());
+        CHECK (dialog.getTargetText() == "-13.5");
+        CHECK (dialog.getCeilingText() == "-1.0");
+        CHECK (dialog.isLimitTruePeakOn());   // stored selection kept (dim)
+        CHECK (dialog.getMessageKind() == MasteringSettingsDialog::MessageKind::plainHint);
+        CHECK (dialog.getMessageText() == tr (TextKey::Mst_PlainRenderHint));
+        CHECK_FALSE (dialog.isMessageError());
+
+        // Values while plain are not parsed; OK goes plain with stored numbers.
+        dialog.setTargetText ("not a number");
+        CHECK (dialog.pressOk());
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 1);
+        CHECK_FALSE (accepted.normaliseByLUFS);
+        CHECK (accepted.limitTruePeak);
+        CHECK (accepted.normaliseToLevelDb == doctest::Approx (-13.5f));
+        CHECK (accepted.truePeakCeilingDb == doctest::Approx (-1.0f));
+    }
+
+    // Re-enabling normalise restores the controls and previous numbers.
+    {
+        MasteringSettingsDialog dialog (customTargets (-15.0f, -2.0f),
+                                        [&] (const WavExportMastering&, juce::String&)
+                                        { return true; });
+        dialog.setNormaliseToggleState (false);
+        CHECK_FALSE (dialog.isTargetEditorEnabled());
+        dialog.setNormaliseToggleState (true);
+        CHECK (dialog.isTargetEditorEnabled());
+        CHECK (dialog.isCeilingToggleEnabled());
+        CHECK (dialog.isCeilingEditorEnabled());
+        CHECK (dialog.getTargetText() == "-15.0");
+        CHECK (dialog.getCeilingText() == "-2.0");
+        CHECK (dialog.getMessageKind() == MasteringSettingsDialog::MessageKind::none);
+    }
+
+    // Ceiling toggle off: ceiling editor disabled, ceiling value kept; OK sends
+    // limitTruePeak=false with the stored ceiling.
+    {
+        WavExportMastering accepted;
+        int accepts = 0;
+        MasteringSettingsDialog dialog (defaultMastering(),
+                                        [&] (const WavExportMastering& targets, juce::String&)
+                                        {
+                                            ++accepts;
+                                            accepted = targets;
+                                            return true;
+                                        });
+        dialog.setLimitTruePeakToggleState (false);
+        CHECK_FALSE (dialog.isCeilingEditorEnabled());
+        CHECK (dialog.isTargetEditorEnabled());
+        CHECK (dialog.isCeilingToggleEnabled());
+        dialog.setTargetText ("-14.0");
+        CHECK (dialog.pressOk());
+        CHECK (accepts == 1);
+        CHECK (accepted.normaliseByLUFS);
+        CHECK_FALSE (accepted.limitTruePeak);
+        CHECK (accepted.normaliseToLevelDb == doctest::Approx (-14.0f));
+        CHECK (accepted.truePeakCeilingDb == doctest::Approx (-1.0f));
+        CHECK (masteringui::savedStatusText (accepted)
+               == tr (TextKey::Mst_SavedNoCeilingStatus, { { "target", "-14.0" } }));
+    }
+
+    // Reset to defaults: fills fields, clears errors, does not save or close.
+    {
+        int accepts = 0;
+        WavExportMastering accepted;
+        MasteringSettingsDialog dialog (customTargets (-15.0f, -2.0f),
+                                        [&] (const WavExportMastering& targets, juce::String&)
+                                        {
+                                            ++accepts;
+                                            accepted = targets;
+                                            return true;
+                                        });
+        dialog.setTargetText ("-75");
+        CHECK_FALSE (dialog.pressOk());
+        CHECK (dialog.isMessageError());
+        dialog.pressReset();
+        CHECK_FALSE (dialog.isClosed());
+        CHECK (accepts == 0);
+        CHECK (dialog.isNormaliseOn());
+        CHECK (dialog.isLimitTruePeakOn());
+        CHECK (dialog.getTargetText() == "-13.5");
+        CHECK (dialog.getCeilingText() == "-1.0");
+        CHECK (dialog.getMessageKind() == MasteringSettingsDialog::MessageKind::none);
+        CHECK_FALSE (dialog.isMessageError());
+        CHECK (dialog.getPhase() == masteringui::DialogPhase::dirty);   // differs from stored
+
+        CHECK (dialog.pressOk());
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 1);
+        CHECK (masteringtargets::sameSettings (accepted, defaultMastering()));
+    }
+
+    // Cancel closes without callback.
+    {
+        int accepts = 0;
+        MasteringSettingsDialog dialog (defaultMastering(),
+                                        [&] (const WavExportMastering&, juce::String&)
+                                        {
+                                            ++accepts;
+                                            return true;
+                                        });
+        dialog.setTargetText ("-14.0");
+        dialog.pressCancel();
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 0);
+    }
+
+    // Save failure: dialog stays open with Mst_SaveFailed{error}, values kept;
+    // a retry succeeds.
+    {
+        int attempts = 0;
+        WavExportMastering accepted;
+        MasteringSettingsDialog dialog (defaultMastering(),
+                                        [&] (const WavExportMastering& targets, juce::String& error)
+                                        {
+                                            ++attempts;
+
+                                            if (attempts == 1)
+                                            {
+                                                error = "Cannot change mastering targets while an A/B measurement is running.";
+                                                return false;
+                                            }
+
+                                            accepted = targets;
+                                            return true;
+                                        });
+        dialog.setTargetText ("-14.0");
+        CHECK_FALSE (dialog.pressOk());
+        CHECK_FALSE (dialog.isClosed());
+        CHECK (attempts == 1);
+        CHECK (dialog.getMessageKind() == MasteringSettingsDialog::MessageKind::saveFailed);
+        CHECK (dialog.isMessageError());
+        CHECK (dialog.getMessageText()
+               == tr (TextKey::Mst_SaveFailed,
+                      { { "error", "Cannot change mastering targets while an A/B measurement is running." } }));
+        CHECK (dialog.getTargetText() == "-14.0");
+
+        CHECK (dialog.pressOk());
+        CHECK (dialog.isClosed());
+        CHECK (attempts == 2);
+        CHECK (accepted.normaliseToLevelDb == doctest::Approx (-14.0f));
+    }
+
+    // Status texts that MainComponent shows after a successful save.
+    {
+        auto targets = defaultMastering();
+        targets.normaliseToLevelDb = -14.0f;
+        targets.truePeakCeilingDb = -1.5f;
+        CHECK (masteringui::savedStatusText (targets)
+               == "Mastering: normalise -14.0 LUFS, ceiling -1.5 dBTP");
+        targets.limitTruePeak = false;
+        CHECK (masteringui::savedStatusText (targets)
+               == "Mastering: normalise -14.0 LUFS, no true-peak ceiling");
+        targets.normaliseByLUFS = false;
+        CHECK (masteringui::savedStatusText (targets)
+               == "Mastering: plain render (normalise off)");
+    }
+}
+
+TEST_CASE ("mastering settings: failed save rolls back targets without undo/redo debris")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-save-fail");
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("SaveFail.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (0, "eq", error));
+    REQUIRE (session.save());
+
+    const auto baseline = customTargets (-15.0f, -2.0f);
+    REQUIRE (session.setMasteringSettings (baseline, error));
+    INFO (error.toStdString());
+    const auto baselineJson = session.getEdit()->state.getProperty ("rrsMasteringTargets").toString();
+    const auto undoBefore = session.getUndoDescription();
+    CHECK (undoBefore == "Mastering settings");
+
+    // A transient monitoring bypass active before the failed save: the quiet save
+    // lifts it first (same contract as save()), so no bypass state can leak.
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+    CHECK (session.isMonitoringBypassActive());
+    CHECK_FALSE (builtinEnabled (session, 0, "eq"));
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto dirtyBefore = session.hasUnsavedChanges();
+    const auto canRedoBefore = session.canRedo();
+    CHECK_FALSE (canRedoBefore);
+
+    // Make the session path a non-empty directory: `moveFileTo` cannot replace it
+    // (the old file is gone and the target is not a writable file). `saveInternal
+    // (false)` reports it without attempting a modal alert in headless runs.
+    REQUIRE (editFile.deleteFile());
+    REQUIRE (editFile.createDirectory());
+    REQUIRE (editFile.getChildFile ("keep").replaceWithText ("x"));
+
+    const auto failedTargets = customTargets (-14.0f, -1.5f);
+    error.clear();
+    CHECK_FALSE (session.setMasteringSettings (failedTargets, error));
+    INFO (error.toStdString());
+    CHECK (error.isNotEmpty());
+    CHECK (error.containsIgnoreCase ("save"));
+    CHECK (session.getLastError() == error);
+
+    // State rolled back: previous targets, property, dirty flag, undo/redo stack.
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), baseline));
+    CHECK (session.getEdit()->state.getProperty ("rrsMasteringTargets").toString()
+           == baselineJson);
+    CHECK (session.hasUnsavedChanges() == dirtyBefore);
+    CHECK (session.canUndo());
+    CHECK (session.getUndoDescription() == undoBefore);
+    CHECK (session.canRedo() == canRedoBefore);
+    CHECK_FALSE (session.redo());   // the failed step never landed on the redo stack
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), baseline));
+    CHECK (session.getSaveInvocationCountForTest() > savesBefore);   // the attempt ran
+
+    // The bypass lift happened before the write attempt and is not left active
+    // (save's contract: lift is not restored); the real plugin state is enabled.
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    CHECK (builtinEnabled (session, 0, "eq"));
+
+    // A normal save works again once the path is valid (rollback left no debris).
+    REQUIRE (editFile.deleteRecursively());
+    error.clear();
+    CHECK (session.setMasteringSettings (failedTargets, error));
+    INFO (error.toStdString());
+    CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), failedTargets));
+    CHECK_FALSE (session.hasUnsavedChanges());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: silent save failure (old file in place) rolls back without undo/redo debris")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-silent-save-fail");
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("SilentFail.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+
+    juce::String error;
+    const auto baseline = customTargets (-15.0f, -2.0f);
+    REQUIRE (session.setMasteringSettings (baseline, error));
+    const auto baselineJson = session.getEdit()->state.getProperty ("rrsMasteringTargets").toString();
+    const auto undoBefore = session.getUndoDescription();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto dirtyBefore = session.hasUnsavedChanges();
+    const auto canRedoBefore = session.canRedo();
+
+    // Read-only folder with the existing session file still in place: Tracktion's
+    // temp write fails, `saveInternal` still sees the OLD file and reports true,
+    // but the Edit stays dirty -> the quiet-save clean check detects the failure.
+    REQUIRE (dir.setReadOnly (true));
+    const bool unwritable = ! dir.hasWriteAccess();
+
+    if (unwritable)
+    {
+        const auto failedTargets = customTargets (-14.0f, -1.5f);
+        error.clear();
+        CHECK_FALSE (session.setMasteringSettings (failedTargets, error));
+        INFO (error.toStdString());
+        CHECK (error.isNotEmpty());
+        CHECK (error.containsIgnoreCase ("write"));
+        CHECK (session.getLastError() == error);
+
+        CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), baseline));
+        CHECK (session.getEdit()->state.getProperty ("rrsMasteringTargets").toString()
+               == baselineJson);
+        CHECK (session.hasUnsavedChanges() == dirtyBefore);
+        CHECK (session.canUndo());
+        CHECK (session.getUndoDescription() == undoBefore);
+        CHECK (session.canRedo() == canRedoBefore);
+        CHECK_FALSE (session.redo());
+        CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), baseline));
+        CHECK (session.getSaveInvocationCountForTest() > savesBefore);
+    }
+    else
+    {
+        MESSAGE ("running with write access to a read-only folder; silent-failure case skipped");
+    }
+
+    REQUIRE (dir.setReadOnly (false));
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: save lifts monitoring bypass and bus-listen before writing")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-transient-lift");
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("TransientLift.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+    REQUIRE (session.importAudioFile (writeSineWav (dir.getChildFile ("tone.wav"),
+                                                   48000.0, 0.3)));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.createCueMix ("Bus 1") == 0);
+    REQUIRE (session.save());
+
+    // Transient monitoring state is active (bypass disables the plugin; listening
+    // puts the track output on the bus only).
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+    REQUIRE (session.setCueMixListening (0, true));
+    CHECK (session.isMonitoringBypassActive());
+    CHECK (session.isCueMixListening (0));
+    CHECK (session.getListeningCueMixIndex() == 0);
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+    CHECK (session.getTrack (trackIndex)->getOutput().outputsToNone());
+
+    const auto targets = customTargets (-15.0f, -2.0f);
+    REQUIRE (session.setMasteringSettings (targets, error));
+    INFO (error.toStdString());
+
+    // In-memory transient state was lifted before serialising, and the real state
+    // is active again.
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    CHECK_FALSE (session.isCueMixListening (0));
+    CHECK (session.getListeningCueMixIndex() == -1);
+    CHECK (builtinEnabled (session, trackIndex, "eq"));
+    CHECK_FALSE (session.getTrack (trackIndex)->getOutput().outputsToNone());
+    CHECK (session.getTrack (trackIndex)->getOutput().usesDefaultAudioOut());
+
+    // The file carries the real states (no bypassed plugin, no "(none)" output)
+    // and the mastering targets survive a reopen.
+    const auto savedText = editFile.loadFileAsString();
+    CHECK_FALSE (savedText.contains ("(none)"));
+    const auto storedTargets = session.getMasteringSettings();
+    CHECK (masteringtargets::sameSettings (storedTargets, targets));
+
+    session.close();
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    CHECK (masteringtargets::sameSettings (reopened.getMasteringSettings(), targets));
+    REQUIRE (reopened.getTrackBuiltinPlugins (trackIndex).size() == 1);
+    CHECK (reopened.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (builtinEnabled (reopened, trackIndex, "eq"));
+    CHECK_FALSE (reopened.getTrack (trackIndex)->getOutput().outputsToNone());
+    CHECK (reopened.getTrack (trackIndex)->getOutput().usesDefaultAudioOut());
+
+    reopened.close();
     dir.deleteRecursively();
 }

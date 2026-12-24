@@ -6,6 +6,8 @@
 #include "studio/BuiltinEffects.h"
 #include "studio/MixRecipeApply.h"
 #include "ui/MixFileModel.h"
+#include "ui/MasteringSettingsDialog.h"
+#include "ui/ActionRowLayout.h"
 #include "ui/SessionStatusText.h"
 #include "ui/PluginTransferUiModel.h"
 #include "studio/ConcertRecordSetup.h"
@@ -198,7 +200,7 @@ namespace rrs
                               &saveAsButton,
                               &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
-                              &stemsButton, &pluginsButton, &mixFileButton, &routingButton, &markupButton,
+                              &stemsButton, &masteringButton, &pluginsButton, &mixFileButton, &routingButton, &markupButton,
                               &fxButton,
                               &addTrackButton, &removeTrackButton,
                               &midiTrackButton, &pianoRollButton,
@@ -301,6 +303,7 @@ namespace rrs
         // Epic 9 markup: the overlay authors markers/regions; refusals and invalid
         // inline edits go to the status line (the same channel the Inputs panel uses).
         markerListPanel.onClose = [this] { markerListPanel.setVisible (false); };
+        markerListPanel.onOpenMasteringSettings = [this] { openMasteringSettings(); };
         markerListPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
                                           { showStatus (message, isError); });
         markerListPanel.onMoveBegin = [this]
@@ -570,6 +573,9 @@ namespace rrs
         markupButton.setTooltip (tr (TextKey::Main_MarkupTip));
         stemsButton.setIconName ("download-simple");
         stemsButton.setTooltip (tr (TextKey::Main_StemsTip));
+        masteringButton.setIconName ("sliders-horizontal");
+        masteringButton.setIconOnly (true);
+        masteringButton.setTooltip (tr (TextKey::Main_MasteringTip));
 
         // Utility buttons are icon-only too (owner request): the action row no
         // longer overflows once Normalize / Add track / Remove track drop their
@@ -735,6 +741,7 @@ namespace rrs
             refreshTransportUi();
         };
         stemsButton.onClick     = [this] { exportStems(); };
+        masteringButton.onClick = [this] { openMasteringSettings(); };
         mixFileButton.onClick   = [this] { showMixFileMenu(); };
         pluginsButton.onClick   = [this]
         {
@@ -1135,7 +1142,7 @@ namespace rrs
 
         for (auto* button : { &saveButton, &saveAsButton, &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
-                              &stemsButton, &pluginsButton, &mixFileButton, &routingButton, &markupButton,
+                              &stemsButton, &masteringButton, &pluginsButton, &mixFileButton, &routingButton, &markupButton,
                               &fxButton,
                               &armButton, &recordButton, &playButton, &stopButton, &goToStartButton,
                               &monitorButton, &metronomeButton })
@@ -2556,6 +2563,49 @@ namespace rrs
                               });
     }
 
+    void MainComponent::openMasteringSettings()
+    {
+        if (anyExportBusy() || session.getEdit() == nullptr)
+            return;
+
+        juce::Component::SafePointer<MainComponent> safe (this);
+        const int serialAtOpen = session.getSessionSerial();
+
+        MasteringSettingsDialog::launch (
+            this, masteringForSession (session),
+            [safe, serialAtOpen] (const WavExportMastering& targets, juce::String& error) -> bool
+            {
+                auto* self = safe.getComponent();
+
+                if (self == nullptr)
+                    return false;
+
+                // The modal dialog is tied to the session it was opened for: if
+                // the session was replaced/closed while it was open, drop the edit
+                // quietly (never apply targets to another session, never leave the
+                // dialog hanging with a "no session" error).
+                if (self->session.getSessionSerial() != serialAtOpen)
+                    return true;
+
+                if (self->session.getEdit() == nullptr)
+                {
+                    error = tr (TextKey::Common_NoOpenSession);
+                    return false;
+                }
+
+                if (! self->session.setMasteringSettings (targets, error))
+                {
+                    if (error.isNotEmpty())
+                        self->showStatus (error, true);
+
+                    return false;
+                }
+
+                self->showStatus (masteringui::savedStatusText (targets));
+                return true;
+            });
+    }
+
     void MainComponent::exportSession()
     {
         flushRegionScenes();
@@ -2597,7 +2647,9 @@ namespace rrs
                                   if (lastDirectories != nullptr)
                                       lastDirectories->rememberFile (LastDirectoryStore::Kind::exportFile, file);
 
-                                  beginWavExport (file, {}, tr (TextKey::Main_Exporting24Bit));
+                                  beginWavExport (file, {},
+                                                  tr (TextKey::Main_Exporting24Bit),
+                                                  masteringForSession (session));
                               });
     }
 
@@ -2662,7 +2714,8 @@ namespace rrs
                                       lastDirectories->rememberFile (LastDirectoryStore::Kind::exportFile, file);
 
                                   beginWavExport (file, { start, end },
-                                                  tr (TextKey::Main_ExportingSelectedRegion));
+                                                  tr (TextKey::Main_ExportingSelectedRegion),
+                                                  masteringForSession (session));
                               });
     }
 
@@ -9953,23 +10006,13 @@ namespace rrs
     {
         actionDividers.clear();
 
-        constexpr int gap = 8;
-        constexpr int rowHeight = 32;
-        constexpr int dividerWidth = 1;
-
-        struct Item
-        {
-            BrandButton* button = nullptr;
-            bool divider = false;
-            int width = 0;
-        };
-
         // Groups: [New][Open][Concert][Save][Save As] · [Close][Import][Normalize]
-        // [Export][Export region][Clear region][Stems][Plugins][Routing][Markup]
+        // [Export][Export region][Clear region][Stems][Mastering][Plugins][Routing][Markup]
         // [Add track][Remove track][MIDI track][Piano roll] · [Settings][About]
-        // - all icon-only now. ONE array carries the group of each button: two
-        // parallel arrays previously drifted (20 buttons vs 19 groups) and read
-        // past the end of `groups` on every layout.
+        // - all icon-only now (Stems keeps its label). ONE array carries the group
+        // of each button: two parallel arrays previously drifted (20 buttons vs 19
+        // groups) and read past the end of `groups` on every layout.
+        // The wrapping maths is the pure `actionrow::layout` (unit-tested at 1100 px).
         struct GroupedButton
         {
             BrandButton* button;
@@ -9981,7 +10024,7 @@ namespace rrs
             { &saveButton, 0 }, { &saveAsButton, 0 },
             { &closeButton, 1 }, { &importButton, 1 }, { &normaliseButton, 1 },
             { &exportButton, 1 }, { &exportRegionButton, 1 }, { &clearRegionButton, 1 },
-            { &stemsButton, 1 }, { &pluginsButton, 1 }, { &mixFileButton, 1 },
+            { &stemsButton, 1 }, { &masteringButton, 1 }, { &pluginsButton, 1 }, { &mixFileButton, 1 },
             { &routingButton, 1 }, { &fxButton, 1 }, { &markupButton, 1 },
             { &addTrackButton, 1 }, { &removeTrackButton, 1 },
             { &midiTrackButton, 1 }, { &pianoRollButton, 1 },
@@ -9989,8 +10032,10 @@ namespace rrs
 
         constexpr int numButtons = (int) std::size (entries);
 
-        std::vector<Item> items;
-        items.reserve (numButtons + 2);
+        std::vector<actionrow::Entry> specs;
+        std::vector<BrandButton*> owners;
+        specs.reserve ((size_t) numButtons + 2);
+        owners.reserve ((size_t) numButtons + 2);
         int lastGroup = -1;
 
         for (int i = 0; i < numButtons; ++i)
@@ -9998,48 +10043,38 @@ namespace rrs
             if (entries[i].group != lastGroup)
             {
                 if (lastGroup >= 0)
-                    items.push_back ({ nullptr, true, dividerWidth });
+                {
+                    specs.push_back ({ actionrow::dividerWidth, true });
+                    owners.push_back (nullptr);
+                }
 
                 lastGroup = entries[i].group;
             }
 
-            items.push_back ({ entries[i].button, false, entries[i].button->getPreferredWidth() });
+            specs.push_back ({ entries[i].button->getPreferredWidth(), false });
+            owners.push_back (entries[i].button);
         }
 
-        const int left = area.getX();
-        const int right = area.getRight();
-        const int bottom = area.getBottom();
+        const auto result = actionrow::layout (area.getX(), area.getRight(),
+                                               area.getBottom(), specs);
 
-        int row = 0;
-        int x = left;
-
-        for (auto& item : items)
+        for (const auto& placement : result.placements)
         {
-            const int advance = item.divider ? item.width + 2 * gap : item.width + gap;
+            if (placement.index < 0 || placement.index >= (int) specs.size())
+                continue;
 
-            if (x > left && x + advance > right)
+            if (placement.divider)
             {
-                ++row;
-                x = left;
-
-                if (item.divider)
-                    continue; // drop a divider that would land at a row start
+                actionDividers.push_back ({ placement.x, placement.y, placement.width,
+                                            actionrow::rowHeight - 2 * actionrow::dividerInsetY });
+                continue;
             }
 
-            const int rowTop = bottom - (row + 1) * rowHeight - row * gap;
-
-            if (item.divider)
-            {
-                actionDividers.push_back ({ x + gap, rowTop + 6, dividerWidth, rowHeight - 12 });
-            }
-            else
-            {
-                item.button->setBounds (x, rowTop, item.width, rowHeight);
-            }
-
-            x += advance;
+            if (auto* button = owners[(size_t) placement.index])
+                button->setBounds (placement.x, placement.y, placement.width,
+                                   actionrow::rowHeight);
         }
 
-        return (row + 1) * rowHeight + row * gap;
+        return result.height;
     }
 }
