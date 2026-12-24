@@ -99,6 +99,9 @@ int main (int argc, char** argv)
 #include "ui/TrackLaneLayout.h"
 #include "ui/UiLanguage.h"
 #include "ui/UiText.h"
+#include "ui/EngineStatusText.h"
+#include "ui/SessionStatusText.h"
+#include "ui/RegionExportOutcomeUi.h"
 #include "ui/MixFileModel.h"
 #include "ui/PluginTransferUiModel.h"
 
@@ -43529,4 +43532,288 @@ TEST_CASE ("mastering settings: save lifts monitoring bypass and bus-listen befo
 
     reopened.close();
     dir.deleteRecursively();
+}
+
+//==============================================================================
+// P0.5b-2 — engine error localisation at the UI boundary. The engine keeps
+// canonical English (`getLastError()`, out-errors, RenderReport JSON, warnings
+// lists); the UI localises at display time through `Engine_*`. These checks
+// cover representative surfaces under RU and the EN regression.
+TEST_CASE ("engine status i18n: UI surfaces localise engine errors under RU and stay canonical under EN")
+{
+    using namespace rrs;
+
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto hasCyrillic = [] (const juce::String& text)
+    {
+        for (auto c : text)
+            if (c >= 0x0400 && c <= 0x04FF)
+                return true;
+
+        return false;
+    };
+
+    {
+        const ScopedAbUiLanguage ru (UiLanguage::Ru);
+
+        // --- A/B UI model + real panel loader error ---------------------------
+        CHECK (abrefui::failedLine ("The master is muted: unmute it before an A/B measurement.")
+               == tr (TextKey::Ab_Failed,
+                      { { "error", uiText (TextKey::Engine_AbMasterMuted, UiLanguage::Ru) } }));
+        const auto refMissingInfo =
+            abrefui::loadFailedLine ("Reference file does not exist: /tmp/ref.wav");
+        CHECK (refMissingInfo.contains ("/tmp/ref.wav"));
+        CHECK (hasCyrillic (refMissingInfo));
+        CHECK (abrefui::classifyMeasurementDone (false, "Cancelled")
+               == abrefui::MeasurementDoneKind::cancelled);
+
+        auto dir = scratchDirectory ("engine-status-i18n");
+        const auto mixFile = dir.getChildFile ("mix.wav");
+        const auto junkFile = dir.getChildFile ("junk.wav");
+        REQUIRE (writeSineWav (mixFile, 48000.0, 0.5, 0.2f, 440.0).existsAsFile());
+        REQUIRE (junkFile.replaceWithText ("not a wav"));
+
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (dir.getChildFile ("I18n.tracktionedit")));
+        REQUIRE (session.importAudioFile (mixFile));
+
+        juce::String capturedStatus;
+        bool capturedIsError = false;
+
+        {
+            ReferenceAbPanel panel (session);
+            panel.onStatus = [&] (const juce::String& message, bool isError)
+            {
+                capturedStatus = message;
+                capturedIsError = isError;
+            };
+            panel.setSize (708, ReferenceAbPanel::preferredHeight);
+            panel.syncFromSession();
+            CHECK_FALSE (panel.loadReferenceFile (junkFile));
+
+            const auto rawRefError = session.getLastError();
+            CHECK (rawRefError.startsWith ("Reference file is not a readable WAV:"));
+            CHECK_FALSE (hasCyrillic (rawRefError));   // engine lastError stays canonical EN
+
+            const auto localizedLoad = abrefui::loadFailedLine (rawRefError);
+            CHECK (panel.getRow2Text() == localizedLoad);
+            CHECK (capturedStatus == localizedLoad);
+            CHECK (capturedIsError);
+            CHECK (hasCyrillic (panel.getRow2Text()));
+        }
+
+        // --- Mastering dialog: Mst_SaveFailed{localised error} ----------------
+        {
+            const auto engineError = juce::String (
+                "Cannot change mastering targets while an A/B measurement is running.");
+
+            MasteringSettingsDialog dialog (
+                defaultMastering(),
+                [&] (const WavExportMastering&, juce::String& error)
+                {
+                    error = engineError;
+                    return false;
+                });
+            dialog.setTargetText ("-14.0");
+            CHECK_FALSE (dialog.pressOk());
+            CHECK (dialog.getMessageKind() == MasteringSettingsDialog::MessageKind::saveFailed);
+            const auto expected = tr (TextKey::Mst_SaveFailed,
+                                      { { "error", localizeEngineMessage (engineError) } });
+            CHECK (dialog.getMessageText() == expected);
+            CHECK (hasCyrillic (dialog.getMessageText()));
+            CHECK (dialog.getMessageText().contains ("change mastering targets"));
+        }
+
+        // --- FX panel: engine refusal through pasteSettingsToTrack ------------
+        {
+            const auto track = session.getNumAudioTracks() - 1;
+            juce::String error;
+            REQUIRE (session.insertBuiltinPlugin (track, "eq", error));
+
+            PluginHost host (audio.engine());
+            FxPanel panel (session, host);
+            panel.resetForOpen();
+            panel.setTrack (track);
+            panel.refresh();
+            panel.selectChainRowForTest (0);
+            REQUIRE (panel.copySelectedSettings());
+
+            CHECK_FALSE (panel.pasteSettingsToTrack (99));
+            CHECK (panel.getStatusIsErrorForTest());
+            CHECK (panel.getStatusTextForTest()
+                   == tr (TextKey::Fx_PasteFailed,
+                          { { "error",
+                              uiText (TextKey::Engine_NoSuchTargetTrack, UiLanguage::Ru) } }));
+            CHECK (hasCyrillic (panel.getStatusTextForTest()));
+            CHECK (session.getLastError() == "No such target track.");
+            transferui::clearClipboard();
+        }
+
+        // --- Markup panel: engine refusal ("No such marker.") ----------------
+        {
+            MarkerListPanel panel (session);
+            panel.setSize (MarkerListPanel::preferredWidth, MarkerListPanel::preferredHeight);
+            juce::String lastNotice;
+            bool lastIsError = false;
+            panel.setNoticeCallback ([&] (const juce::String& message, bool isError)
+            {
+                lastNotice = message;
+                lastIsError = isError;
+            });
+            panel.refresh();
+            panel.deleteRow (99999);
+            CHECK (lastIsError);
+            CHECK (lastNotice == uiText (TextKey::Engine_NoSuchMarker, UiLanguage::Ru));
+            CHECK (session.getLastError() == "No such marker.");
+        }
+
+        // --- Session guard + MainComponent status helpers ---------------------
+        {
+            Session closed (audio);
+            CHECK_FALSE (closed.addRegion (0.0, 1.0));
+            CHECK (closed.getLastError() == "No open session.");
+            CHECK (sessionStatusText (closed)
+                   == uiText (TextKey::Engine_NoOpenSession, UiLanguage::Ru));
+            CHECK (sessionRefusalText (closed)
+                   == uiText (TextKey::Engine_NoOpenSession, UiLanguage::Ru));
+            CHECK (hasCyrillic (sessionStatusText (closed)));
+        }
+
+        // --- Export failure: WavExport error -> Main_ExportFailed{error} ------
+        {
+            WavExportRange badRange;
+            badRange.trackIndices = { 999 };
+
+            struct State
+            {
+                std::atomic<bool> finished { false };
+                bool ok = true;
+                juce::String message;
+            };
+            const auto state = std::make_shared<State>();
+
+            auto handle = WavExport::start (
+                *session.getEdit(), dir.getChildFile ("fail.wav"),
+                [state] (bool ok, juce::File, juce::String message)
+                {
+                    state->ok = ok;
+                    state->message = message;
+                    state->finished.store (true);
+                },
+                true, badRange, WavExportMastering {});
+            REQUIRE (handle != nullptr);
+
+            const auto deadline = juce::Time::getMillisecondCounterHiRes() + 10000.0;
+
+            while (! state->finished.load()
+                   && juce::Time::getMillisecondCounterHiRes() < deadline)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            handle.reset();
+
+            REQUIRE (state->finished.load());
+            CHECK_FALSE (state->ok);
+            CHECK (state->message == "The selected tracks do not exist in this session.");
+            CHECK_FALSE (hasCyrillic (state->message));
+
+            const auto shown = tr (TextKey::Main_ExportFailed,
+                                   { { "error", localizeEngineMessage (state->message) } });
+            CHECK (shown
+                   == tr (TextKey::Main_ExportFailed,
+                          { { "error",
+                              uiText (TextKey::Engine_SelectedTracksNotFound,
+                                      UiLanguage::Ru) } }));
+            CHECK (hasCyrillic (shown));
+        }
+
+        // --- Warnings list localisation (MainComponent warning path) ---------
+        {
+            juce::StringArray warnings { "No such track.",
+                                          "The master is muted: unmute it before an A/B measurement." };
+            const auto joined = localizeEngineMessages (warnings, UiLanguage::Ru);
+            CHECK (joined.contains (uiText (TextKey::Engine_NoSuchTrack, UiLanguage::Ru)));
+            CHECK (joined.contains (uiText (TextKey::Engine_AbMasterMuted, UiLanguage::Ru)));
+            CHECK (hasCyrillic (joined));
+        }
+
+        // --- RenderReport JSON / measureError stay canonical EN under RU UI ---
+        {
+            render_report::ReportFields fields;
+            fields.file = "/tmp/mix.wav";
+            fields.measuredValid = false;
+            fields.measureError = "Could not measure the rendered file.";
+            const auto json =
+                juce::JSON::toString (render_report::buildRenderReport (fields), true);
+            CHECK (json.contains ("Could not measure the rendered file."));
+            CHECK_FALSE (hasCyrillic (json));
+        }
+
+        // --- Inputs/Tracks refusal under RU (concert channel lock) ------------
+        {
+            auto lockDir = scratchDirectory ("engine-status-i18n-lock");
+            AudioEngine lockAudio (false);
+
+            te::HostedAudioDeviceInterface::Parameters params;
+            params.sampleRate = 48000.0;
+            params.blockSize = 256;
+            params.inputChannels = 2;
+            params.outputChannels = 2;
+            auto player = std::make_unique<te::test_utilities::EnginePlayer> (
+                lockAudio.engine(), params);
+            REQUIRE (player != nullptr);
+            lockAudio.deviceManager().dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+            Session lockSession (lockAudio);
+            ConcertSessionRequest request;
+            request.parentDirectory = lockDir;
+            request.concert = "I18n Lock";
+            request.roles = { "kick", "snare" };
+            REQUIRE (lockSession.beginConcertRecording (request));
+
+            InputsTracksPanel panel (lockSession);
+            panel.setSize (900, 500);
+            panel.refreshStructure();
+
+            juce::String lastNotice;
+            bool lastIsError = false;
+            panel.setNoticeCallback ([&] (const juce::String& message, bool isError)
+            {
+                lastNotice = message;
+                lastIsError = isError;
+            });
+
+            panel.onInputEnabled (1, false);
+            CHECK (lastIsError);
+            CHECK (lastNotice == uiText (TextKey::Engine_ChannelLocked, UiLanguage::Ru));
+            CHECK (hasCyrillic (lastNotice));
+            CHECK (lockSession.getLastError()
+                   == juce::String (concertguard::channelLockedMessage));
+            lockSession.close();
+        }
+
+        session.close();
+        dir.deleteRecursively();
+    }
+
+    // --- EN regression: everything stays canonical English --------------------
+    {
+        const ScopedAbUiLanguage en (UiLanguage::En);
+
+        CHECK (abrefui::failedLine ("The master is muted: unmute it before an A/B measurement.")
+               == tr (TextKey::Ab_Failed,
+                      { { "error",
+                          "The master is muted: unmute it before an A/B measurement." } }));
+        CHECK (localizeEngineMessage ("No such marker.") == "No such marker.");
+        CHECK (sessionStatusText ("No open session.") == "No open session.");
+
+        render_report::ReportFields fields;
+        fields.file = "/tmp/mix.wav";
+        fields.measuredValid = false;
+        fields.measureError = "Could not measure the rendered file.";
+        CHECK (juce::JSON::toString (render_report::buildRenderReport (fields), true)
+                   .contains ("Could not measure the rendered file."));
+    }
 }

@@ -6,6 +6,7 @@
 
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
+#include "ui/EngineStatusText.h"
 #include "ui/UiText.h"
 
 namespace rrs
@@ -513,7 +514,8 @@ namespace rrs
         }
         else
         {
-            statusLabel.setText (session.getLastError(), juce::dontSendNotification);
+            statusLabel.setText (localizeEngineMessage (session.getLastError()),
+                                     juce::dontSendNotification);
         }
 
         updatePresetControls();
@@ -534,7 +536,8 @@ namespace rrs
         if (session.loadPluginPreset (index, plugin, name))
             statusLabel.setText (tr (TextKey::Plugin_LoadedPreset, { { "name", name } }), juce::dontSendNotification);
         else
-            statusLabel.setText (session.getLastError(), juce::dontSendNotification);
+            statusLabel.setText (localizeEngineMessage (session.getLastError()),
+                                     juce::dontSendNotification);
 
         updatePresetControls();
     }
@@ -657,7 +660,8 @@ namespace rrs
             }
             else
             {
-                statusLabel.setText (session.getLastError(), juce::dontSendNotification);
+                statusLabel.setText (localizeEngineMessage (session.getLastError()),
+                                     juce::dontSendNotification);
             }
 
             updateStatus();
@@ -673,7 +677,8 @@ namespace rrs
         }
         else
         {
-            statusLabel.setText (session.getLastError(), juce::dontSendNotification);
+            statusLabel.setText (localizeEngineMessage (session.getLastError()),
+                                     juce::dontSendNotification);
         }
 
         updateStatus();
@@ -710,7 +715,8 @@ namespace rrs
         }
         else
         {
-            setStatusNotice (tr (TextKey::Plugin_BuiltinInsertFailed, { { "error", error } }));
+            setStatusNotice (tr (TextKey::Plugin_BuiltinInsertFailed,
+                                 { { "error", localizeEngineMessage (error) } }));
         }
     }
 
@@ -745,12 +751,14 @@ namespace rrs
         if (plugin >= 0)
         {
             if (! session.removePlugin (index, plugin))
-                statusLabel.setText (session.getLastError(), juce::dontSendNotification);
+                statusLabel.setText (localizeEngineMessage (session.getLastError()),
+                                     juce::dontSendNotification);
         }
         else if (session.trackHasInstrument (index))
         {
             if (! session.removeInstrument (index))
-                statusLabel.setText (session.getLastError(), juce::dontSendNotification);
+                statusLabel.setText (localizeEngineMessage (session.getLastError()),
+                                     juce::dontSendNotification);
         }
 
         refreshTrackPlugins();

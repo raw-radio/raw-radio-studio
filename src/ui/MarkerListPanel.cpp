@@ -12,6 +12,7 @@
 
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
+#include "ui/EngineStatusText.h"
 #include "ui/OverlayWindowGeometry.h"
 #include "ui/PluginTransferDialogs.h"
 #include "ui/PluginTransferUiModel.h"
@@ -1268,7 +1269,7 @@ constexpr int sceneWidth = 46;
         juce::String message = tr (TextKey::Marker_SceneStored, { { "name", markerLabel (markerId) } });
 
         if (! warnings.isEmpty())
-            message << transferui::statusSeparator() << warnings[0];
+            message << transferui::statusSeparator() << localizeEngineMessage (warnings[0]);
 
         reportWithWarnings (message, warnings);
 
@@ -1294,7 +1295,7 @@ constexpr int sceneWidth = 46;
         juce::String message = tr (TextKey::Marker_SceneApplied, { { "name", markerLabel (markerId) } });
 
         if (! warnings.isEmpty())
-            message << transferui::statusSeparator() << warnings[0];
+            message << transferui::statusSeparator() << localizeEngineMessage (warnings[0]);
 
         reportWithWarnings (message, warnings);
 
@@ -1955,7 +1956,9 @@ constexpr int sceneWidth = 46;
                                       { { "n", juce::String (files) },
                                         { "path", resultDirectory.getFullPathName() } }));
                 else
-                    self->report (tr (TextKey::Marker_StemsFailed, { { "error", error } }), true);
+                    self->report (tr (TextKey::Marker_StemsFailed,
+                                      { { "error", localizeEngineMessage (error) } }),
+                                  true);
             },
             /*includeMaster*/ false, tracks, range);
 
@@ -1983,13 +1986,15 @@ constexpr int sceneWidth = 46;
 
     void MarkerListPanel::report (const juce::String& message, bool isError)
     {
+        const auto localized = localizeEngineMessage (message);
+
         statusLabel.setColour (juce::Label::textColourId,
                                isError ? brand::errorText : brand::textSecondary);
-        statusLabel.setText (message, juce::dontSendNotification);
+        statusLabel.setText (localized, juce::dontSendNotification);
         statusLabel.setTooltip ({});
 
         if (onNotice != nullptr)
-            onNotice (message, isError);
+            onNotice (localized, isError);
     }
 
     void MarkerListPanel::reportWithWarnings (const juce::String& message,
@@ -1998,7 +2003,14 @@ constexpr int sceneWidth = 46;
         report (message, false);
 
         if (! warnings.isEmpty())
-            statusLabel.setTooltip (transferui::warningsTooltip (warnings));
+        {
+            juce::StringArray localizedWarnings;
+
+            for (auto& warning : warnings)
+                localizedWarnings.add (localizeEngineMessage (warning));
+
+            statusLabel.setTooltip (transferui::warningsTooltip (localizedWarnings));
+        }
     }
 
     void MarkerListPanel::selectRow (int markerId)

@@ -127,6 +127,7 @@ namespace rrs
 
         void rebuildStrips();
         void updateMeters();
+        void reportStatus (const juce::String& message, bool isError);
         void drawStrip (juce::Graphics&, const StripControls&, const MeterVisual&, float gainDb,
                         float pan, bool muted, bool soloed, bool armed);
         void drawMeter (juce::Graphics&, juce::Rectangle<int>, const MeterVisual&, bool mono);

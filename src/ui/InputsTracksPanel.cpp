@@ -13,6 +13,7 @@
 #include "RenameModel.h"
 #include "RoutingListModel.h"
 #include "SessionStatusText.h"
+#include "ui/EngineStatusText.h"
 #include "ui/UiText.h"
 
 #include <algorithm>
@@ -1020,7 +1021,7 @@ namespace rrs
                         safeThis->report (tr (TextKey::Inputs_Rebuilt), false);
                     else
                         safeThis->report (tr (TextKey::Inputs_RebuildFailed,
-                                              { { "error", safeThis->session.getLastError() } }), true);
+                                              { { "error", localizeEngineMessage (safeThis->session.getLastError()) } }), true);
 
                     safeThis->refreshStructure();
                 }));
@@ -1086,7 +1087,7 @@ namespace rrs
     void InputsTracksPanel::report (const juce::String& message, bool isError)
     {
         if (onNotice != nullptr)
-            onNotice (message, isError);
+            onNotice (localizeEngineMessage (message), isError);
     }
 
     //==============================================================================
@@ -1334,7 +1335,8 @@ namespace rrs
                 report (sessionRefusalText (session), true);
             else
                 report (tr (shouldRecord ? TextKey::Inputs_RecCannotTake : TextKey::Inputs_RecCannotClear,
-                            { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) }, { "error", session.getLastError() } }),
+                            { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) },
+                              { "error", localizeEngineMessage (session.getLastError()) } }),
                         true);
             return;
         }
@@ -1376,7 +1378,8 @@ namespace rrs
         if (! session.updateRoutingSend (send, /*persist*/ true))
         {
             report (tr (TextKey::Inputs_MonCannotChange,
-                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) }, { "error", session.getLastError() } }),
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) },
+                          { "error", localizeEngineMessage (session.getLastError()) } }),
                     true);
             return;
         }
@@ -1399,7 +1402,8 @@ namespace rrs
         // is a real error (the row disables the slider when there is no MON cell).
         if (persist)
             report (tr (TextKey::Inputs_MonLevelNotApplied,
-                        { { "error", session.getLastError() } }), true);
+                        { { "error", localizeEngineMessage (session.getLastError()) } }),
+                    true);
     }
 
     void InputsTracksPanel::onInputMonitorDragEnd (int hardwareInput, float db)

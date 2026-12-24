@@ -21,6 +21,7 @@
 
 #include "studio/AbReference.h"
 #include "ui/BrandFonts.h"
+#include "ui/EngineStatusText.h"
 #include "ui/MasterMeterModel.h"
 #include "ui/UiText.h"
 
@@ -565,12 +566,12 @@ namespace rrs::abrefui
 
     inline juce::String failedLine (const juce::String& error)
     {
-        return tr (TextKey::Ab_Failed, { { "error", error } });
+        return tr (TextKey::Ab_Failed, { { "error", localizeEngineMessage (error) } });
     }
 
     inline juce::String loadFailedLine (const juce::String& error)
     {
-        return tr (TextKey::Ab_LoadFailed, { { "error", error } });
+        return tr (TextKey::Ab_LoadFailed, { { "error", localizeEngineMessage (error) } });
     }
 
     inline juce::String loadedStatus (const juce::String& fileName)
