@@ -50,7 +50,7 @@ namespace rrs
     //==============================================================================
     MasteringSettingsDialog::MasteringSettingsDialog (const WavExportMastering& initial,
                                                       AcceptCallback callback)
-        : stored (initial)
+        : stored (masteringtargets::canonicalize (initial))
         , onAccept (std::move (callback))
     {
         setSize (masteringui::dialogWidth, masteringui::dialogHeight);

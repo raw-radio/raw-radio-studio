@@ -42501,16 +42501,25 @@ TEST_CASE ("mastering settings: failed save rolls back targets without undo/redo
     REQUIRE (session.createNew (editFile));
 
     juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (0, "eq", error));
+    REQUIRE (session.save());
+
     const auto baseline = customTargets (-15.0f, -2.0f);
     REQUIRE (session.setMasteringSettings (baseline, error));
     INFO (error.toStdString());
     const auto baselineJson = session.getEdit()->state.getProperty ("rrsMasteringTargets").toString();
     const auto undoBefore = session.getUndoDescription();
+    CHECK (undoBefore == "Mastering settings");
+
+    // A transient monitoring bypass active before the failed save: the quiet save
+    // lifts it first (same contract as save()), so no bypass state can leak.
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+    CHECK (session.isMonitoringBypassActive());
+    CHECK_FALSE (builtinEnabled (session, 0, "eq"));
+
     const auto savesBefore = session.getSaveInvocationCountForTest();
     const auto dirtyBefore = session.hasUnsavedChanges();
     const auto canRedoBefore = session.canRedo();
-    CHECK (undoBefore == "Mastering settings");
-    CHECK_FALSE (dirtyBefore);
     CHECK_FALSE (canRedoBefore);
 
     // Make the session path a non-empty directory: `moveFileTo` cannot replace it
@@ -42540,6 +42549,11 @@ TEST_CASE ("mastering settings: failed save rolls back targets without undo/redo
     CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), baseline));
     CHECK (session.getSaveInvocationCountForTest() > savesBefore);   // the attempt ran
 
+    // The bypass lift happened before the write attempt and is not left active
+    // (save's contract: lift is not restored); the real plugin state is enabled.
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    CHECK (builtinEnabled (session, 0, "eq"));
+
     // A normal save works again once the path is valid (rollback left no debris).
     REQUIRE (editFile.deleteRecursively());
     error.clear();
@@ -42549,5 +42563,123 @@ TEST_CASE ("mastering settings: failed save rolls back targets without undo/redo
     CHECK_FALSE (session.hasUnsavedChanges());
 
     session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: silent save failure (old file in place) rolls back without undo/redo debris")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-silent-save-fail");
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("SilentFail.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+
+    juce::String error;
+    const auto baseline = customTargets (-15.0f, -2.0f);
+    REQUIRE (session.setMasteringSettings (baseline, error));
+    const auto baselineJson = session.getEdit()->state.getProperty ("rrsMasteringTargets").toString();
+    const auto undoBefore = session.getUndoDescription();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto dirtyBefore = session.hasUnsavedChanges();
+    const auto canRedoBefore = session.canRedo();
+
+    // Read-only folder with the existing session file still in place: Tracktion's
+    // temp write fails, `saveInternal` still sees the OLD file and reports true,
+    // but the Edit stays dirty -> the quiet-save clean check detects the failure.
+    REQUIRE (dir.setReadOnly (true));
+    const bool unwritable = ! dir.hasWriteAccess();
+
+    if (unwritable)
+    {
+        const auto failedTargets = customTargets (-14.0f, -1.5f);
+        error.clear();
+        CHECK_FALSE (session.setMasteringSettings (failedTargets, error));
+        INFO (error.toStdString());
+        CHECK (error.isNotEmpty());
+        CHECK (error.containsIgnoreCase ("write"));
+        CHECK (session.getLastError() == error);
+
+        CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), baseline));
+        CHECK (session.getEdit()->state.getProperty ("rrsMasteringTargets").toString()
+               == baselineJson);
+        CHECK (session.hasUnsavedChanges() == dirtyBefore);
+        CHECK (session.canUndo());
+        CHECK (session.getUndoDescription() == undoBefore);
+        CHECK (session.canRedo() == canRedoBefore);
+        CHECK_FALSE (session.redo());
+        CHECK (masteringtargets::sameSettings (session.getMasteringSettings(), baseline));
+        CHECK (session.getSaveInvocationCountForTest() > savesBefore);
+    }
+    else
+    {
+        MESSAGE ("running with write access to a read-only folder; silent-failure case skipped");
+    }
+
+    REQUIRE (dir.setReadOnly (false));
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering settings: save lifts monitoring bypass and bus-listen before writing")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mastering-settings-transient-lift");
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("TransientLift.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+    REQUIRE (session.importAudioFile (writeSineWav (dir.getChildFile ("tone.wav"),
+                                                   48000.0, 0.3)));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.createCueMix ("Bus 1") == 0);
+    REQUIRE (session.save());
+
+    // Transient monitoring state is active (bypass disables the plugin; listening
+    // puts the track output on the bus only).
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+    REQUIRE (session.setCueMixListening (0, true));
+    CHECK (session.isMonitoringBypassActive());
+    CHECK (session.isCueMixListening (0));
+    CHECK (session.getListeningCueMixIndex() == 0);
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+    CHECK (session.getTrack (trackIndex)->getOutput().outputsToNone());
+
+    const auto targets = customTargets (-15.0f, -2.0f);
+    REQUIRE (session.setMasteringSettings (targets, error));
+    INFO (error.toStdString());
+
+    // In-memory transient state was lifted before serialising, and the real state
+    // is active again.
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    CHECK_FALSE (session.isCueMixListening (0));
+    CHECK (session.getListeningCueMixIndex() == -1);
+    CHECK (builtinEnabled (session, trackIndex, "eq"));
+    CHECK_FALSE (session.getTrack (trackIndex)->getOutput().outputsToNone());
+    CHECK (session.getTrack (trackIndex)->getOutput().usesDefaultAudioOut());
+
+    // The file carries the real states (no bypassed plugin, no "(none)" output)
+    // and the mastering targets survive a reopen.
+    const auto savedText = editFile.loadFileAsString();
+    CHECK_FALSE (savedText.contains ("(none)"));
+    const auto storedTargets = session.getMasteringSettings();
+    CHECK (masteringtargets::sameSettings (storedTargets, targets));
+
+    session.close();
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    CHECK (masteringtargets::sameSettings (reopened.getMasteringSettings(), targets));
+    REQUIRE (reopened.getTrackBuiltinPlugins (trackIndex).size() == 1);
+    CHECK (reopened.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (builtinEnabled (reopened, trackIndex, "eq"));
+    CHECK_FALSE (reopened.getTrack (trackIndex)->getOutput().outputsToNone());
+    CHECK (reopened.getTrack (trackIndex)->getOutput().usesDefaultAudioOut());
+
+    reopened.close();
     dir.deleteRecursively();
 }

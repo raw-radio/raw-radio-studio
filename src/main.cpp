@@ -3320,23 +3320,11 @@ int main (int argc, char* argv[])
         double normaliseValue = -13.5;
         double truePeakValue = -1.0;
 
+        // Locale-independent parse (shared strict ASCII decimal parser; the
+        // global locale must never decide whether `--normalise-lufs` parses).
         auto parseFiniteNumber = [] (const juce::String& text, double& out)
         {
-            const auto trimmed = text.trim().toStdString();
-
-            if (trimmed.empty())
-                return false;
-
-            char* end = nullptr;
-            errno = 0;
-            const double value = std::strtod (trimmed.c_str(), &end);
-
-            if (end == trimmed.c_str() || *end != '\0' || errno == ERANGE
-                || ! std::isfinite (value))
-                return false;
-
-            out = value;
-            return true;
+            return rrs::masteringtargets::parseNumeric (text, out);
         };
 
         // Both flags take an OPTIONAL-OR-REQUIRED value with the SAME rule: the value

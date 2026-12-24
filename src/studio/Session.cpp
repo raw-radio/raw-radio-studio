@@ -3883,19 +3883,18 @@ namespace rrs
 
         const bool wasDirty = edit->hasChangedSinceSaved();
         const auto previous = edit->state.getProperty (idMasteringTargets);
+        const auto priorError = lastError;
 
         beginUndoTransaction ("Mastering settings");
         edit->state.setProperty (idMasteringTargets,
                                  masteringtargets::toJson (settings),
                                  &edit->getUndoManager());
 
-        // Write without a modal: success requires BOTH the file to exist AND the
-        // Edit to be marked clean afterwards (a failed temp-file rename leaves the
-        // old file in place and the Edit dirty, which `save()` alone cannot see).
-        bool saved = saveInternal (/*warnOfFailure*/ false);
-
-        if (saved && edit->hasChangedSinceSaved())
-            saved = false;
+        // Quiet save (no modal) that also lifts monitoring bypass / bus-listen
+        // first (same contract as `save()`): transient monitoring state must
+        // never leak into the .tracktionedit. Success requires the Edit to be
+        // clean afterwards (a failed temp-file rename leaves it dirty).
+        const bool saved = saveInternalQuietLiftingTransients();
 
         if (! saved)
         {
@@ -3910,9 +3909,11 @@ namespace rrs
             if (! wasDirty)
                 edit->resetChangedStatus();
 
-            error = lastError.isNotEmpty()
+            // Use the engine's fresh reason when it produced one for THIS attempt;
+            // otherwise a fixed static text (never a stale/empty message).
+            error = (lastError.isNotEmpty() && lastError != priorError)
                         ? lastError
-                        : "Could not save the session: " + editFile.getFullPathName();
+                        : juce::String ("Could not save the session.");
             lastError = error;
             return false;
         }
@@ -20144,6 +20145,53 @@ namespace rrs
             clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
 
         return saveInternal (/*warnOfFailure*/ true);
+    }
+
+    bool Session::saveInternalQuietLiftingTransients()
+    {
+        // A transient monitoring bypass must never leak into the project: lift it
+        // (restoring the real `enabled` values) before the Edit is serialised.
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
+
+        // A transient bus-listen mode is monitoring-only too: restore the real
+        // output routing before the Edit is serialised.
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
+        const auto stampBefore = editFile != juce::File()
+                                     ? editFile.getLastModificationTime()
+                                     : juce::Time();
+        const bool saved = saveInternal (/*warnOfFailure*/ false);
+
+        if (! saved || edit == nullptr)
+            return false;
+
+        if (editFile == juce::File())
+            return true;
+
+        // A failed temp-file rename leaves the OLD file in place, so saveInternal
+        // still reports true. Verify the write the same way saveVerified() does:
+        // timestamp moved, or the folder accepted a real probe and the Edit is
+        // clean (the dirty flag comes from async undo messages, so flush them).
+        const bool fileStillThere = editFile.existsAsFile();
+
+        if (fileStillThere && editFile.getLastModificationTime() != stampBefore)
+            return true;
+
+        const auto probe = editFile.getSiblingFile (".rrs-mastering-save-probe-"
+                                                    + juce::Uuid().toString());
+        const bool probeWrote = probe.replaceWithText ("probe");
+        probe.deleteFile();
+
+        edit->getUndoManager().dispatchPendingMessages();
+
+        if (fileStillThere && probeWrote && ! edit->hasChangedSinceSaved())
+            return true;
+
+        lastError = probeWrote ? "the write did not land (the temp file was not renamed)"
+                               : "the session folder did not accept a write";
+        return false;
     }
 
     bool Session::saveInternal (bool warnOfFailure)

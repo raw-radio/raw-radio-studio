@@ -2580,17 +2580,18 @@ namespace rrs
                 if (self == nullptr)
                     return false;
 
+                // The modal dialog is tied to the session it was opened for: if
+                // the session was replaced/closed while it was open, drop the edit
+                // quietly (never apply targets to another session, never leave the
+                // dialog hanging with a "no session" error).
+                if (self->session.getSessionSerial() != serialAtOpen)
+                    return true;
+
                 if (self->session.getEdit() == nullptr)
                 {
                     error = tr (TextKey::Common_NoOpenSession);
                     return false;
                 }
-
-                // The modal dialog is tied to the session it was opened for: if
-                // the session was replaced while it was open, drop the edit
-                // quietly (never apply targets to another session).
-                if (self->session.getSessionSerial() != serialAtOpen)
-                    return true;
 
                 if (! self->session.setMasteringSettings (targets, error))
                 {

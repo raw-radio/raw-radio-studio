@@ -3574,6 +3574,13 @@ namespace rrs
             and in headless runs parentless) dialog. */
         bool saveInternal (bool warnOfFailure);
 
+        /** Quiet save for authoring calls that persist themselves: lifts the
+            transient monitoring bypass / bus-listen before serialising (same
+            contract as `save()`), writes without Tracktion's modal alert and
+            reports false when the write did not land (the Edit is still dirty
+            after `saveInternal`). */
+        bool saveInternalQuietLiftingTransients();
+
         /** Silent save that VERIFIES the write landed: `save()` only reports that the file
             exists, and Tracktion renames a temp file (a failed rename is invisible to it).
             Success = the timestamp moved, or the Edit was clean and the folder accepts a
