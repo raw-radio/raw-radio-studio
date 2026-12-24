@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.35.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.36.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -54,7 +54,11 @@ licensing/corresponding-source section).
   merge `fdf16e6`; `EPIC9_GAPS.md` §5.4z10) and **P4 (P4-1..P4-4) fully delivered in code**
   (P4-4 `804fac8`; manual acceptance owner-pending); **FR-MM-15 partial** — doc-verified candidate
   list in `PLUGIN_SET.md` §4 (on-site checks pending, P5-1); **P5-0 docs delivered** (ADR 0006
-  Accepted, `MONO_CHECK.md` mono-check spec, `MANUAL_TEST_P5.md` skeleton; P5-1..P5-4 pending);
+  Accepted, `MONO_CHECK.md` mono-check contract, `MANUAL_TEST_P5.md` skeleton) and **P5-3.1
+  mono-check measurement delivered** (merge `3f0acce`: additive `monoSumIntegratedLufs`,
+  `monoSumTruePeakDb`, `deltaStereoMonoLu` in `--measure` JSON and `.report.json` `measured`,
+  engine 2-channel meter on the folded mono duplicated to L/R; FR-MM-17 partial; P5-1/P5-2/P5-3.4
+  pending);
   **stage R1 (read-only concert-master session import)
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
@@ -99,7 +103,11 @@ licensing/corresponding-source section).
   `…20261219T111459Z/`, бинарь `6d22210f…` — расхождение с ранее задокументированной `9ba8bdde…`); **P5** (§5.5 — стерео-спред/
   ширина Haas/doubler/widener + внешние/свои плагины) — **backlog** (решение владельца
   2026-12-19, FR-MM-17/D34, ADR 0006 Accepted 2026-12-24); **P5-0 docs доставлено** (`ADR 0006`,
-  `MONO_CHECK.md`, `MANUAL_TEST_P5.md`, `STUDIO_SPEC.md` 1.35.0; P5-1..P5-4 pending); **доставлено merge `061a89e`** (`be13c87`, от `f616862`; ревью `approve with comments` на
+  `MONO_CHECK.md`, `MANUAL_TEST_P5.md`, `STUDIO_SPEC.md` 1.35.0; P5-1..P5-4 pending); **P5-3.1
+  mono-check measurement — доставлено merge `3f0acce`** (ветка `feat/p5-3-mono-check` от `main`
+  `45054a5`: `51962f8` + `3284b4c`; 8 файлов, +362/−1; новый `src/studio/MonoSum.h`; ревью
+  `approve with comments`; ASan 12/12 `527.53 s`, targeted 41/5 376; unit 272 / 193 325;
+  `STUDIO_SPEC.md` 1.36.0; next P5-1 on-site + P5-3.4 → P5-2); **доставлено merge `061a89e`** (`be13c87`, от `f616862`; ревью `approve with comments` на
   `be13c87`, блокеров нет; гейт 2 на `be13c87` Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`) —
   FR-CAP-29 retake финализированного концертного тейка + FR-MX-10 сворачивание Inputs/Tracks
   (`§4.6`); установлено devops 2026-12-19, позже вошло в сборку `5bec73a` (2026-12-20: dmg
@@ -161,18 +169,24 @@ licensing/corresponding-source section).
   and legal notes), install/scan, plugin-free path via `cm`/ffmpeg; **LV2 hosting is on by
   default** (opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`); §4.2 stereo spread/width (FR-MM-17)
   candidates — TBD; stereo spread / width and own plugins — **ADR 0006** (Accepted).
-- [`MONO_CHECK.md`](MONO_CHECK.md) — **mono-check specification (P5-3.1, implementation pending;
-  P5-0 docs)**: mono compatibility is a **measurement** (engine `te::LoudnessMeter` on the folded
-  mono sum `0.5*(L+R)`), not a processor; additive fields `monoSumIntegratedLufs`,
-  `monoSumTruePeakDb`, `deltaStereoMonoLu` in `WavExport::Measurements`, `--measure` JSON and
-  `.report.json` `measured`; existing fields/report unchanged; interpretation guide (≈ −1…−2 LU
-  or rising mono TP → reduce width/delay), not an automatic gate; CLI/report only in v1 (no UI
-  control); unit/integration acceptance + manual checklist; NG9 rationale.
-- [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) — manual acceptance checklist **skeleton** for P5
-  (stereo spread / width, external/own plugin, mono check): package statuses P5-0..P5-4, sections
-  `[5-0]` docs, `[5-1]` external plugin (on-site pending), `[5-2]` own plugin (separate repo,
-  pending), `[5-3]` mono check (code pending), `[5-4]` acceptance/build — **placeholders, do not
-  run as accepted until the packages are delivered**.
+- [`MONO_CHECK.md`](MONO_CHECK.md) — **mono-check contract (P5-3.1 delivered merge `3f0acce`;
+  contract synced to the code after review F1)**: mono compatibility is a **measurement** (engine
+  `te::LoudnessMeter` on the folded mono sum `0.5*(L+R)` **duplicated to L/R** into a 2-channel
+  meter — dual-mono, so BS.1770 sums channels like the stereo meter of the same file), not a
+  processor; additive fields `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` in
+  `WavExport::Measurements`, `--measure` JSON and `.report.json` `measured`; existing
+  fields/report unchanged; facts (`delta ≈ 0` correlated, ≈ −3 LU wide **or hard-panned**,
+  anti-phase collapses to the −100 floor) and interpretation guide (≈ −1…−2 LU or rising mono TP
+  → reduce width/delay), not an automatic gate; CLI/report only in v1 (no UI control; no
+  per-field `--help`); per-file caveats (mono file values copied, `>2` channels fold only the
+  first L/R); unit/integration tests (`add_test = 12`); NG9 rationale.
+- [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) — manual acceptance checklist for P5 (stereo spread /
+  width, external/own plugin, mono check): package statuses P5-0..P5-4, sections `[5-0]` docs,
+  `[5-1]` external plugin (on-site pending), `[5-2]` own plugin (separate repo, pending),
+  **`[5-3]` mono check — delivered (merge `3f0acce`), section 4 filled (fact block, measured
+  values, limitations) and runnable; manual acceptance on a new build pending with the owner**,
+  `[5-4]` acceptance/build — placeholders, do not run as accepted until the packages are
+  delivered.
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
   `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
   `Ab_*` EN/RU keys with layout budgets, manual checks (§9).

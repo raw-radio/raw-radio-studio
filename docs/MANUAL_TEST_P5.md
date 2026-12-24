@@ -6,7 +6,10 @@
 моно-проверка — [`MONO_CHECK.md`](MONO_CHECK.md); кандидаты плагинов — [`PLUGIN_SET.md`](PLUGIN_SET.md)).
 Пакет **P5-0 (docs) — доставлен** (ADR 0006 Accepted, `MONO_CHECK.md`, этот чек-лист, статусы
 в `PLAN_STUDIO_LEVEL.md` §5.5, `EPIC9_GAPS.md` §5.6, `HANDOFF_MIX_MASTERING.md` §7.32,
-`STUDIO_SPEC.md` 1.35.0). Код P5-1/P5-2/P5-3/P5-4 — **pending**.
+`STUDIO_SPEC.md` 1.35.0). **P5-3.1 mono-check measurement — доставлен merge `3f0acce`**
+(`MONO_CHECK.md` синхронизирован; `STUDIO_SPEC.md` **1.36.0**; §7.33). Код
+P5-1/P5-2/P5-3.4/P5-4 — **pending**; **ручная приёмка `[5-3]` на новой сборке — pending у
+владельца** (новая dmg — отдельным решением).
 
 **Статус пакетов и разделов (2026-12-24):**
 
@@ -15,16 +18,18 @@
 | **P5-0** | docs: ADR 0006 (Accepted), `MONO_CHECK.md` (спецификация), скелет `MANUAL_TEST_P5.md`, статусы/ссылки в плане/эпике/handoff/спеке 1.35.0 | **доставлено docs-коммитом** (`docs: P5-0 — ADR 0006, mono-check spec and P5 manual skeleton`, локально/по `git log`), кода нет |
 | **P5-1** | внешний плагин ширины/лимитер из курируемого набора (FR-MM-15/FR-MM-17): on-site проверка кандидатов `PLUGIN_SET.md` §4 (state ≤ 2 MiB, скан/загрузка, рендер −13.5/TP, mono), выбор/утверждение, интеграция существующим хостом | **pending** — `[5-1]` заполнится по мере реализации, **пока не выполнять как принятые** |
 | **P5-2** | свой плагин (Haas / channel delay / doubler) — отдельный репозиторий (`raw-radio/raw-radio-studio-stereo`, имя-дефолт; AGPLv3; JUCE 9.0.3 + CMake; VST3 macOS arm64 + Linux x86_64, AU macOS; LV2 не экспортируется; не бандлится, NFR-L-5) | **pending** — `[5-2]` заготовка, **пока не выполнять как принятые** |
-| **P5-3** | интеграция в микс-флоу + моно-проверка: P5-3.1 — моно-измерение (`--measure`/`measured`: `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu`; UI-контрола в v1 нет); P5-3.2 — цепь трека/шины/мастер, state в сцену/рецепт, руководство | **код pending** — `[5-3]` заготовка (кроме P5-0 spec), **пока не выполнять как принятые** |
+| **P5-3.1** | моно-измерение (`--measure`/`measured`: `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu`; движковый 2-канальный метр на свёрнутом моно, dual-mono; UI-контрола в v1 нет; NG9 — только движковый метр) | **доставлено merge `3f0acce`** (ветка `feat/p5-3-mono-check` от `main` `45054a5`: `51962f8` + `3284b4c`; 8 файлов, +362/−1; новый `src/studio/MonoSum.h`; ревью `approve with comments` на `3284b4c`; ASan на `3284b4c` 12/12 `527.53 s`, targeted 41/5 376; unit 272 / 193 325; `add_test=12`); **`[5-3]` раздел 4 — можно выполнять** (ручная приёмка pending у владельца) |
+| **P5-3.4** | цепь трека/шины/мастер с widen-плагином, state в сцену/рецепт, руководство (`MIXING_GUIDE` §6.1 — гайд/примеры) | **pending** — раздел 5 (`[5-3]` интеграция) — заготовка |
 | **P5-4** | приёмка/тесты/гейты: ревью `approve`, гейт 2 ASan `ctest` 12/12, hosting smoke (`add_test = 12` не растёт), ручной чек-лист, optional CI, dmg — отдельным решением владельца | **pending** — `[5-4]` заготовка |
 
-> **Важно:** в этом файле пункты `[5-1]`–`[5-4]` — **заготовки** (скелет будущего чек-листа).
-> Они заполняются и уточняются по мере реализации кода пакетов и **не являются принятыми
-> требованиями/критериями приёмки**, пока пакет не доставлен; конкретные внешние плагины
+> **Важно:** раздел 4 (`[5-3]` моно-проверка) относится к **доставленному** P5-3.1 (`3f0acce`)
+> и может выполняться. Пункты `[5-1]`, `[5-2]`, интеграция `[5-3]` (раздел 5) и `[5-4]` —
+> **заготовки** и **не являются принятыми требованиями/критериями приёмки**, пока пакет не
+> доставлен; конкретные внешние плагины
 > (`x42-limiter / dpl.lv2`, `LSP Limiter 1.2.38` — кандидаты `PLUGIN_SET.md` §4) **не утверждены**
 > до on-site-проверки; имена/версии не выдумывать сверх проверенного.
 
-Основа: `src/studio/WavExport.{h,cpp}` (`WavFileMeasurements`, `measureFile`,
+Основа: `src/studio/MonoSum.h`, `src/studio/WavExport.{h,cpp}` (`WavFileMeasurements`, `measureFile`,
 `measureFileControlled`, `te::LoudnessMeter`), `src/studio/RenderReport.{h,cpp}` (`measured`),
 `src/main.cpp` (`--measure`), `PLUGIN_SET.md`, `MONO_CHECK.md`, `MIXING_GUIDE.md` §6.1,
 `adr/0006-stereo-spread-and-own-plugins.md`, `PLAN_STUDIO_LEVEL.md` §5.5,
@@ -43,7 +48,8 @@ SETTINGS="$HOME/Library/Application Support/raw-radio-studio/raw-radio-studio.se
 cp "$SETTINGS" "$W/settings.backup.xml"
 ```
 
-**Что нужно для ручной проверки (после реализации P5-1..P5-3):** сборка из `main` с P5-кодом
+**Что нужно для ручной проверки:** для P5-3.1 — сборка из `main` с `3f0acce` (или новая dmg —
+решение владельца) и любой WAV (моно/стерео); для P5-1/P5-2/P5-3.4 (pending) — сборка из `main` с P5-кодом
 (или новая dmg — решение владельца), копия сессии/концерта с треком/шиной/мастером, `jq`/`python3`
 для `--measure`/`*.report.json`, установленный пользователем внешний или свой плагин ширины.
 
@@ -123,34 +129,100 @@ cp "$SETTINGS" "$W/settings.backup.xml"
 - [ ] `[5-2]` **Совместимость форматов:** VST3 на macOS arm64 и Linux x86_64, AU на macOS;
       LV2 не заявлен (вне v1).
 
-## 4. Моно-проверка (P5-3.1) — `[5-3]` (код pending; контракт — `MONO_CHECK.md`)
+## 4. Моно-проверка (P5-3.1) — `[5-3]` (доставлено `3f0acce`; контракт — `MONO_CHECK.md`)
 
-> **Не выполнять как принятое до доставки P5-3.1.** Контракт — [`MONO_CHECK.md`](MONO_CHECK.md).
-> UI-контрола/кнопки в v1 **нет** (решение (c)): только `--measure`/отчёт + ручное прослушивание.
+> **P5-3.1 доставлен merge `3f0acce`** (FR-MM-17, NG9) — раздел **можно выполнять**; контракт —
+> [`MONO_CHECK.md`](MONO_CHECK.md) (синхронизирован по итогам ревью: измерение идёт на
+> **2-канальном** движковом метре — свёрнутое моно `0.5*(L+R)` **дублируется в L и R**
+> (dual-mono), а не подаётся одним каналом). UI-контрола/кнопки в v1 **нет** (решение (c)):
+> только `--measure`/отчёт + ручное прослушивание. Пользовательского `--help` по полям нет
+> (только шапка-комментарий `src/main.cpp`); поля описаны в `MONO_CHECK.md` §5,
+> `USAGE_RU.md`/`USAGE.md`.
+
+**Факт-блок P5-3.1 (2026-12-24, `3f0acce`):**
+- Ветка `feat/p5-3-mono-check` от `main` `45054a5` (P5-0 docs): `51962f8`
+  (`feat(studio): P5-3.1 mono-check measurement via engine meter (FR-MM-17)`) + `3284b4c`
+  (`fix(studio): feed folded mono duplicated to 2ch LoudnessMeter`) → **merge `3f0acce`**
+  (`--no-ff --signoff`; **8 файлов, +362/−1**; новый `src/studio/MonoSum.h`).
+- Ревью `code-reviewer`: **`approve with comments`** на `3284b4c` (блокеров/мажоров нет): F1 —
+  док-рассинхрон `MONO_CHECK.md` §2/§3/§4/§5/§7 (описывал 1-канальный метр, код — 2-канальный
+  dual-mono) → закрыт этим docs-коммитом; m1 — нет автотеста CLI `--measure` (ручная проверка
+  ок); m2 — `monoBuffer` аллоцируется и для моно-файла (безвредно, follow-up).
+- **ASan-гейт на `3284b4c` (105, инкрементально):** сборка `1 366 s`, `ctest` **12/12**,
+  **`527.53 s`** (integration `473.45 s`, unit `7.43 s`); targeted ASan `mono check:*`,
+  `mastering render*`, `WavExport*`, `render report*`, `region export*`, `stems export*`,
+  `A/B reference:*` — **41/5 376**.
+- Числа (Release, 105): unit **272 / 193 325** (Mac 272 / 193 312); targeted 41 cases
+  (5 374 assertions); Mac fast-set 3/3; `--i18n` OK; `add_test=12`; регресс — существующие
+  тесты не ослаблены.
+- **Что вошло:** `MonoSum.h` (pure inline: `foldGain = 0.5f`, `foldSample`, `foldStereoToMono`,
+  `computeDeltaStereoMonoLu` — неконечное → 0); `WavExport::Measurements` + `--measure` JSON +
+  `.report.json` `measured` — аддитивные `monoSumIntegratedLufs`, `monoSumTruePeakDb`,
+  `deltaStereoMonoLu`; `measureFileControlled` — один потоковый проход (`blockSize = 16384`),
+  второй **2-канальный** `te::LoudnessMeter` на свёрнутом моно, дублированном в L/R (dual-mono;
+  BS.1770 суммирует каналы как у стерео-файла); моно-файл — второй метр не нужен, поля
+  копируются, `delta = 0`; `>2` каналов — сворачиваются только первые L/R; NG9 — только
+  движковый метр. Тесты: unit `mono check: fold-down arithmetic and stereo/mono delta` (17),
+  `render report:*` (81); integration `mono check: engine meter on folded mono and delta
+  contract` (реальные WAV), `mastering render:*` расширен.
+- **Фактические значения** (48 кГц/24 бит, 1.5 с, амплитуда 0.5; движковый метр): correlated
+  `L=R` (440 Гц) → `delta = 0.0`, `monoSumIntegratedLufs = −6.7036` (= `integratedLufs`),
+  `monoSumTruePeakDb = −6.0206` (= TP); wide (L 440 / R 660) → `delta = −3.0104`, `monoSum =
+  −9.6367` (стерео `−6.6263`), TP `−6.439`; anti-phase (`L=−R`) → `monoSum = −100` (floor),
+  `monoSumTruePeakDb = −100`, `delta = −93.2964`; моно-файл → поля = существующим, `delta = 0.0`;
+  hard-panned/односторонний стерео → `delta ≈ −3.01 LU`; тишина → `−100/−100`, `delta = 0`;
+  4 канала → `monoSum` не зависит от ch3/ch4; отсутствующий файл → invalid (как раньше).
+
+**Ограничения/интерпретация (важно при проверке):**
+- **Нет UI-контрола** (v1): только CLI/отчёт + ручное прослушивание.
+- **`delta ≈ −3 LU` уже бывает без фазы:** широкое/некоррелированное стерео и **hard-panned**
+  (сигнал только в одном канале) дают `delta ≈ −3.01 LU` — не путать с коллапсом; коллапс — это
+  десятки LU (антифаза → floor).
+- **`>2` каналов:** в моно-сумму идут только первые L/R; при этом стерео-`integratedLufs` для
+  такого файла считает все каналы (в рендерах студии >2 каналов не встречается).
+- **Абсолютные LUFS моно-файла и dual-mono не сравнивать напрямую** (~3 LU разницы между
+  1-канальным и dual-mono чтением одного сигнала); `monoSumIntegratedLufs` моно-файла =
+  `integratedLufs`.
+- **Windows-ветка** в этой задаче не собиралась/не проверялась (как и раньше).
+- **Follow-up'ы (не блокеры):** m1 — автотест/смоук CLI `--measure`; m2 — не аллоцировать
+  `monoBuffer` для моно-файла; P5-1 on-site; P5-2 свой плагин; P5-3.4 гайд/примеры.
 
 - [ ] `[5-3]` **Поля `--measure`:** `--measure <stereo.wav>` печатает JSON с существующими
       полями + `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu`; существующие
-      поля/exit codes не изменились; `delta = monoSumIntegratedLufs − integratedLufs`.
+      поля/exit codes не изменились; `delta = monoSumIntegratedLufs − integratedLufs` (проверить
+      на стерео-рендере; при `--measure` невалидного/отсутствующего файла — по-прежнему `error:`
+      в stderr, exit 1, JSON не печатается).
 - [ ] `[5-3]` **Поля отчёта:** `<name>.report.json` → `measured` содержит те же три поля; `ok`,
       `measured.integratedLufs/truePeakDb/samplePeakDb`, `targets`, `masterChain`, `selection`
-      — как раньше; при ошибке замера — `ok:false`, `measured:null`, `measureError` (поля не
-      отдаются).
-- [ ] `[5-3]` **Моно-файл:** `--measure <mono.wav>` → `monoSumIntegratedLufs == integratedLufs`,
-      `monoSumTruePeakDb == truePeakDb`, `deltaStereoMonoLu == 0`.
-- [ ] `[5-3]` **Дельта на плагине ширины:** рендер (или трек/мастер с widen-плагином из `[5-1]`/
-      `[5-2]`) → `--measure`: сравнить `deltaStereoMonoLu` и TP моно-суммы со стерео; при
-      заметном падении LUFS-I/росте TP (ориентир ≈ −1…−2 LU и хуже) — уменьшить
-      width/delay / mono-compat; порог — ориентир, не авто-гейт.
-- [ ] `[5-3]` **Свёртка:** канон `mono = 0.5*(L+R)` (среднее); проверить на коррелированном
-      стерео (delta ≈ 0) и антифазе (резкое падение LUFS-I моно-суммы) — unit/integration.
+      — как раньше; при ошибке замера — `ok:false`, `measured:null`, `measureError` (новых
+      ключей нет).
+- [ ] `[5-3]` **Correlated / моно-файл:** `--measure <mono.wav>` → `monoSumIntegratedLufs ==
+      integratedLufs`, `monoSumTruePeakDb == truePeakDb`, `deltaStereoMonoLu == 0`; для
+      стерео-файла с `L=R` (или рендера моно-сигнала в стерео) → `delta ≈ 0`, TP моно-суммы ≈
+      `truePeakDb`.
+- [ ] `[5-3]` **Wide / anti-phase (ориентиры):** синтетика или widen-плагин: широкое
+      некоррелированное стерео → `delta ≈ −3 LU`; антифаза (или сильный Haas-«фазовый» плагин)
+      → `monoSumIntegratedLufs` падает к floor (`−100`) и `delta` — десятки LU (коллапс).
+- [ ] `[5-3]` **Дельта на плагине ширины / hard-pan:** рендер (или трек/мастер с widen-плагином
+      из `[5-1]`/`[5-2]`) → `--measure`: сравнить `deltaStereoMonoLu` и TP моно-суммы со
+      стерео; при падении LUFS-I/росте TP (ориентир ≈ −1…−2 LU и хуже, если это не объясняется
+      панорамой) — уменьшить width/delay / mono-compat; `hard-panned` стерео даёт `≈ −3.01 LU`
+      само по себе — воспринимать как ориентир, а не приговор; порог — ориентир, **не
+      авто-гейт**.
+- [ ] `[5-3]` **Свёртка (справочно, автотесты):** канон `mono = 0.5*(L+R)` (среднее),
+      дублирование в L/R перед 2-канальным метром; юнит/интеграционные тесты зелёные (см.
+      факт-блок).
 - [ ] `[5-3]` **Ручная моно-прослушка:** в DAW/мониторе переключить в моно (моно-переключатель
       DAW / pan в центр / fold-down L+R), прослушать в наушниках: нет гребёнки/исчезновения
       сигнала; ширина не применена к низам/бочке (см. «как не делать»).
 - [ ] `[5-3]` **«Как не делать»** (из `MIXING_GUIDE.md` §6.1): Haas без моно-проверки; ширина на
       низах/бочке; фиксированная задержка без проверки гребенчатой фильтрации; шина-wet без
       контроля суммы — проверить, что руководство/чек-лист это объясняют.
+- [ ] `[5-3]` **UI-контрола нет (ожидаемо):** в приложении нет кнопки «Mono check»/моно-тумблера
+      монитора (решение (c)); новых i18n-ключей в P5-3.1 нет (0 ключей) — убедиться, что это
+      так, и не считать отсутствие багом.
 
-## 5. Интеграция в микс-флоу (P5-3) — заготовка
+## 5. Интеграция в микс-флоу (P5-3.2/P5-3.4) — заготовка (pending)
 
 - [ ] `[5-3]` **Цепь трека / шины / мастера:** widen-плагин (внешний или свой) вставляется на
       трек (вкл. моно), return-шину и мастер; bypass/сцены v3 exact не ломаются.
@@ -174,7 +246,7 @@ cp "$SETTINGS" "$W/settings.backup.xml"
       `PLUGIN_SET.md` §4, обновлённые статусы P5 в `PLAN_STUDIO_LEVEL.md` §5.5,
       `EPIC9_GAPS.md` §5.6, `HANDOFF_MIX_MASTERING.md` §7.32/§11.
 
-## 7. Автотесты (справочно; после реализации P5-3.1)
+## 7. Автотесты (справочно; P5-3.1 доставлен `3f0acce`)
 
 ```bash
 scripts/local-macos-build.sh --test              # fast-set (Mac-смоук)

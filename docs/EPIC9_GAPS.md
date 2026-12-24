@@ -2249,6 +2249,44 @@ duplicated logic in `planPlugin`; all documented here.
   `deltaStereoMonoLu` in `--measure` JSON and `.report.json` `measured`; CLI/report v1, no UI
   control; implementation P5-3.1 pending); **manual skeleton**
   [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md); `STUDIO_SPEC.md` 1.35.0. **P5-1..P5-4 pending.**
+- **P5-3.1 mono-check measurement — delivered (merge `3f0acce`, 2026-12-24; FR-MM-17, NG9).**
+  Branch `feat/p5-3-mono-check` from `main` `45054a5` (P5-0 docs): `51962f8`
+  (`feat(studio): P5-3.1 mono-check measurement via engine meter (FR-MM-17)`) + `3284b4c`
+  (`fix(studio): feed folded mono duplicated to 2ch LoudnessMeter`) → **merge `3f0acce`**
+  (`merge: P5-3.1 mono-check measurement — folded mono meter fields in --measure and report
+  (FR-MM-17, NG9)`; `--no-ff --signoff`; **8 files, +362/−1**; new `src/studio/MonoSum.h`).
+  Review `code-reviewer`: **`approve with comments`** on `3284b4c` (no blockers/majors; F1 —
+  `MONO_CHECK.md` §2/§3/§4/§5/§7 doc desync: described a 1-channel meter, code is 2-channel
+  dual-mono; m1 — no CLI `--measure` auto-test, manual check ok; m2 — `monoBuffer` allocated
+  for a mono file too, harmless). **ASan gate on `3284b4c` (105, incremental):** build
+  `1 366 s`, `ctest` **12/12**, **`527.53 s`** (integration `473.45 s`, unit `7.43 s`);
+  targeted ASan `mono check:*`, `mastering render*`, `WavExport*`, `render report*`,
+  `region export*`, `stems export*`, `A/B reference:*` — **41/5 376**. Numbers (Release, 105):
+  unit **272 / 193 325** (Mac 272 / 193 312); targeted 41 cases (5 374 assertions); Mac
+  fast-set 3/3; `--i18n` OK; `add_test=12`. **Delivered:** `MonoSum.h` (`foldGain = 0.5f`,
+  `foldSample`, `foldStereoToMono`, `computeDeltaStereoMonoLu` — non-finite → 0);
+  `WavFileMeasurements` (`Measurements`) additive `monoSumIntegratedLufs`,
+  `monoSumTruePeakDb`, `deltaStereoMonoLu`; `measureFileControlled` — one streaming pass
+  (`blockSize = 16384`), a second **2-channel** `te::LoudnessMeter` on `mono = 0.5*(L+R)`
+  **duplicated to L/R** (dual-mono; BS.1770 sums channels like the stereo meter; mono file —
+  no second meter, fields copied, `delta = 0`; `>2` channels — first L/R only, stereo
+  `integratedLufs` still counts all channels); `RenderReport` writes the 3 fields into
+  `measured` additively (`measureError` → `measured:null`, `ok:false`, no new keys);
+  `main.cpp` `--measure` prints them additively. Tests: unit `mono check: fold-down arithmetic
+  and stereo/mono delta` (17), `render report:*` (81); integration `mono check: engine meter
+  on folded mono and delta contract` (real WAVs: correlated / anti-phase / wide / mono /
+  4-channel / silence / missing), `mastering render:*` extended; regress 41/5 374. **Facts**
+  (48 kHz/24-bit, 1.5 s, amplitude 0.5): correlated `L=R` → `delta = 0.0`, `monoSum = −6.7036`
+  (= `integratedLufs`), `monoSumTruePeakDb = −6.0206`; wide (L 440 / R 660) → `delta =
+  −3.0104`, `monoSum = −9.6367` (stereo `−6.6263`), TP `−6.439`; anti-phase → `−100` floor,
+  `delta = −93.2964`; mono file → `delta = 0.0`; hard-panned stereo → `delta ≈ −3.01 LU`;
+  4 channels → independent of ch3/ch4; silence → `−100/−100`, `delta = 0`. **Follow-ups (not
+  blockers):** F1 docs sync (`MONO_CHECK.md`, this docs commit); m1 CLI `--measure`
+  auto-test; m2 no `monoBuffer` for a mono file; P5-1 on-site external plugins; P5-2 own
+  plugin; P5-3.4 guide/examples `MIXING_GUIDE` §6.1; manual acceptance `[5-3]` on a new
+  build. `STUDIO_SPEC.md` **1.36.0**; `MONO_CHECK.md`, `MANUAL_TEST_P5.md`, `MIXING_GUIDE.md`
+  §6.1/§10.2, `USAGE_RU.md`/`USAGE.md`, `PLAN_STUDIO_LEVEL.md` §5.5, `docs/README.md` synced.
+  **FR-MM-15 unchanged (partial); P5-1/P5-2/P5-3.4/P5-4 pending.**
 
 ### 5.4x Concert retake + collapsible Inputs/Tracks panel — **delivered (merge `061a89e`, 2026-12-19)**
 
@@ -3690,7 +3728,7 @@ duplicated logic in `planPlugin`; all documented here.
 | R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | **delivered (P4-2)** — `RegionExport` (+ range/stems/multitrack, `b06c660`) and `RegionExportNaming`; a region's mix scene is applied and reported; **P4-2:** `UnicodeNfc.h` `nfc::normalize` (CCC table verified against `unicodedata` 13.0; Cyrillic/Latin/Hangul pairs; invalid UTF-8 unchanged) applied in `sanitizeLabel` before trim/split, in `baseFileName`/`uniqueFileName` (collisions compared in NFC), and to `region.label`/`scene.label` in the report; ±1 ms test recorded (frames ≤48 at 48 kHz, `region.start/end`, `durationSeconds`, NFC Cyrillic in name/report) |
 | R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | **delivered (P4-2) for session, single region and region batch** — export locks/serialisation, a timed-out region render fails alone, the stems batch has progress; **P4-1:** background measurement (`Handle::getStage()` `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`, temp removed, previous destination/report untouched, metronome restored); **P4-2:** modal progress/Cancel dialog for `MainComponent::beginWavExport` (`rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel → `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel) and for `MarkerListPanel::exportRegion`; `RegionExport::ExportControl {shouldCancel, onProgress}` in `exportPlanned`/`renderOne`/`exportMarkedRegions` (cancel removes temps, leaves the old destination/report, stops the batch); cancel race decided by `WavRenderStage.h` (`failed` wins → real error, `done` → success, stage re-read after join) and `RegionExportOutcomeUi.h` (classification from the actual outcome, not the cancel flag); new keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`; dialog gated `getPeer()!=nullptr` (headless) |
 | R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | **delivered in code (P4-3a `d94d6c8` + P4-3b `bf40b03` + P4-3c `922a110`); manual acceptance pending** — reference model/discovery/metadata (P4-3a); `AbReferencePlugin` (`rrsAbReference`) in the master chain, read-only streaming sync, equal-gain crossfade, sample-rate epoch, attenuation-only matched loudness, post-master reference transform, background measurement with offline isolation/restore, Edit lock (`rejectAbMeasurementMutation`, `isEditLockedByAbMeasurement`), `Session` A/B API, exclusion from render/stems/recipe/scene/notes/`masterChain`, report `"ab"` only when an explicit valid snapshot is passed (P4-3b; §5.6 note above); **panel `ReferenceAbPanel` + pure `AbReferenceUiModel.h` + 38 `Ab_*` keys (P4-3c; §5.6 note above)** — bar 56 px, provenance, span (Session/Selection, clamped), `MIX↔REF` + `T`, `Measure`/progress/`Cancel`, deltas/meta, refusal/error rows; manual audio/click-free acceptance on a real device, `[4-3c]` checklist and the optional M2 case — owner-pending |
-| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **delivered (P4-2 extended P4-1; P4-4 extends targets/report)** — report `<name>.report.json` next to every successful render (`ok`, `measured`, `targets`, `masterChain` **with `version`** — external `desc.version`, builtin studio version, fallback `"unknown"`, `studioVersion`, `utcDate`, `scene`, **`selection: { kind: "tracks", trackNumbers }` when tracks were selected**; NFC `region`/`scene` labels); **measurement error → WAV valid, `ok:false`, `measured:null`, `measureError`** (never silently skipped); WAV+report pair installed transactionally (`installPairAtomically`, rollback, `*.bak-<uuid>`; crash between renames leaves `.bak-*` — known limitation); dither off at 24-bit and recorded (**R6-9 resolved, P4-4**); `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app); CLI validation — mastering flags without a render flag → exit 2; **P4-4:** report `targets.*` = actual render values from the session settings/CLI override (stored targets quantised to 0.1 dB; `dither` always false) |
+| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **delivered (P4-2 extended P4-1; P4-4 extends targets/report; P5-3.1 `3f0acce` adds mono-fold fields to `measured`)** — report `<name>.report.json` next to every successful render (`ok`, `measured` (+ additive `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` — FR-MM-17, `3f0acce`), `targets`, `masterChain` **with `version`** — external `desc.version`, builtin studio version, fallback `"unknown"`, `studioVersion`, `utcDate`, `scene`, **`selection: { kind: "tracks", trackNumbers }` when tracks were selected**; NFC `region`/`scene` labels); **measurement error → WAV valid, `ok:false`, `measured:null`, `measureError`** (never silently skipped); WAV+report pair installed transactionally (`installPairAtomically`, rollback, `*.bak-<uuid>`; crash between renames leaves `.bak-*` — known limitation); dither off at 24-bit and recorded (**R6-9 resolved, P4-4**); `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app); CLI validation — mastering flags without a render flag → exit 2; **P4-4:** report `targets.*` = actual render values from the session settings/CLI override (stored targets quantised to 0.1 dB; `dither` always false) |
 | R6-8 — R6 tests + review | —, NFR-MST-2 | **partial** — tests exist (listed in §5.4k; P4-1 adds `mastering render*` 7/7 (168) and unit coverage; P4-2 adds `region export*, WavExport*` 13/13 (322) and regress 95/95 (4 843), unit 252 / 183 573; **P4-3a/3b add unit 258 / 185 834, `A/B reference:*` 16/4 753 (ASan `492.68 s`, 12/12 on `b3642ec`), verdict `approve with comments` on `b3642ec`**; **P4-3c adds unit 267 / 189 349, targeted 104 / 8 740, `A/B UI model:*` (8 `TEST_CASE`), `reference A/B UI panel:*` (3 `TEST_CASE`), B1 tests 2 / 43 (`meters: track deletion paths…`, `concert session: build failure…`), ASan `503.35 s` 12/12 on `c5bd920`, verdict `approve with comments` on `c5bd920`**; **P4-4 adds unit 271 / 193 303 (Mac 271 / 193 290), `mastering settings:*` 10/10 (454), regress 150/150 (10 131), ASan `513.82 s`, 12/12 on `57a6f4d`, verdict `approve with comments` on `57a6f4d`**); review verdict and gate 2 for the original R6 packages are not recorded (P4-1, P4-2, P4-3b, P4-3c and P4-4 verdicts/gates are recorded above); P4-3a verdict not recorded; manual acceptance of the A/B UI (`[4-3c]`) and of the mastering settings dialog (`[4-4]`) — owner-pending |
 | **R6-9 — dither policy decision** | **FR-MST-5** | **resolved (2026-12-24, owner decision, P4-4 `804fac8`) — off at 24-bit, fixed** — `ditheringEnabled = false` at 24-bit, reported as `targets.dither` (always false); no dither toggle in the dialog and no dither CLI flag in v1; the dialog shows a static line `Dither: off (24-bit)` |
 
@@ -3712,9 +3750,38 @@ duplicated logic in `planPlugin`; all documented here.
 > `DEPENDENCIES` of the studio unchanged); **mono-check spec ready** —
 > [`MONO_CHECK.md`](MONO_CHECK.md) (measurement with the engine `te::LoudnessMeter` on
 > `0.5*(L+R)`, additive `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` in
-> `--measure` JSON and `.measured` report; CLI/report in v1, no UI control; implementation
-> **P5-3.1 pending**); [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) skeleton; `STUDIO_SPEC.md` 1.35.0.
-> **P5-1..P5-4 pending.**
+> `--measure` JSON and `.measured` report; CLI/report in v1, no UI control);
+> [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) skeleton; `STUDIO_SPEC.md` 1.35.0.
+
+> **FR-MM-17 mono-check measurement (P5-3.1) — delivered (2026-12-24, merge `3f0acce`);
+> FR-MM-17 still partial (stereo-spread tooling pending: P5-1 on-site external plugin, P5-2 own
+> plugin, P5-3.4 guide/examples).** Branch `feat/p5-3-mono-check` from `main` `45054a5`:
+> `51962f8` + `3284b4c` → **merge `3f0acce`** (`--no-ff --signoff`; **8 files, +362/−1**; new
+> `src/studio/MonoSum.h`). Review `code-reviewer`: **`approve with comments`** on `3284b4c` (no
+> blockers/majors; F1 `MONO_CHECK.md` doc desync — closed by this docs commit; m1 no CLI
+> `--measure` auto-test; m2 `monoBuffer` for a mono file). **ASan gate on `3284b4c` (105,
+> incremental):** build `1 366 s`, `ctest` **12/12**, **`527.53 s`** (integration `473.45 s`,
+> unit `7.43 s`); targeted ASan `mono check:*`, `mastering render*`, `WavExport*`,
+> `render report*`, `region export*`, `stems export*`, `A/B reference:*` — **41/5 376**.
+> Numbers (Release, 105): unit **272 / 193 325** (Mac 272 / 193 312); targeted 41 cases
+> (5 374 assertions); Mac fast-set 3/3; `--i18n` OK; `add_test=12`. **Delivered:**
+> `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` in
+> `WavExport::Measurements`/`--measure` JSON/`.report.json` `measured` (additive); a second
+> **2-channel** engine meter on `mono = 0.5*(L+R)` **duplicated to L/R** (dual-mono, BS.1770
+> comparable to the stereo meter); mono file → fields = existing, `delta = 0`; `>2` channels —
+> first L/R only (caveat); NG9 — engine meter only. **Facts** (48 kHz/24-bit, 1.5 s, amplitude
+> 0.5): correlated `L=R` → `delta = 0.0` (`monoSum = −6.7036`, TP `−6.0206`); wide (440/660) →
+> `delta = −3.0104` (`monoSum = −9.6367`, stereo `−6.6263`, TP `−6.439`); anti-phase → `−100`
+> floor, `delta = −93.2964`; hard-panned stereo → `delta ≈ −3.01 LU`; silence → `−100/−100`,
+> `delta = 0`. Tests: unit `mono check: fold-down arithmetic and stereo/mono delta` (17),
+> `render report:*` (81); integration `mono check: engine meter on folded mono and delta
+> contract`, `mastering render:*` extended; regress 41/5 374. Docs synced: `MONO_CHECK.md`
+> (dual-mono contract), `MANUAL_TEST_P5.md` `[5-3]`, `MIXING_GUIDE.md` §6.1/§10.2,
+> `USAGE_RU.md`/`USAGE.md`, `PLAN_STUDIO_LEVEL.md` §5.5, `STUDIO_SPEC.md` 1.36.0,
+> `HANDOFF_MIX_MASTERING.md` §7.33. **Follow-ups (not blockers):** m1 CLI `--measure`
+> auto-test; m2; P5-1 on-site plugins; P5-2 own plugin; P5-3.4 guide/examples; manual
+> acceptance `[5-3]` on a new build. **FR-MM-15 unchanged (partial); P5-1/P5-2/P5-3.4/P5-4
+> pending.**
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)
 

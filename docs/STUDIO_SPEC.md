@@ -5,19 +5,67 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.35.0
-> **Last updated:** 2026-12-24 (Epic 9 — **delivery note: P5-0 docs delivered** (docs-only, no
+> **Document version:** 1.36.0
+> **Last updated:** 2026-12-24 (Epic 9 — **delivery note: P5-3.1 mono-check measurement
+> delivered** (FR-MM-17, NG9; no requirement text amended, no ID added): merge **`3f0acce`**
+> (`merge: P5-3.1 mono-check measurement — folded mono meter fields in --measure and report
+> (FR-MM-17, NG9)`; `--no-ff --signoff`; branch `feat/p5-3-mono-check` from `main` `45054a5`:
+> `51962f8` (`feat(studio): P5-3.1 mono-check measurement via engine meter (FR-MM-17)`) +
+> `3284b4c` (`fix(studio): feed folded mono duplicated to 2ch LoudnessMeter`); **8 files,
+> +362/−1**; new `src/studio/MonoSum.h`). Review `code-reviewer`: **`approve with comments`**
+> on `3284b4c` (no blockers/majors; F1 — `MONO_CHECK.md` doc desync, closed by this docs
+> commit; m1 — no CLI `--measure` auto-test; m2 — `monoBuffer` allocated for a mono file too).
+> **ASan gate on `3284b4c` (105, incremental):** build `1 366 s`, `ctest` **12/12**,
+> **`527.53 s`** (integration `473.45 s`, unit `7.43 s`); targeted ASan `mono check:*`,
+> `mastering render*`, `WavExport*`, `render report*`, `region export*`, `stems export*`,
+> `A/B reference:*` — **41/5 376**. Numbers (Release, 105): unit **272 / 193 325** (Mac
+> 272 / 193 312); targeted 41 cases (5 374 assertions); Mac fast-set 3/3; `--i18n` OK;
+> `add_test=12`. **Delivered:** `MonoSum.h` (pure inline: `foldGain = 0.5f`,
+> `foldSample(L,R) = 0.5*(L+R)`, `foldStereoToMono`, `computeDeltaStereoMonoLu` — non-finite
+> → 0); `WavFileMeasurements` (`Measurements`) additive `monoSumIntegratedLufs`,
+> `monoSumTruePeakDb`, `deltaStereoMonoLu` (`= monoSumIntegratedLufs − integratedLufs`);
+> `measureFileControlled` (same path for `--measure` and the background report measurement):
+> one streaming pass (`blockSize = 16384`, no full-file load), a **second 2-channel
+> `te::LoudnessMeter`** on the folded mono `mono = 0.5*(L+R)` **duplicated to L and R**
+> (dual-mono, so BS.1770 sums channels like the stereo file's meter: correlated `L=R` → delta
+> 0, uncorrelated ≈ −3 LU, anti-phase collapses); mono file — no second meter, fields copied
+> from `integratedLufs`/`truePeakDb`, `delta = 0`; `>2` channels — only the first L/R are
+> folded (the existing stereo `integratedLufs` still counts all channels); `monoSumTruePeakDb`
+> — TP of the folded signal (duplication does not change TP); existing fields/`valid`/`error`/
+> cancel untouched; NG9 — engine `LoudnessMeter` only; `RenderReport` writes the same 3 fields
+> into `measured` additively (`measureError` → `measured:null`, `ok:false`, no new keys);
+> `main.cpp` `--measure` JSON prints the 3 fields additively (no per-field `--help`; the usage
+> header comment only). Tests: unit `mono check: fold-down arithmetic and stereo/mono delta`
+> (17), `render report:*` (81, incl. failure with no new keys); integration `mono check:
+> engine meter on folded mono and delta contract` (real WAVs + engine meter, correlated /
+> anti-phase / wide / mono / 4-channel / silence / missing), `mastering render:*` extended;
+> regress 41/5 374. **Facts (48 kHz/24-bit, 1.5 s, amplitude 0.5, engine meter):** correlated
+> `L=R` (440 Hz) → `delta = 0.0`, `monoSumIntegratedLufs = −6.7036` (=
+> `integratedLufs`), `monoSumTruePeakDb = −6.0206` (= TP); wide (L 440 / R 660) →
+> `delta = −3.0104`, `monoSum = −9.6367` (stereo `−6.6263`), `monoSumTruePeakDb = −6.439`;
+> anti-phase (`L=−R`) → `monoSum = −100 LUFS` (floor), `monoSumTruePeakDb = −100`,
+> `delta = −93.2964`; mono file → fields = existing, `delta = 0.0`; hard-panned/one-sided
+> stereo → `delta ≈ −3.01 LU` (interpretation note); 4 channels → `monoSum` independent of
+> ch3/ch4 (equals the correlated stereo reading); silence → `−100/−100`, `delta = 0`;
+> missing file → invalid (as before). **Follow-ups (not blockers):** F1 docs sync (this
+> commit); m1 — CLI `--measure` auto-test/smoke; m2 — do not allocate `monoBuffer` for a mono
+> file; P5-1 on-site external plugins; P5-2 own plugin; P5-3.4 guide/examples
+> `MIXING_GUIDE §6.1`; manual acceptance `[5-3]` on a new build.
+> Statuses updated in `PLAN_STUDIO_LEVEL.md` §5.5, `EPIC9_GAPS.md` §5.6,
+> `HANDOFF_MIX_MASTERING.md` §7.33, `MANUAL_TEST_P5.md`, `MONO_CHECK.md` (contract §2/§3/§4/§5/§7
+> synced to dual-mono measurement).
+> Previously — 1.35.0 (Epic 9 — **delivery note: P5-0 docs delivered** (docs-only, no
 > requirement change, no ID added; P5-1..P5-4 pending): **ADR 0006** Accepted
 > ([`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md),
 > D34/FR-MM-17/NG9/FR-MM-2/NFR-L-5; recorded 2026-12-24 for the owner decisions of 2026-12-19);
 > **mono-check contract** [`MONO_CHECK.md`](MONO_CHECK.md) (measurement via the engine
 > `te::LoudnessMeter` on the folded mono sum `0.5*(L+R)`, additive fields
 > `monoSumIntegratedLufs`/`monoSumTruePeakDb`/`deltaStereoMonoLu` in `--measure` JSON and
-> `.report.json` `measured`; CLI/report in v1, no UI control; implementation P5-3.1 pending);
-> **P5 manual checklist skeleton** [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md); `PLUGIN_SET.md` §4
-> candidates remain unapproved (on-site pending, P5-1); `NOTICE`/`LICENSES`/`DEPENDENCIES` of the
-> studio unchanged (plugins are never bundled, NFR-L-5); statuses updated in
-> `PLAN_STUDIO_LEVEL.md` §5.5, `EPIC9_GAPS.md` §5.6, `HANDOFF_MIX_MASTERING.md` §7.32.
+> `.report.json` `measured`; CLI/report in v1, no UI control); **P5 manual checklist skeleton**
+> [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md); `PLUGIN_SET.md` §4
+> candidates remain unapproved (on-site pending, P5-1); `NOTICE`/`LICENSES`/`DEPENDENCIES` of
+> the studio unchanged (plugins are never bundled, NFR-L-5); statuses updated in
+> `PLAN_STUDIO_LEVEL.md` §5.5, `EPIC9_GAPS.md` §5.6, `HANDOFF_MIX_MASTERING.md` §7.32).
 > Previously — **delivery note: P2-1e verification/extra tests delivered**
 > in `main` — merge `fdf16e6` (`merge: P2-1e verification — render, relocation, orphan and mute/solo
 > audio tests (FR-AUT-7)`; `--no-ff --signoff`; branch `feat/p2-1e-verification` from `main`
@@ -51,7 +99,7 @@
 > default** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`, opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`);
 > on-site verification (state ≤ 2 MiB, scan/load, render −13.5/TP) — P5-1; **ADR 0006 Accepted**
 > (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md));
-> mono-check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; implementation P5-3.1 pending).
+> mono-check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; **P5-3.1 measurement delivered `3f0acce`**).
 > Previously — **delivery note: P4-4 per-session mastering settings and
 > dialog is delivered** in `main` — merge `804fac8` (`merge: P4-4 per-session mastering settings
 > and dialog (FR-MM-10, FR-MST-2/5/7)`; `--no-ff --signoff`; branch `feat/p4-4-mastering` from
@@ -1088,7 +1136,7 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. | [hard] | **partial (R3, 2026-12-08)** — user zoom/pan/fit and follow are delivered and persisted (`src/ui/TimelineViewState.h`, `zoomToRange` exists); the window is expressed as `originSeconds` + `spanSeconds` rather than pixels-per-second, zoom-to-region is not wired to a UI action, and snap/grid (`EPIC8_GAPS.md` phase 4) remains open |
 | FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | **partial (2026-12-24, P4-4/P5-0)** — framework `docs/PLUGIN_SET.md` (goals, admission criteria, verification procedure, install/scan, plugin-free path via `cm`/ffmpeg); **doc-verified candidates in §4** (research `scout`, on-site checks pending P5-1), **not approved**; stereo widener/Haas/doubler category candidates TBD; ADR 0006 Accepted |
 | FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | planned M4 |
-| FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 Accepted (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)); mono check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; implementation P5-3.1 pending). | [target] | planned (P5) |
+| FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 Accepted (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)); mono check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; **mono-check measurement delivered 2026-12-24, merge `3f0acce`, P5-3.1** — `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` in `WavExport::Measurements`, `--measure` JSON and `.report.json` `measured`; UI control not in v1). | [target] | **partial** — mono-check measurement delivered (`3f0acce`, FR-MM-17/NG9); stereo-spread tooling pending: P5-1 on-site external plugin, P5-2 own plugin, P5-3.4 guide/examples (`MIXING_GUIDE` §6.1) |
 
 > **Relationship to previously deferred targets.** FR-MM-6 delivers the **fader/pan slice** of the
 > Epic 4 `[target]` **FR-MIX-9** (plugin-parameter automation stays out of scope); FR-CM-2 / FR-MM-4
@@ -3358,6 +3406,69 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.36.0] — 2026-12-24 — Epic 9: P5-3.1 mono-check measurement
+
+- **Delivery note — P5-3.1 mono-check measurement delivered (FR-MM-17, NG9; no requirement text
+  amended, no ID added; P5-1/P5-2/P5-3.4 pending).** Branch `feat/p5-3-mono-check` from `main`
+  `45054a5` (P5-0 docs): `51962f8`
+  (`feat(studio): P5-3.1 mono-check measurement via engine meter (FR-MM-17)`) + `3284b4c`
+  (`fix(studio): feed folded mono duplicated to 2ch LoudnessMeter`) → **merge `3f0acce`**
+  (`merge: P5-3.1 mono-check measurement — folded mono meter fields in --measure and report
+  (FR-MM-17, NG9)`; `--no-ff --signoff`; **8 files, +362/−1**; new `src/studio/MonoSum.h`).
+  Review `code-reviewer`: **`approve with comments`** on `3284b4c` (no blockers/majors; F1 —
+  `MONO_CHECK.md` §2/§3/§4/§5/§7 described a 1-channel meter while the code is 2-channel
+  dual-mono; m1 — no CLI `--measure` auto-test (manual check ok); m2 — `monoBuffer` allocated
+  for a mono file too). **ASan gate on `3284b4c` (105, incremental):** build `1 366 s`,
+  `ctest` **12/12**, **`527.53 s`** (integration `473.45 s`, unit `7.43 s`); targeted ASan
+  `mono check:*`, `mastering render*`, `WavExport*`, `render report*`, `region export*`,
+  `stems export*`, `A/B reference:*` — **41/5 376**. Numbers (Release, 105): unit
+  **272 / 193 325** (Mac 272 / 193 312); targeted 41 cases (5 374 assertions); Mac fast-set
+  3/3; `--i18n` OK; `add_test=12`.
+  - **`src/studio/MonoSum.h`** (pure inline): `foldGain = 0.5f`, `foldSample(L,R) =
+    0.5*(L+R)`, `foldStereoToMono`, `computeDeltaStereoMonoLu` (non-finite → 0).
+  - **`WavExport.h/.cpp`:** `WavFileMeasurements` (alias `Measurements`) additive
+    `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu`
+    (`= monoSumIntegratedLufs − integratedLufs`). `measureFileControlled` (common path for
+    `--measure` and the background report measurement): one streaming pass
+    (`blockSize = 16384`, no full-file load), a **second `te::LoudnessMeter` (2 channels)** on
+    the folded mono: `mono = 0.5*(L+R)` **duplicated to L and R** (dual-mono) so BS.1770 sums
+    channels like the stereo file's meter; mono file — no second meter, fields copied from
+    `integratedLufs`/`truePeakDb`, `delta = 0`; `>2` channels — only the first L/R are folded
+    (the existing stereo `integratedLufs` still counts all channels); `monoSumTruePeakDb` —
+    TP of the folded signal (duplication does not change TP); existing fields/`valid`/`error`/
+    cancel untouched; NG9 — engine `LoudnessMeter` only.
+  - **`RenderReport.h/.cpp`:** the same 3 fields in the JSON `measured` additively; on
+    `measureError` — `measured:null`, `ok:false`, `measureError`, no new keys; `ok`/`targets`/
+    `masterChain`/`selection`/`ab` unchanged.
+  - **`src/main.cpp`:** `--measure` JSON prints the 3 fields additively (usage header comment
+    only; no per-field `--help`).
+  - **Tests:** unit `mono check: fold-down arithmetic and stereo/mono delta` (17),
+    `render report:*` (81, incl. failure with no new keys); integration `mono check: engine
+    meter on folded mono and delta contract` (real WAVs + engine meter: correlated, anti-phase,
+    wide, mono, 4-channel, silence, missing file), `mastering render:*` extended (`measured`
+    fields); regress 41/5 374; existing tests not weakened.
+  - **Measured values** (48 kHz/24-bit, 1.5 s, amplitude 0.5; engine meter): correlated `L=R`
+    (440 Hz) → `delta = 0.0`, `monoSumIntegratedLufs = −6.7036` (= `integratedLufs`),
+    `monoSumTruePeakDb = −6.0206` (= TP); wide (L 440 / R 660) → `delta = −3.0104`,
+    `monoSum = −9.6367` (stereo `−6.6263`), `monoSumTruePeakDb = −6.439`; anti-phase (`L=−R`)
+    → `monoSum = −100 LUFS` (floor), `monoSumTruePeakDb = −100`, `delta = −93.2964`; mono file
+    → fields = existing, `delta = 0.0`; hard-panned/one-sided stereo → `delta ≈ −3.01 LU`
+    (interpretation note); 4 channels → `monoSum` independent of ch3/ch4 (equals the
+    correlated stereo reading); silence → `−100/−100`, `delta = 0`; missing file → invalid (as
+    before).
+  - **Docs synced (review F1):** [`MONO_CHECK.md`](MONO_CHECK.md) §2 (dual-mono feed + the
+    BS.1770 reason + `>2` channels caveat), §3 (dual-mono reading; mono file 1-channel reading
+    not comparable in absolute LUFS with dual-mono), §4/§7 (facts and interpretation: `delta ≈
+    0`, ≈ −3 LU for wide/uncorrelated or hard-panned, anti-phase collapse to floor; −1…−2 LU a
+    guide, not a gate), §5 (surface: `--measure` JSON and `.report.json` `measured`; no
+    per-field `--help`), §7 (tests/gates); `MANUAL_TEST_P5.md` (`[5-3]` filled, fact block),
+    `MIXING_GUIDE.md` §6.1/§10.2, `USAGE_RU.md`/`USAGE.md`, `PLAN_STUDIO_LEVEL.md` §5.5,
+    `EPIC9_GAPS.md` §5.6, `HANDOFF_MIX_MASTERING.md` §1/§7.33/§11, `HANDOFF_NEXT_SESSION.md`,
+    `docs/README.md`.
+  - **Follow-ups (not blockers):** m1 — CLI `--measure` auto-test/smoke; m2 — do not allocate
+    `monoBuffer` for a mono file; P5-1 on-site external plugins; P5-2 own plugin; P5-3.4
+    guide/examples `MIXING_GUIDE §6.1`; manual acceptance `[5-3]` on a new build.
 
 ### [1.35.0] — 2026-12-24 — Epic 9: P5-0 docs — ADR 0006 Accepted, mono-check contract (MONO_CHECK), P5 manual skeleton
 

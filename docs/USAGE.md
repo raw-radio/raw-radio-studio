@@ -1295,6 +1295,21 @@ NFC-normalised and a region's ±1 ms duration is covered by tests. Open follow-u
 suffix matching, UI-wiring test of the region dialog, empty error text on a failed export without
 a message, Windows branch untested.
 
+**Mono check by measurement (P5-3.1, delivered merge `3f0acce`; not in the installed build
+`f52f156`):** mono compatibility is checked by **measurement** with the engine
+`te::LoudnessMeter`, not by processing; there is **no** mono-check UI control/button in v1.
+Three fields are added **additively** to the existing `--measure <file.wav>` JSON (and to
+`.report.json` → `measured`): `monoSumIntegratedLufs` (LUFS-I of the folded mono `0.5*(L+R)`,
+the folded mono duplicated to L and R — dual-mono), `monoSumTruePeakDb` (true peak of the
+folded signal) and `deltaStereoMonoLu = monoSumIntegratedLufs − integratedLufs` (`0.0` for a
+mono file, its fields equal the existing readings). Existing fields/`ok`/`measureError` are
+unchanged. **How to read:** `delta ≈ 0` — correlated/mono-compatible; `≈ −3 LU` — wide/
+uncorrelated stereo **or hard-panned** (signal in one channel only); tens of LU / `−100`
+(floor) — anti-phase/collapse; the "noticeable" guide is about −1…−2 LU and worse — **not an
+auto gate**. Contract and measured values — [`MONO_CHECK.md`](MONO_CHECK.md); reading it in a
+mix — [`MIXING_GUIDE.md`](MIXING_GUIDE.md) §6.1, §10.2; checklist —
+[`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) `[5-3]`.
+
 ---
 
 ## 18. Reference A/B panel (P4-3a/3b/3c, delivered in code `d94d6c8`/`bf40b03`/`922a110`)
