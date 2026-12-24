@@ -799,7 +799,7 @@ namespace rrs
                 if (problem.isNotEmpty())
                     showStatus (tr (TextKey::Main_AddedTrackProblem,
                                     { { "n", juce::String (index + 1) }, { "name", name },
-                                      { "problem", problem } }),
+                                      { "problem", localizeEngineMessage (problem) } }),
                                 true);
                 else
                     showStatus (tr (TextKey::Main_AddedTrackOk,
@@ -1053,7 +1053,9 @@ namespace rrs
             // and no meter can move, so say it instead of leaving the user guessing.
             if (! session.isPlaying() && ! audio.hasActiveDevice())
             {
-                showStatus (tr (TextKey::Main_AudioNotRunning) + audio.getLastError(), true);
+                showStatus (tr (TextKey::Main_AudioNotRunning)
+                            + localizeEngineMessage (audio.getLastError()),
+                        true);
                 return;
             }
 
@@ -1459,7 +1461,12 @@ namespace rrs
 
         transientStatusUntilMs = decision.armTransient ? now + transientStatusHoldMs : 0;
 
-        statusMessage = message;
+        // P0.5b: engine messages stay canonical English; the display boundary
+        // localises known `Engine_*` messages (EN is a no-op, unknown text stays
+        // verbatim).
+        const auto localized = localizeEngineMessage (message);
+
+        statusMessage = localized;
         statusIsError = kind == statusline::Kind::Error;
 
         setStatusLineColour (kind == statusline::Kind::Error ? brand::errorText
@@ -1467,19 +1474,21 @@ namespace rrs
                                                                   : brand::textSecondary));
 
         // Programmatic only: never notify and never steal focus from the transport.
-        statusLabel.setText (message, juce::dontSendNotification);
+        statusLabel.setText (localized, juce::dontSendNotification);
     }
 
     void MainComponent::showStickyStatus (const juce::String& message, int holdMs)
     {
-        stickyStatusText = message;
+        const auto localized = localizeEngineMessage (message);
+
+        stickyStatusText = localized;
         stickyStatusUntilMs = juce::Time::currentTimeMillis() + juce::jmax (1000, holdMs);
         transientStatusUntilMs = 0;
 
-        statusMessage = message;
+        statusMessage = localized;
         statusIsError = true;
         setStatusLineColour (brand::errorText);
-        statusLabel.setText (message, juce::dontSendNotification);
+        statusLabel.setText (localized, juce::dontSendNotification);
     }
 
     void MainComponent::clearStickyStatus()
@@ -1760,10 +1769,12 @@ namespace rrs
                                       juce::StringArray messages;
 
                                       for (auto& warning : loaded.project->getWarnings())
-                                          messages.addIfNotAlreadyThere (warning);
+                                          messages.addIfNotAlreadyThere (
+                                              localizeEngineMessage (warning));
 
                                       for (auto& warning : session.getStudioWarnings())
-                                          messages.addIfNotAlreadyThere (warning);
+                                          messages.addIfNotAlreadyThere (
+                                              localizeEngineMessage (warning));
 
                                       if (! messages.isEmpty())
                                       {
@@ -1889,7 +1900,7 @@ namespace rrs
                                                   juce::AlertWindow::showMessageBoxAsync (
                                                       juce::MessageBoxIconType::WarningIcon,
                                                       tr (TextKey::Main_ConcertSessionTitle),
-                                                      session.getLastError());
+                                                      localizeEngineMessage (session.getLastError()));
                                                   return;
                                               }
 
@@ -1934,7 +1945,8 @@ namespace rrs
                 }
 
                 safe->showStatus (tr (TextKey::Main_TakeNotStarted)
-                                      + safe->session.getLastError(), true);
+                                      + localizeEngineMessage (safe->session.getLastError()),
+                                  true);
                 return;
             }
 
@@ -2097,10 +2109,12 @@ namespace rrs
             const auto closeReason = self->session.consumePendingSaveError();
 
             if (closeReason.isNotEmpty())
-                self->showStickyStatus (tr (TextKey::Main_SessionClosedBut, { { "reason", closeReason } }));
+                self->showStickyStatus (tr (TextKey::Main_SessionClosedBut,
+                                            { { "reason", localizeEngineMessage (closeReason) } }));
             else if (self->session.getLastError().isNotEmpty())
                 self->showStickyStatus (tr (TextKey::Main_SessionClosedBut,
-                                            { { "reason", self->session.getLastError() } }));
+                                            { { "reason",
+                                                localizeEngineMessage (self->session.getLastError()) } }));
             else
                 self->showStatus (tr (TextKey::Main_SessionClosed));
 
@@ -2889,7 +2903,9 @@ namespace rrs
             showStatus (tr (TextKey::Main_ExportedWav,
                             { { "path", result.getFullPathName() } }));
         else
-            showStatus (tr (TextKey::Main_ExportFailed, { { "error", error } }), true);
+            showStatus (tr (TextKey::Main_ExportFailed,
+                            { { "error", localizeEngineMessage (error) } }),
+                        true);
     }
 
     namespace
@@ -3088,7 +3104,9 @@ namespace rrs
                                                                       { "path", resultDirectory.getFullPathName() } }));
                                           else
                                               self->showStatus (tr (TextKey::Main_StemsFailed,
-                                                                    { { "error", error } }), true);
+                                                                    { { "error",
+                                                                        localizeEngineMessage (error) } }),
+                                                                true);
                                       },
                                       /*includeMaster*/ true,
                                       selectedTracks);
@@ -3521,7 +3539,8 @@ namespace rrs
 
             if (replacedSaveError.isNotEmpty())
                 showStickyStatus (tr (TextKey::Main_SessionOpenedButPrevious,
-                                      { { "reason", replacedSaveError } }));
+                                      { { "reason",
+                                          localizeEngineMessage (replacedSaveError) } }));
             else if (! resolution.missing.isEmpty())
                 showStatus (tr (TextKey::Main_ClipsMissingAudio,
                                 { { "n", juce::String (resolution.missing.size()) },

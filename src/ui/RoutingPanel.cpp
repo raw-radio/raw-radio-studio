@@ -5,6 +5,7 @@
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 #include "ui/BusModel.h"
+#include "ui/EngineStatusText.h"
 #include "ui/UiText.h"
 
 namespace rrs
@@ -414,7 +415,7 @@ namespace rrs
         }
 
         if (session.getLastError().isNotEmpty())
-            text << "   -   " << session.getLastError();
+            text << "   -   " << localizeEngineMessage (session.getLastError());
 
         statusLabel.setText (text, juce::dontSendNotification);
     }
@@ -525,8 +526,9 @@ namespace rrs
         if (wasListening)
             session.clearCueMixListening();
         else if (! session.setCueMixListening (cue, true))
-            statusLabel.setText (session.getLastError().isNotEmpty() ? session.getLastError()
-                                                                     : tr (TextKey::Bus_ListenFailed),
+            statusLabel.setText (session.getLastError().isNotEmpty()
+                                     ? localizeEngineMessage (session.getLastError())
+                                     : tr (TextKey::Bus_ListenFailed),
                                  juce::dontSendNotification);
 
         refreshControlsFromSelection();

@@ -6,6 +6,7 @@
 #include "BrandFonts.h"
 #include "studio/BuiltinEffects.h"
 #include "ui/EffectGuidance.h"
+#include "ui/EngineStatusText.h"
 #include "ui/OverlayWindowGeometry.h"
 #include "ui/PluginTransferDialogs.h"
 #include "ui/PluginTransferUiModel.h"
@@ -2436,7 +2437,7 @@ namespace rrs
             setStatus (error, true);
 
             if (onNotice != nullptr)
-                onNotice (error, true);
+                onNotice (localizeEngineMessage (error), true);
         }
     }
 
@@ -2472,7 +2473,7 @@ namespace rrs
             setStatus (error, true);
 
             if (onNotice != nullptr)
-                onNotice (error, true);
+                onNotice (localizeEngineMessage (error), true);
         }
         else
         {
@@ -2932,7 +2933,7 @@ namespace rrs
             setStatus (message, true);
 
             if (onNotice != nullptr)
-                onNotice (message, true);
+                onNotice (localizeEngineMessage (message), true);
 
             updateControls();
             return false;
@@ -2979,7 +2980,7 @@ namespace rrs
             setStatus (message, true);
 
             if (onNotice != nullptr)
-                onNotice (message, true);
+                onNotice (localizeEngineMessage (message), true);
 
             updateControls();
             return false;
@@ -3014,13 +3015,19 @@ namespace rrs
     void FxPanel::setStatusWithWarnings (const juce::String& base,
                                          const juce::StringArray& warnings, bool notifyHost)
     {
-        const auto message = transferui::warningStatus (base, warnings);
+        juce::StringArray localizedWarnings;
+
+        for (auto& warning : warnings)
+            localizedWarnings.add (localizeEngineMessage (warning));
+
+        const auto message = transferui::warningStatus (base, localizedWarnings);
         setStatus (message, false);
-        statusLabel.setTooltip (warnings.isEmpty() ? juce::String()
-                                                   : transferui::warningsTooltip (warnings));
+        statusLabel.setTooltip (localizedWarnings.isEmpty()
+                                    ? juce::String()
+                                    : transferui::warningsTooltip (localizedWarnings));
 
         if (notifyHost && onNotice != nullptr)
-            onNotice (message, false);
+            onNotice (localizeEngineMessage (message), false);
     }
 
     void FxPanel::setErrorStatus (const juce::String& message, bool notifyHost)
@@ -3028,7 +3035,7 @@ namespace rrs
         setStatus (message, true);
 
         if (notifyHost && onNotice != nullptr)
-            onNotice (message, true);
+            onNotice (localizeEngineMessage (message), true);
     }
 
     bool FxPanel::pasteSettingsToCurrentScope()
@@ -3855,9 +3862,11 @@ namespace rrs
 
     void FxPanel::setStatus (const juce::String& text, bool isError)
     {
-        statusText = text;
+        const auto localized = localizeEngineMessage (text);
+
+        statusText = localized;
         statusIsError = isError;
-        statusLabel.setText (text, juce::dontSendNotification);
+        statusLabel.setText (localized, juce::dontSendNotification);
         statusLabel.setTooltip ({});
         statusLabel.setColour (juce::Label::textColourId,
                                isError ? brand::errorText : brand::textSecondary);
@@ -3977,7 +3986,7 @@ namespace rrs
             setStatus (message, true);
 
             if (onNotice != nullptr)
-                onNotice (message, true);
+                onNotice (localizeEngineMessage (message), true);
 
             refresh();
             return;
@@ -4076,7 +4085,7 @@ namespace rrs
             setStatus (error, true);
 
             if (onNotice != nullptr)
-                onNotice (error, true);
+                onNotice (localizeEngineMessage (error), true);
 
             refresh();
             return;
@@ -4134,7 +4143,7 @@ namespace rrs
             setStatus (error, true);
 
             if (onNotice != nullptr)
-                onNotice (error, true);
+                onNotice (localizeEngineMessage (error), true);
 
             return;
         }
@@ -4200,7 +4209,7 @@ namespace rrs
             setStatus (error, true);
 
             if (onNotice != nullptr)
-                onNotice (error, true);
+                onNotice (localizeEngineMessage (error), true);
 
             refresh();
             return;
@@ -4245,7 +4254,7 @@ namespace rrs
             setStatus (message, true);
 
             if (onNotice != nullptr)
-                onNotice (message, true);
+                onNotice (localizeEngineMessage (message), true);
 
             refresh();
             return;
@@ -4280,7 +4289,7 @@ namespace rrs
             setStatus (message, true);
 
             if (onNotice != nullptr)
-                onNotice (message, true);
+                onNotice (localizeEngineMessage (message), true);
 
             refresh();
         }
@@ -4318,7 +4327,7 @@ namespace rrs
             setStatus (message, true);
 
             if (onNotice != nullptr)
-                onNotice (message, true);
+                onNotice (localizeEngineMessage (message), true);
 
             refresh();
             return;
@@ -4340,7 +4349,7 @@ namespace rrs
             setStatus (message, true);
 
             if (onNotice != nullptr)
-                onNotice (message, true);
+                onNotice (localizeEngineMessage (message), true);
         }
     }
 

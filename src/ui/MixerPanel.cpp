@@ -11,6 +11,7 @@
 #include "MixerStripMeter.h"
 #include "SessionStatusText.h"
 #include "ui/AutomationLaneModel.h"
+#include "ui/EngineStatusText.h"
 #include "ui/MasterMeterModel.h"
 #include "ui/UiText.h"
 
@@ -106,10 +107,16 @@ namespace rrs
 
     //==============================================================================
     // P2-1b: automation helpers (modes/write-on-move/read offset gesture).
+    void MixerPanel::reportStatus (const juce::String& message, bool isError)
+    {
+        if (onStatus != nullptr)
+            onStatus (localizeEngineMessage (message), isError);
+    }
+
     void MixerPanel::reportAutomationWriteFailed()
     {
         if (onStatus != nullptr)
-            onStatus (tr (TextKey::Auto_WriteFailed), true);
+            reportStatus (tr (TextKey::Auto_WriteFailed), true);
     }
 
     void MixerPanel::reportNotPlayingHint()
@@ -123,7 +130,7 @@ namespace rrs
             return;
 
         lastNotPlayingHintMs = now;
-        onStatus (tr (TextKey::Auto_NotPlayingHint), false);
+        reportStatus (tr (TextKey::Auto_NotPlayingHint), false);
     }
 
     void MixerPanel::reportPassRecorded()
@@ -137,7 +144,7 @@ namespace rrs
             return;
 
         lastPassRecordedStatusMs = now;
-        onStatus (tr (TextKey::Auto_PassRecorded), false);
+        reportStatus (tr (TextKey::Auto_PassRecorded), false);
     }
 
     bool MixerPanel::hasStripAutomationCurve (const StripControls& strip,
@@ -1337,7 +1344,7 @@ namespace rrs
                         Session::AutomationParameter::Volume, error);
 
                     if (! wheelCurveGesture && onStatus != nullptr && error.isNotEmpty())
-                        onStatus (error, true);
+                        reportStatus (error, true);
                 }
 
                 if (wheelCurveGesture)
@@ -1357,7 +1364,7 @@ namespace rrs
                         session.endTrackVolumeAutomationGesture();
 
                         if (onStatus != nullptr && error.isNotEmpty())
-                            onStatus (error, true);
+                            reportStatus (error, true);
                     }
 
                     return;
@@ -1380,7 +1387,7 @@ namespace rrs
                     }
                     else if (onStatus != nullptr && error.isNotEmpty())
                     {
-                        onStatus (error, true);
+                        reportStatus (error, true);
                     }
                 }
 
@@ -1402,7 +1409,7 @@ namespace rrs
                         session.endAutomationOffsetGesture();
 
                         if (onStatus != nullptr && error.isNotEmpty())
-                            onStatus (error, true);
+                            reportStatus (error, true);
                     }
 
                     return;
@@ -1597,7 +1604,7 @@ namespace rrs
                     const auto problem = session.getTrackInputProblem (strip.trackIndex);
 
                     if (onStatus)
-                        onStatus (problem.isNotEmpty()
+                        reportStatus (problem.isNotEmpty()
                                       ? problem
                                       : tr (TextKey::Mixer_NoInputAssigned),
                                   true);
@@ -1609,7 +1616,7 @@ namespace rrs
                                              ! session.isTrackArmed (strip.trackIndex)))
                 {
                     if (onStatus != nullptr)
-                        onStatus (sessionRefusalText (session), true);
+                        reportStatus (sessionRefusalText (session), true);
                 }
 
                 rebuildStrips();
@@ -1657,7 +1664,7 @@ namespace rrs
                 else if (! session.setCueMixListening (strip.cueIndex, true))
                 {
                     if (onStatus != nullptr)
-                        onStatus (session.getLastError().isNotEmpty()
+                        reportStatus (session.getLastError().isNotEmpty()
                                       ? session.getLastError()
                                       : tr (TextKey::Bus_ListenFailed),
                                   true);
@@ -1875,7 +1882,7 @@ namespace rrs
                         }
                         else if (onStatus != nullptr && error.isNotEmpty())
                         {
-                            onStatus (error, true);
+                            reportStatus (error, true);
                         }
 
                         repaint();
@@ -1898,7 +1905,7 @@ namespace rrs
                         faderDragTrimsCurve = false;
 
                         if (onStatus != nullptr && gestureError.isNotEmpty())
-                            onStatus (gestureError, true);
+                            reportStatus (gestureError, true);
                     }
 
                     if (faderDragTrimsCurve)
@@ -1920,7 +1927,7 @@ namespace rrs
                                 faderDragErrorReported = true;
 
                                 if (onStatus != nullptr && error.isNotEmpty())
-                                    onStatus (error, true);
+                                    reportStatus (error, true);
                             }
                         }
 
@@ -2024,7 +2031,7 @@ namespace rrs
                     }
                     else if (onStatus != nullptr && error.isNotEmpty())
                     {
-                        onStatus (error, true);
+                        reportStatus (error, true);
                     }
 
                     repaint();
@@ -2096,7 +2103,7 @@ namespace rrs
                         automationDragErrorReported = true;
 
                         if (onStatus != nullptr && error.isNotEmpty())
-                            onStatus (error, true);
+                            reportStatus (error, true);
                     }
                 }
             }
@@ -2133,7 +2140,7 @@ namespace rrs
                             faderDragErrorReported = true;
 
                             if (onStatus != nullptr && error.isNotEmpty())
-                                onStatus (error, true);
+                                reportStatus (error, true);
                         }
                     }
                 }
@@ -2198,7 +2205,7 @@ namespace rrs
                         automationDragErrorReported = true;
 
                         if (onStatus != nullptr && error.isNotEmpty())
-                            onStatus (error, true);
+                            reportStatus (error, true);
                     }
                 }
             }
@@ -2334,7 +2341,7 @@ namespace rrs
                                     // RT-6: surface the refusal (a channel taken by
                                     // another track) on the shared status line.
                                     if (self->onStatus)
-                                        self->onStatus (sessionRefusalText (self->session), true);
+                                        self->reportStatus (sessionRefusalText (self->session), true);
 
                                     self->rebuildStrips();
                                     self->repaint();

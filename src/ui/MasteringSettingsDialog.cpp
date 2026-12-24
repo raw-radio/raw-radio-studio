@@ -4,6 +4,7 @@
 
 #include "BrandColours.h"
 #include "BrandFonts.h"
+#include "ui/EngineStatusText.h"
 
 namespace rrs
 {
@@ -361,7 +362,8 @@ namespace rrs
                     error = true;
                     break;
                 case MessageKind::saveFailed:
-                    message = tr (TextKey::Mst_SaveFailed, { { "error", saveError } });
+                    message = tr (TextKey::Mst_SaveFailed,
+                                  { { "error", localizeEngineMessage (saveError) } });
                     error = true;
                     break;
                 case MessageKind::plainHint:

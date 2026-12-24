@@ -13939,6 +13939,237 @@ TEST_CASE ("ui engine text: SessionStatusText localises the channel-lock refusal
     }
 }
 
+TEST_CASE ("ui engine text: Session, A/B, mastering, automation, export and plugin messages localize in RU")
+{
+    using namespace rrs;
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+
+    auto expectExact = [] (const juce::String& en, TextKey key)
+    {
+        INFO (en.toStdString());
+        CHECK (localizeEngineMessage (en) == uiText (key, UiLanguage::Ru));
+    };
+
+    // Session/common guards.
+    expectExact ("No session is open.", TextKey::Engine_NoSessionIsOpen);
+    expectExact ("No such clip.", TextKey::Engine_NoSuchClip);
+    expectExact ("No such automation point.", TextKey::Engine_NoSuchAutomationPoint);
+    expectExact ("No such MIDI clip.", TextKey::Engine_NoSuchMidiClip);
+    CHECK (localizeEngineMessage ("Unknown engine text stays verbatim.")
+           == "Unknown engine text stays verbatim.");
+    expectExact ("Cannot remove a track while it is recording. Stop the take first.",
+                 TextKey::Engine_CannotRemoveTrackWhileRecording);
+    expectExact ("Cannot save the session while an A/B measurement is running.",
+                 TextKey::Engine_CannotSaveDuringAb);
+    expectExact ("Could not save the session.", TextKey::Engine_CouldNotSaveSession);
+
+    // A/B guards and the dynamic "Cannot <action> while..." template.
+    expectExact ("An A/B measurement is already running.", TextKey::Engine_AbAlreadyRunning);
+    expectExact ("The master is muted: unmute it before an A/B measurement.",
+                 TextKey::Engine_AbMasterMuted);
+    expectExact ("Disable master volume/pan automation before an A/B measurement.",
+                 TextKey::Engine_AbDisableMasterAutomation);
+    expectExact ("No reference is loaded.", TextKey::Engine_NoReferenceLoaded);
+    expectExact ("The reference changed during the measurement.",
+                 TextKey::Engine_ReferenceChangedDuringMeasurement);
+
+    const auto actionMessage = localizeEngineMessage (
+        "Cannot change mastering targets while an A/B measurement is running.");
+    CHECK (actionMessage
+           == applyPlaceholders (uiText (TextKey::Engine_CannotWhileAbRunning, UiLanguage::Ru),
+                                 { { "action", "change mastering targets" } }));
+    CHECK (actionMessage.contains ("change mastering targets"));
+    CHECK (containsCyrillic (actionMessage));
+
+    const auto refPath = juce::String ("/tmp/show/master/show-master.wav");
+    const auto loaderMessage = localizeEngineMessage (
+        "The reference WAV could not be opened by the loader (the file may have been "
+        "removed or corrupted after it was selected): " + refPath);
+    CHECK (loaderMessage.endsWith (refPath));
+    CHECK (containsCyrillic (loaderMessage));
+    CHECK (onlyAllowedRuChars (loaderMessage));
+
+    const auto refMissing = localizeEngineMessage ("Reference file does not exist: " + refPath);
+    CHECK (refMissing.contains (refPath));
+    CHECK (containsCyrillic (refMissing));
+
+    // Mastering validation.
+    expectExact ("The mastering target must be between -70 and 0 LUFS.",
+                 TextKey::Engine_MasteringTargetRange);
+    expectExact ("The true-peak ceiling must be between -30 and 0 dBTP.",
+                 TextKey::Engine_MasteringTruePeakRange);
+
+    // Automation guards, templates and warnings.
+    expectExact ("Master plugin parameters do not support write-on-move.",
+                 TextKey::Engine_MasterPluginNoWriteOnMove);
+    expectExact ("An automation write pass is already active.",
+                 TextKey::Engine_AutomationWritePassActive);
+    expectExact ("An automation write pass is active; finish it first.",
+                 TextKey::Engine_AutomationWritePassFinishFirst);
+    expectExact ("Automation is not recorded while a take is rolling.",
+                 TextKey::Engine_AutomationTakeRolling);
+
+    const auto normalised = localizeEngineMessage (
+        "The normalised value 1.250 is outside 0 .. 1.");
+    CHECK (normalised.contains ("1.250"));
+    CHECK (containsCyrillic (normalised));
+    CHECK (normalised
+           == applyPlaceholders (uiText (TextKey::Engine_AutomationNormalisedOutsideRange,
+                                         UiLanguage::Ru),
+                                 { { "value", "1.250" } }));
+
+    const auto orphanWarning = localizeEngineMessage (
+        "warning: ignored orphan automation curve for missing parameter 'wet level'");
+    CHECK (orphanWarning.contains ("'wet level'"));
+    CHECK (orphanWarning
+           == applyPlaceholders (uiText (TextKey::Engine_WarningOrphanAutomationCurve,
+                                         UiLanguage::Ru),
+                                 { { "name", "wet level" } }));
+
+    const auto noParam = localizeEngineMessage ("This track has no volume parameter.");
+    CHECK (noParam.contains ("volume"));
+    CHECK (containsCyrillic (noParam));
+
+    // Input-problem templates (shown in status lines and refusals).
+    CHECK (localizeEngineMessage ("Input channel 3 is already used by another track.")
+           == applyPlaceholders (uiText (TextKey::Engine_InputChannelOccupied, UiLanguage::Ru),
+                                 { { "n", "3" } }));
+    CHECK (localizeEngineMessage (
+               "Input channel 3 is already used by another track (track \"Kick\").")
+           == applyPlaceholders (uiText (TextKey::Engine_InputChannelOccupiedBy,
+                                         UiLanguage::Ru),
+                                 { { "n", "3" }, { "owner", "track \"Kick\"" } }));
+    CHECK (localizeEngineMessage (
+               "Input channels 3-4 are not available: the current device has only 2 inputs.")
+           .contains ("3-4"));
+    CHECK (localizeEngineMessage (
+               "Input channel 3 is not available: the current device has only 1 input.")
+           .contains ("1 input"));
+
+    // Export errors (including the file-prefixed region line and nested reasons).
+    expectExact ("The selected tracks do not exist in this session.",
+                 TextKey::Engine_SelectedTracksNotFound);
+    expectExact ("Could not start the render. The session may be empty.",
+                 TextKey::Engine_CouldNotStartRender);
+    expectExact ("error: no session is open", TextKey::Engine_RegionNoSessionOpen);
+
+    const auto regionError = localizeEngineMessage (
+        "error: 01_intro.wav: Could not start the render. The session may be empty.");
+    CHECK (regionError
+           == applyPlaceholders (uiText (TextKey::Engine_RegionErrorWithFile, UiLanguage::Ru),
+                                 { { "file", "01_intro.wav" },
+                                   { "error",
+                                     uiText (TextKey::Engine_CouldNotStartRender,
+                                             UiLanguage::Ru) } }));
+    CHECK (onlyAllowedRuChars (regionError));
+
+    const auto nestedScene = localizeEngineMessage (
+        "Region scene restore failed: Could not capture the current mix: No such track.");
+    CHECK (nestedScene
+           == applyPlaceholders (uiText (TextKey::Engine_RegionSceneRestoreFailed,
+                                         UiLanguage::Ru),
+                                 { { "error",
+                                     localizeEngineMessage (
+                                         "Could not capture the current mix: No such track.") } }));
+    CHECK (nestedScene.contains ("Такого трека нет."));
+    CHECK (localizeEngineMessage (nestedScene) == nestedScene);   // idempotent
+
+    // Display translation of the cancel marker does not change raw classifiers:
+    // every comparison/classification happens on canonical English BEFORE localisation.
+    CHECK (localizeEngineMessage ("Cancelled") == uiText (TextKey::Engine_Cancelled,
+                                                          UiLanguage::Ru));
+    CHECK (regionexportui::isRegionExportCancelledError ("Cancelled"));
+    CHECK (regionexportui::classifyRegionExportOutcome ({ "Cancelled" }, 0)
+           == regionexportui::RegionExportOutcomeKind::cancelled);
+    CHECK (abrefui::classifyMeasurementDone (false, "Cancelled")
+           == abrefui::MeasurementDoneKind::cancelled);
+
+    // Plugin/FX errors and yet another unknown message.
+    expectExact ("Plugin not found.", TextKey::Engine_PluginNotFound);
+    expectExact ("This plugin cannot be disabled.", TextKey::Engine_PluginCannotBeDisabled);
+    expectExact ("The plugin refused the bypass change.", TextKey::Engine_PluginRefusedBypass);
+    expectExact ("Could not set the plugin parameter.", TextKey::Engine_CouldNotSetPluginParameter);
+    expectExact ("Clip plugin parameter automation is not supported.",
+                 TextKey::Engine_ClipPluginAutomationUnsupported);
+    expectExact ("Plugin parameter automation is not supported for protected plugins.",
+                 TextKey::Engine_ProtectedPluginAutomationUnsupported);
+    expectExact ("Plugin parameter automation is not supported for instrument plugins.",
+                 TextKey::Engine_InstrumentPluginAutomationUnsupported);
+
+    const auto layoutMessage = localizeEngineMessage (
+        "This plugin's channel layout (1 in / 2 out) is not compatible with a stereo insert "
+        "and could silence the track, so it was not inserted.");
+    CHECK (layoutMessage.contains ("1"));
+    CHECK (layoutMessage.contains ("2"));
+    CHECK (layoutMessage
+           == applyPlaceholders (uiText (TextKey::Engine_InvalidInsertLayout, UiLanguage::Ru),
+                                 { { "inputs", "1" }, { "outputs", "2" } }));
+
+    const auto builtinUnknown = localizeEngineMessage (
+        "Unknown built-in effect \"flanger\" (available: eq, reverb)");
+    CHECK (builtinUnknown
+           == applyPlaceholders (uiText (TextKey::Engine_UnknownBuiltinEffect, UiLanguage::Ru),
+                                 { { "name", "flanger" }, { "list", "eq, reverb" } }));
+}
+
+TEST_CASE ("ui engine text: UI model formatters localise nested engine errors")
+{
+    using namespace rrs;
+    using namespace rrs::abrefui;
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+
+    CHECK (failedLine ("The master is muted: unmute it before an A/B measurement.")
+           == tr (TextKey::Ab_Failed,
+                  { { "error", uiText (TextKey::Engine_AbMasterMuted, UiLanguage::Ru) } }));
+    CHECK (loadFailedLine ("No reference is loaded.")
+           == tr (TextKey::Ab_LoadFailed,
+                  { { "error", uiText (TextKey::Engine_NoReferenceLoaded, UiLanguage::Ru) } }));
+
+    // Unknown errors stay verbatim inside the localised UI template.
+    const auto unknownFailed = failedLine ("some unknown failure");
+    CHECK (unknownFailed.contains ("some unknown failure"));
+    CHECK (containsCyrillic (unknownFailed));
+
+    CHECK (mixfile::applyFailedStatus ("No such track.")
+           == tr (TextKey::MixFile_ApplyFailed,
+                  { { "error", uiText (TextKey::Engine_NoSuchTrack, UiLanguage::Ru) } }));
+    CHECK (mixfile::saveFailedStatus ("Could not save the session.")
+           == tr (TextKey::MixFile_SaveFailed,
+                  { { "error", uiText (TextKey::Engine_CouldNotSaveSession, UiLanguage::Ru) } }));
+    CHECK (mixfile::parseErrorStatus ("mix.json", "No such track.")
+           == tr (TextKey::MixFile_LoadError,
+                  { { "file", "mix.json" },
+                    { "error", uiText (TextKey::Engine_NoSuchTrack, UiLanguage::Ru) } }));
+    const auto parseWhere = mixfile::parseErrorStatus ("mix.json", "tracks[0]: No such track.");
+    CHECK (parseWhere.contains ("tracks[0]"));
+    CHECK (parseWhere.contains (uiText (TextKey::Engine_NoSuchTrack, UiLanguage::Ru)));
+
+    CHECK (transferui::pasteFailedStatus ("No such target track.")
+           == tr (TextKey::Fx_PasteFailed,
+                  { { "error", uiText (TextKey::Engine_NoSuchTargetTrack, UiLanguage::Ru) } }));
+    CHECK (transferui::copyFailedStatus ("No such plugin.")
+           == tr (TextKey::Fx_CopyFailed,
+                  { { "error", uiText (TextKey::Engine_NoSuchPlugin, UiLanguage::Ru) } }));
+
+    transferui::SceneApplyResult failed;
+    failed.ok = false;
+    failed.error = "No such clip.";
+    CHECK (transferui::sceneApplyStatus (failed)
+           == tr (TextKey::Marker_ApplyFailed,
+                  { { "error", uiText (TextKey::Engine_NoSuchClip, UiLanguage::Ru) } }));
+
+    transferui::SceneApplyResult withWarnings;
+    withWarnings.ok = true;
+    withWarnings.applied = 1;
+    withWarnings.warnings.add (
+        "warning: ignored orphan automation curve for missing parameter 'p'");
+    const auto warningStatus = transferui::sceneApplyStatus (withWarnings);
+    CHECK (warningStatus.contains ("'p'"));
+    CHECK (containsCyrillic (warningStatus));
+}
+
 TEST_CASE ("ui text: applyPlaceholders does not re-substitute an argument")
 {
     using namespace rrs;

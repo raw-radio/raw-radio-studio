@@ -19,6 +19,7 @@
 #include "studio/MixRecipe.h"
 #include "studio/PluginSettingsTransfer.h"
 #include "studio/RegionMixScene.h"
+#include "ui/EngineStatusText.h"
 #include "ui/FxWindowModel.h"
 #include "ui/UiText.h"
 
@@ -450,12 +451,12 @@ namespace rrs::transferui
 
     inline juce::String copyFailedStatus (const juce::String& error)
     {
-        return tr (TextKey::Fx_CopyFailed, { { "error", error } });
+        return tr (TextKey::Fx_CopyFailed, { { "error", localizeEngineMessage (error) } });
     }
 
     inline juce::String pasteFailedStatus (const juce::String& error)
     {
-        return tr (TextKey::Fx_PasteFailed, { { "error", error } });
+        return tr (TextKey::Fx_PasteFailed, { { "error", localizeEngineMessage (error) } });
     }
 
     inline juce::String noClipboardStatus()
@@ -502,7 +503,8 @@ namespace rrs::transferui
     inline juce::String sceneApplyStatus (const SceneApplyResult& result)
     {
         if (! result.ok)
-            return tr (TextKey::Marker_ApplyFailed, { { "error", result.error } });
+            return tr (TextKey::Marker_ApplyFailed,
+                       { { "error", localizeEngineMessage (result.error) } });
 
         auto text = tr (result.chain ? TextKey::Marker_ApplyChainDone
                                      : TextKey::Marker_ApplySettingsDone,
@@ -515,7 +517,7 @@ namespace rrs::transferui
                  << tr (TextKey::Marker_ApplySkipped, { { "n", juce::String (problems) } });
 
         if (! result.warnings.isEmpty())
-            text << statusSeparator() << result.warnings[0];
+            text << statusSeparator() << localizeEngineMessage (result.warnings[0]);
 
         return text;
     }

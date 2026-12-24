@@ -12,6 +12,7 @@
 #include <juce_core/juce_core.h>
 
 #include "studio/MixRecipe.h"
+#include "ui/EngineStatusText.h"
 #include "ui/UiText.h"
 
 namespace rrs::mixfile
@@ -57,13 +58,13 @@ namespace rrs::mixfile
 
     inline juce::String saveFailedStatus (const juce::String& why)
     {
-        return tr (TextKey::MixFile_SaveFailed, { { "error", why } });
+        return tr (TextKey::MixFile_SaveFailed, { { "error", localizeEngineMessage (why) } });
     }
 
     inline juce::String parseErrorStatus (const juce::String& fileName, const juce::String& error)
     {
         return tr (TextKey::MixFile_LoadError,
-                   { { "file", fileName }, { "error", error } });
+                   { { "file", fileName }, { "error", localizeEngineMessage (error) } });
     }
 
     inline juce::String confirmTitle()  { return tr (TextKey::MixFile_ConfirmTitle); }
@@ -86,7 +87,7 @@ namespace rrs::mixfile
 
     inline juce::String applyFailedStatus (const juce::String& error)
     {
-        return tr (TextKey::MixFile_ApplyFailed, { { "error", error } });
+        return tr (TextKey::MixFile_ApplyFailed, { { "error", localizeEngineMessage (error) } });
     }
 
     /** First error/warning joined for a compact status line. */
