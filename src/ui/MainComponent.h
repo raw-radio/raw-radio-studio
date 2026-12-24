@@ -11,6 +11,7 @@
 
 #include <JuceHeader.h>
 
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -22,6 +23,7 @@
 #include "studio/StemsExport.h"
 #include "studio/WavExport.h"
 
+#include "ui/RuntimeDiagnostics.h"
 #include "ui/StatusLinePolicy.h"
 #include "ui/UiText.h"
 #include "ui/BrandButton.h"
@@ -787,6 +789,37 @@ namespace rrs
         void applyStatus (const juce::String&, statusline::Kind);
         /** Styles `statusLabel` as the old label and paints its text in `colour`. */
         void setStatusLineColour (juce::Colour colour);
+
+        // --- Epic 8 phase 3a: runtime diagnostics triad + compact input meter ---
+        /** Message-thread poll (30 Hz timer): reads device open / latency / CPU
+            from `AudioEngine` into the pure `diagnostics::Tracker`. XRUN is fed
+            as unavailable (no public Tracktion wrapper for `getXRunCount` — owner
+            default, no engine patch). Updates the cached strings on a visible
+            change only. */
+        void refreshRuntimeDiagnostics (juce::int64 nowMs);
+        /** Rebuilds the cached triad segments (catalog text + measured widths). */
+        void refreshDiagnosticsStrings();
+        /** Paints the triad and the compact input meter in the status row (the
+            message zone is the read-only `statusLabel` child). */
+        void paintStatusStrip (juce::Graphics&);
+
+        diagnostics::Tracker diagTracker;
+        diagnostics::State diagState;
+        int diagActiveInputChannels = 0;
+        int diagReservedTriadWidth = 0;
+        juce::String diagLatencyText, diagXrunText, diagCpuText, diagSeparatorText;
+        int diagLatencyWidth = 0, diagXrunWidth = 0, diagCpuWidth = 0, diagSeparatorWidth = 0;
+        /** Status-strip row/zones (computed in resized(), read by paint and
+            getTooltip). */
+        juce::Rectangle<int> statusStripRow, statusStripMessage, statusStripTriad,
+                            statusStripMeter, statusStripDivider1, statusStripDivider2;
+        bool statusStripShowTriad = false;
+        bool statusStripShowMeter = false;
+        /** Ballistics for the compact status-line input meter (30 Hz pump, peeked
+            by paint — never read from the audio callback). */
+        std::array<MeterBallistics, 2> statusMeterRms;
+        std::array<MeterBallistics, 2> statusMeterPeak;
+
         juce::String stickyStatusText;
         juce::int64 stickyStatusUntilMs = 0;
         /** While set, an error/warning owns the line and the sticky returns after it. */

@@ -11,6 +11,7 @@
 #include "TrackGainStagePlugin.h"
 #include "ui/BrandColours.h"
 
+#include <cmath>
 #include <iostream>
 
 namespace rrs
@@ -614,6 +615,19 @@ namespace rrs
         }
 
         return 0.0;
+    }
+
+    float AudioEngine::getCpuUsagePercent() const
+    {
+        // Tracktion's DeviceManager reads the JUCE load measurer's 0..1
+        // proportion (tracktion_DeviceManager.cpp: currentCpuUsage =
+        // deviceManager.getCpuUsage()); the status line shows percent.
+        const auto proportion = enginePtr->getDeviceManager().getCpuUsage();
+
+        if (! std::isfinite (proportion) || proportion < 0.0)
+            return 0.0f;
+
+        return (float) (proportion * 100.0);
     }
 
     //==============================================================================

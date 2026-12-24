@@ -211,6 +211,14 @@ namespace rrs
         bool isUsingAudioDevices() const noexcept               { return useAudioDevices; }
         double getEstimatedRoundTripLatencyMs() const;
 
+        /** Audio-engine CPU load in percent (Epic 8 phase 3a: the status-line
+            CPU read-out). Reads `te::DeviceManager::getCpuUsage()` — the
+            Tracktion wrapper of `juce::AudioDeviceManager::getCpuUsage()`, a
+            0..1 processing-time proportion — and scales it to 0..100. Message
+            thread only (the status line's 30 Hz timer); it is NOT safe to call
+            from the audio callback. Returns 0 when no device is open. */
+        float getCpuUsagePercent() const;
+
         //==============================================================================
         juce::String getLastError() const                { return lastError; }
         void clearLastError()                             { lastError.clear(); }

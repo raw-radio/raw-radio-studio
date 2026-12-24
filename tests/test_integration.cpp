@@ -101,6 +101,7 @@ int main (int argc, char** argv)
 #include "ui/AutomationLaneModel.h"
 #include "ui/AutomationSnap.h"
 #include "ui/TrackLaneLayout.h"
+#include "ui/RuntimeDiagnostics.h"
 #include "ui/UiLanguage.h"
 #include "ui/UiText.h"
 #include "ui/EngineStatusText.h"
@@ -44266,4 +44267,42 @@ TEST_CASE ("mentor context: warning absolute paths are scrubbed and recording-ro
     CHECK (error.contains ("read-only session source"));
 
     session.close();
+}
+
+//==============================================================================
+// Epic 8 phase 3a — runtime diagnostics: the real AudioEngine read path. A
+// headless engine opens no device, so the diagnostics snapshot must be OFFLINE
+// ("--"), never a fake 0 ms / 0 %; the CPU reading comes from the Tracktion
+// device manager proportion (getCpuUsage()).
+TEST_CASE ("runtime diagnostics: a headless engine reports no device, not zero")
+{
+    AudioEngine audio (false);
+
+    diagnostics::Snapshot snapshot;
+    snapshot.deviceOpen = audio.hasActiveDevice();
+    snapshot.latencyMs = audio.getEstimatedRoundTripLatencyMs();
+    snapshot.cpuPercent = audio.getCpuUsagePercent();
+    snapshot.xrunAvailable = false;   // no public Tracktion xrun wrapper (owner default)
+    snapshot.xrunTotal = 0;
+
+    CHECK_FALSE (snapshot.deviceOpen);
+    CHECK (audio.getCpuUsagePercent() >= 0.0f);
+    CHECK (audio.getCpuUsagePercent() <= 100.0f);
+    CHECK (audio.getEstimatedRoundTripLatencyMs() >= 0.0);
+
+    diagnostics::Tracker tracker;
+    tracker.update (1000, snapshot);
+    const auto& state = tracker.state();
+    CHECK_FALSE (state.deviceOpen);
+    CHECK (diagnostics::cpuLevel (state) == diagnostics::Level::offline);
+    CHECK (diagnostics::xrunLevel (state) == diagnostics::Level::offline);
+    CHECK (diagnostics::formatLatencyValue (state) == "--");
+    CHECK (diagnostics::formatCpuValue (state) == "--");
+    CHECK (diagnostics::formatXrunValue (state) == "--");
+    CHECK (diagnostics::formatTriad (state).contains ("--"));
+    CHECK_FALSE (diagnostics::formatTriad (state).contains ("ms"));
+    CHECK_FALSE (diagnostics::formatTriad (state).contains ("%"));
+
+    // The proportion -> percent scaling the app applies to the device manager.
+    CHECK (diagnostics::cpuPercentFromFraction (0.23) == doctest::Approx (23.0f));
 }
