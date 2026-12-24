@@ -33636,8 +33636,9 @@ TEST_CASE ("automation: track volume and linked pair curves change the render (m
         auto dir = scratchDirectory ("automation-render-pair");
         ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
 
-        // Distinct member levels make a pan shift show up in the summed RMS (equal
-        // in-phase sines at 0.1 / 0.03: a ±1 shift differs by ~1.8 dB).
+        // Distinct member levels make a pan shift show up in the summed RMS (the
+        // gate run measured ~7.2 dB at the ±1 shift; a naive linear-mono sum
+        // estimate is ~1.8 dB — the actual pan law/summing widens the margin).
         const auto tracksDir = dir.getChildFile ("raw").getChildFile ("tracks");
         REQUIRE (writeSineWav (tracksDir.getChildFile ("01_room_l.wav"), 48000.0, 0.4, 0.1f,
                                220.0, 1)
@@ -33669,6 +33670,7 @@ TEST_CASE ("automation: track volume and linked pair curves change the render (m
         INFO ("pair volume RMS " << loud << " vs " << quiet << " (delta " << volumeDelta
                                  << " dB)");
         CHECK (volumeDelta > 1.0);
+        CHECK (volumeDelta == doctest::Approx (12.0).epsilon (0.15));
 
         REQUIRE (session.clearPairAutomation (0, Session::AutomationParameter::Volume, error));
         REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
@@ -33808,15 +33810,54 @@ TEST_CASE ("automation: curves and modes survive reopen and a moved session dire
         REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::latch, error));
         REQUIRE (session.save());
 
-        // FR-AUT-7: no second copy of the curves in the studio sidecar (the
-        // sourceRoot path contains "automation", so match the curve fields).
-        const auto notes = session.getStudioDirectory().getChildFile ("notes.json")
-                               .loadFileAsString();
-        CHECK_FALSE (notes.containsIgnoreCase ("panAutomation"));
-        CHECK_FALSE (notes.containsIgnoreCase ("masterAutomation"));
-        CHECK_FALSE (notes.containsIgnoreCase ("pairAutomation"));
-        CHECK_FALSE (notes.containsIgnoreCase ("AUTOMATIONCURVE"));
-        CHECK_FALSE (notes.containsIgnoreCase ("automationMode"));
+        // FR-AUT-7: force the studio sidecar rewrite after the curves exist (a
+        // marker edit goes through writeMarkerAuditCopy -> writeStudioNotes) and
+        // check structurally that it holds the audit blocks (routing/markers/
+        // linkGroups) but no automation curve nodes (points/paramID/paramId).
+        REQUIRE (session.addMarker (0.1));
+
+        const auto notesFile = session.getStudioDirectory().getChildFile ("notes.json");
+        REQUIRE (notesFile.existsAsFile());
+        const auto notesText = notesFile.loadFileAsString();
+        REQUIRE (notesText.isNotEmpty());
+
+        const auto notes = juce::JSON::parse (notesText);
+        auto* rootObject = notes.getDynamicObject();
+        REQUIRE (rootObject != nullptr);
+        CHECK (rootObject->hasProperty ("routing"));
+        CHECK (rootObject->getProperty ("routing").getDynamicObject() != nullptr);
+        CHECK (rootObject->hasProperty ("markers"));
+        const auto* markerArray = rootObject->getProperty ("markers").getArray();
+        REQUIRE (markerArray != nullptr);
+        CHECK (markerArray->size() >= 1);
+        CHECK (rootObject->hasProperty ("linkGroups"));
+        const auto* linkArray = rootObject->getProperty ("linkGroups").getArray();
+        REQUIRE (linkArray != nullptr);
+        CHECK (linkArray->size() == 1);
+
+        std::function<bool (const juce::var&)> hasCurveNode = [&] (const juce::var& value)
+        {
+            if (auto* object = value.getDynamicObject())
+            {
+                if (object->hasProperty ("points") || object->hasProperty ("paramID")
+                    || object->hasProperty ("paramId"))
+                    return true;
+
+                for (auto& property : object->getProperties())
+                    if (hasCurveNode (property.value))
+                        return true;
+            }
+            else if (auto* array = value.getArray())
+            {
+                for (auto& item : *array)
+                    if (hasCurveNode (item))
+                        return true;
+            }
+
+            return false;
+        };
+
+        CHECK_FALSE (hasCurveNode (notes));
 
         session.close();
     }
@@ -33952,10 +33993,50 @@ TEST_CASE ("automation: orphan curves on the master and a linked pair still open
 
         // Save keeps the orphans in the Edit (never deleted).
         REQUIRE (session.save());
+        session.close();
+    }
+
+    // Third open from disk: BOTH ghosts (pair member + master) are still in the
+    // saved file, the warning/counter repeat, and the valid curves stay intact.
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto warnings = session.getStudioWarnings().joinIntoString ("\n");
+        INFO (warnings.toStdString());
+        CHECK (warnings.contains (
+            "ignored orphan automation curve for missing parameter 'pairGhost'"));
+        CHECK (warnings.contains (
+            "ignored orphan automation curve for missing parameter 'masterGhost'"));
+        CHECK (session.getIgnoredOrphanAutomationCount() == 2);
+        CHECK_FALSE (warnings.contains ("missing parameter 'volume'"));
+        CHECK_FALSE (warnings.contains ("missing parameter 'pan'"));
+
+        CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).size() == 2);
+        CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Volume).size() == 2);
+        CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).size() == 1);
+
         auto* edit = session.getEdit();
         REQUIRE (edit != nullptr);
-        bool masterGhostPresent = false;
 
+        bool pairGhostPresent = false;
+        {
+            auto* memberTrack = session.getTrack (0);
+            REQUIRE (memberTrack != nullptr);
+            auto* memberVolume = memberTrack->getVolumePlugin();
+            REQUIRE (memberVolume != nullptr);
+
+            for (int i = 0; i < memberVolume->state.getNumChildren(); ++i)
+            {
+                const auto child = memberVolume->state.getChild (i);
+
+                if (child.hasType (te::IDs::AUTOMATIONCURVE)
+                    && child.getProperty (te::IDs::paramID).toString() == "pairGhost")
+                    pairGhostPresent = true;
+            }
+        }
+
+        bool masterGhostPresent = false;
         {
             auto masterVolume = edit->getMasterVolumePlugin();
             REQUIRE (masterVolume != nullptr);
@@ -33970,6 +34051,7 @@ TEST_CASE ("automation: orphan curves on the master and a linked pair still open
             }
         }
 
+        CHECK (pairGhostPresent);
         CHECK (masterGhostPresent);
         session.close();
     }
