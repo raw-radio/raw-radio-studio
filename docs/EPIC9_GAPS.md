@@ -3982,11 +3982,18 @@ duplicated logic in `planPlugin`; all documented here.
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)
 
+**Статус (2026-12-24): R7 — план готов, реализация pending.** v1 остаётся **R7** (отдельный
+opencode skill/agent вне приложения): `studio/mentor/context.json` (экспорт) + opencode
+skill/agent + **5 acceptance cases**. In-app Assistant — **отдельным решением** (правка NG12) и
+не входит в v1; `JUCE_USE_CURL=0` (студия не ходит в сеть за LLM). На 105 для локального
+эксперимента есть модель `qwen2.5vl:7b` без tool-calling — **выбор модели за владельцем**.
+Epic 8 — план готов, реализация pending (`EPIC8_GAPS.md`, E8-0.1).
+
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R7-1 — `studio/mentor/context.json` export | FR-MM-16 | open |
-| R7-2 — opencode skill + agent | FR-MM-16, NG12 | open |
-| R7-3 — 5 acceptance cases | FR-MM-16 | open |
+| R7-1 — `studio/mentor/context.json` export | FR-MM-16 | **plan ready, implementation pending** |
+| R7-2 — opencode skill + agent | FR-MM-16, NG12 | **plan ready, implementation pending** |
+| R7-3 — 5 acceptance cases | FR-MM-16 | **plan ready, implementation pending** |
 
 ### 5.8 R1 follow-ups (carried into later stages)
 

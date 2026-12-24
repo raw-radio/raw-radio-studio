@@ -4,6 +4,17 @@
 > **согласованы владельцем**; этот документ переводит их в точные размеры, цвета и состояния,
 > реализуемые **средствами самого JUCE** (`paint()`, примитивы) без новых зависимостей и ассетов.
 >
+> **Статус фаз (E8-0.1 sync, 2026-12-24):** **1a — delivered**; **1b — delivered**; **2 (волна) —
+> delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`); **input routing & recording semantics — delivered**
+> (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`; делегированы shared-span trim/engine-switch);
+> **4 — partial** (Epic 9 R3-5 `d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist
+> `ui.timelineView`; остаток: seconds-snap 0.1/0.25/1 + сетка/индикатор, follow только при
+> воспроизведении/записи, `[-][Fit][+]`, сверка диапазона); **3 — не начата** (план: XRUN
+> `—/unavailable`, LAT+CPU, компактный метр в статус-строке + пары в `MeterPanel`, без патча
+> Tracktion); **5 — не начата** (loop/punch только model-driven, concert/legacy — отказ; loop-жест
+> только в 6 px band). Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md` (E8-0.1),
+> чек-лист — [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (скелет, статусы pending).
+>
 > **Скоуп документа:** экран аранжировки `raw-radio-studio` (десктоп, JUCE 9.0.3 + Tracktion 3.5.0, C++20).
 > Фазы: 1a (сайдбар / высоты дорожек / скролл) · 1b (контролы в дорожке) · 2 (волна) ·
 > 3 (статус-строка) · 4 (таймлайн/зум) · 5 (loop-диапазон — только задел в фазе 4).

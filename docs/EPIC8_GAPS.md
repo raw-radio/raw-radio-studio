@@ -1,16 +1,56 @@
 # Epic 8 — open gaps (explicit)
 
-> Status: **Epic 8 in progress — phases 1a and 1b delivered.** Phase 1a (device panel → left
-> collapsible sidebar; manual mixer collapse; lane-height floor 56 px + vertical scroll + 56/72/96
-> preset) and phase 1b (in-lane arm/mute/solo + input selector + mini level indicator, hotkeys) are
-> implemented on `main`; phases **2 / 3 / 4 / 5 are not started**. This file records the
-> owner-agreed, phase-ordered plan and what is still open in each phase, so the epic is not silently
-> marked done as it is implemented. It is not a substitute for the epic definition in
-> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §9 (Epic 8 — Arrangement UX).
+> Status (**E8-0.1 sync, 2026-12-24**): **Epic 8 in progress — phases 1a, 1b, 2 and the input-routing
+> & recording-semantics package are delivered; phase 4 is partially delivered (via Epic 9 R3-5
+> `d91b3b2`); phases 3 and 5 are not started.** Phase 1a (device panel → left collapsible sidebar;
+> manual mixer collapse; lane-height floor 56 px + vertical scroll + 56/72/96 preset) and phase 1b
+> (in-lane arm/mute/solo + input selector + mini level indicator, hotkeys) are implemented on `main`;
+> phase 2 (waves) — **delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`); input routing & recording
+> semantics package — **delivered** (`871e6c1` … `f1a3180`, `a0b4dfd`, `d0359a4`; deferred
+> limitations: shared-span trim and engine-switch); phase 4 — **partially delivered** through
+> Epic 9 R3-5 (`d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`);
+> phase 3 (runtime diagnostics LAT/XRUN/CPU + active-channel L/R meter pairs) and phase 5
+> (loop-range/loop playback/loop-record/punch-in-out) are **not started**. This file records the
+> owner-agreed, phase-ordered plan and what is still open in each phase, so the epic is not
+> silently marked done as it is implemented. It is not a substitute for the epic definition in
+> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §9 (Epic 8 — Arrangement UX). Manual checklist for phases
+> 1a–5: [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (skeleton, statuses pending).
 >
 > The detailed interaction design is being authored separately in **`docs/EPIC8_UX_SPEC.md`**
 > (a companion plan — it may not exist yet when this file was written). Where this file says
 > "see the UX spec", it points at that companion document.
+
+## E8-0.1 — Status sync & remaining plan (2026-12-24)
+
+**Delivered commits (verified `git log`):**
+
+- **Phase 1a / 1b** — delivered (see phase sections).
+- **Phase 2 (waves)** — `3c710cc` (`feat(ui): Epic 8 phase 2 — clip waveforms`),
+  `a0b4dfd` (`feat(ui): waveform amplitude scale (dB/linear), view normalisation and stereo band
+  layout`), `d0359a4` (`feat(ui): draw the live take while recording`). **Delivered.**
+- **Input routing & recording semantics** — `871e6c1` (`feat(input): Tracktion-free input grouping
+  and channel-occupancy helpers`) … `f1a3180` (`feat(input): re-apply the input layout when the
+  audio device changes`), plus `a0b4dfd`, `d0359a4`; **delivered**. Deferred limitations remain:
+  shared-span trim (one device gain) and engine-switch — see the "Known limitations (documented,
+  deferred)" block below.
+- **Phase 4 (partial, via Epic 9 R3-5 `d91b3b2`)** — `ui/TimelineViewState.h` (`ViewState {
+  originSeconds, spanSeconds, followPlayhead }`, zoom/pan/fit/follow, `persist ui.timelineView`).
+  **Remaining:** seconds-snap (off by default; 0.1 / 0.25 / 1 s) + grid/indicator; follow only while
+  playing/recording; `[-][Fit][+]` buttons; range verification.
+
+**Phase 3 / 4 / 5 plans (short; order stays 3 → 4 → 5):**
+
+| Phase | Tasks | Notes / orchestrator defaults |
+|---|---|---|
+| **3 — runtime diagnostics** | **E8-3.1** `AudioEngine` counters (RT-safe `std::atomic`: xrun via wrapped `getXRunCount()`, CPU via `te::DeviceManager::getCpuUsage()`; read on message thread 30 Hz) · **E8-3.2** status-line 28 px (message + LAT/XRUN/CPU triad + compact meter) · **E8-3.3** active-channel input meters in L/R pairs (status-line compact + `MeterPanel` pairs) · **E8-3.4** tests (pure formatting/gating) + manual `MANUAL_TEST_EPIC8.md` `[3]` | **Defaults:** XRUN shows `—`/`unavailable` when not exposed (LAT+CPU now; **no Tracktion patch**); compact meter in the status line **plus** L/R pairs in `MeterPanel`; **no per-phase dmg** |
+| **4 — timeline zoom/snap** | **E8-4.1** remaining zoom affordances: `[-][Fit][+]` buttons in the ruler, zoom 4–400 px/s check · **E8-4.2** seconds-snap (off by default; 0.1 / 0.25 / 1 s) on the Phase 1b edit paths + snap grid hairlines & indicator · **E8-4.3** follow auto-scroll **only while playing/recording** (not while stopped) · **E8-4.4** pure-math tests (zoom mapping, snap, follow gating) + manual `[4]` | R3-5 `TimelineViewState` is the base; do not re-fit on length change; **no per-phase dmg** |
+| **5 — loop-record / punch-in/out** | **E8-5.1** model-side **loop range** (`TransportControl::setLoopIn/Out/Range`) + loop-band gesture **only in the 6 px ruler band** (not on clips, R-C) · **E8-5.2** loop playback + **loop-record** (`record()` on a looped transport; decide take model from TE 3.5.0 behaviour) · **E8-5.3** **punch-in/out** (`recordingPunchInOut = true` + same loop range; pre-roll = existing count-in) · **E8-5.4** tests + manual `[5]` | **Defaults:** loop/punch **model-driven only** — concert/legacy sessions are **refused** (no silent behaviour change); loop gesture only in the 6 px band; **no per-phase dmg** |
+
+**Orchestrator defaults (decisions of record for the remaining phases):** XRUN =
+`—`/`unavailable` (LAT+CPU now, no Tracktion patch); compact meter in the status line + channel
+pairs in `MeterPanel`; loop gesture only in the 6 px band; loop/punch model-driven only
+(concert/legacy refused); **no per-phase dmg** (dmg only at the end of the epic / by owner
+decision). Manual acceptance skeleton — [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md).
 
 ## Scope (from the spec)
 
@@ -45,7 +85,9 @@ in Epic 4), **FR-REC-7** (punch-in/out + loop-recording `[target]`, deferred in 
   publication).
 - **Build + `ctest` on the remote Linux machine** (the fast cycle; GUI is run on its `X0`
   display). On **each phase**, a **CI `.dmg` artifact** is produced for the owner's **manual**
-  check on macOS.
+  check on macOS. **E8-0.1 default (2026-12-24): no per-phase dmg** — a dmg only at the end of the
+  epic or by an explicit owner decision (manual checks — `MANUAL_TEST_EPIC8.md` on a build from
+  `main`).
 - **New unit tests only for pure math** — scroll offset, zoom mapping, lane geometry — no
   UI-automation tests.
 - **Do not build on macOS** (the standing project prohibition; full JUCE/Tracktion builds paralyse
@@ -80,8 +122,9 @@ this file is the record of what was agreed.
 
 ## Input routing & recording semantics — agreement & task graph
 
-> Status: **owner-agreed fix package, not started.** Frozen after the live retest of phases 1a / 1b / 2
-> (input mapping, track removal, waveform). It **extends R-A…R-F** and is the basis for the
+> Status (**E8-0.1 sync, 2026-12-24**): **delivered** (`871e6c1` … `f1a3180`, `a0b4dfd`,
+> `d0359a4`); deferred limitations: shared-span trim (one device gain) and engine-switch (see
+> below). Frozen after the live retest of phases 1a / 1b / 2 (input mapping, track removal, waveform). It **extends R-A…R-F** and is the basis for the
 > routing-and-recording-semantics work: changing the input invariant is the **largest intrusion into
 > the audio core** of this whole effort, so it is done first, deliberately, and behind unit tests.
 > The graph is ordered head-first: **routing + deletion blockers → waveform view → LV2 → live wave
@@ -570,7 +613,9 @@ reserved so every lane's clip zone starts at the same x.
 
 ## Phase 2 — waveforms
 
-**Delivered** (Epic 8 phase 2 — `src/ui/ClipWaveform.h` (binning math),
+**Delivered** (Epic 8 phase 2 — commits `3c710cc` (`feat(ui): Epic 8 phase 2 — clip waveforms`),
+`a0b4dfd` (waveform amplitude scale dB/linear, view normalisation, stereo band layout),
+`d0359a4` (draw the live take while recording); `src/ui/ClipWaveform.h` (binning math),
 `src/ui/MainComponent.{h,cpp}` `drawClip`/thumbnail cache, `src/studio/Session.{h,cpp}`
 `ClipInfo::sourceFile`, `src/ui/BrandColours.h` `waveformIdle`).
 
@@ -604,7 +649,12 @@ centre line.
 
 ## Phase 3 — runtime diagnostics (latency / xrun / CPU%) + active-channel meters
 
-**Not started.**
+**Not started** (E8-0.1 sync 2026-12-24). Plan: **E8-3.1** engine counters (RT-safe atomics; xrun
+via wrapped `getXRunCount()`, CPU via `te::DeviceManager::getCpuUsage()`; status line 30 Hz),
+**E8-3.2** status line 28 px (message + LAT/XRUN/CPU triad + compact meter), **E8-3.3**
+active-channel input meters in L/R pairs (compact status-line meter + `MeterPanel` pairs),
+**E8-3.4** pure-math tests + `MANUAL_TEST_EPIC8.md` `[3]`. **Defaults:** XRUN shows
+`—`/`unavailable` when not exposed (LAT+CPU now, no Tracktion patch).
 
 **What to do.** Surface **latency (round-trip) + xrun + CPU%** in the status bar. Make input
 meters show **only active channels, in L/R pairs** (today: hard-wired 2).
@@ -629,7 +679,13 @@ meters show **only active channels, in L/R pairs** (today: hard-wired 2).
 
 ## Phase 4 — timeline zoom + auto-scroll + snap
 
-**Not started.**
+**Partially delivered** (E8-0.1 sync 2026-12-24) — via **Epic 9 R3-5 `d91b3b2`**:
+`ui/TimelineViewState.h` (`ViewState { originSeconds, spanSeconds, followPlayhead }`,
+zoom/pan/fit/follow, persisted `ui.timelineView`; the window is not re-fitted on a length change).
+**Remaining (plan):** **E8-4.1** `[-][Fit][+]` buttons in the ruler + 4–400 px/s zoom check;
+**E8-4.2** seconds-snap (off by default; 0.1 / 0.25 / 1 s) on the Phase 1b edit paths + snap grid
+hairlines & indicator; **E8-4.3** follow auto-scroll **only while playing/recording**; **E8-4.4**
+pure-math tests + manual `[4]`.
 
 **What to do.** **Pixels-per-second zoom (4–400 px/s)** via **Ctrl+wheel** and buttons;
 **page auto-scroll only while playing**; **snap by seconds, off by default**, steps **0.1 / 0.25 /
@@ -653,7 +709,13 @@ meters show **only active channels, in L/R pairs** (today: hard-wired 2).
 
 ## Phase 5 — loop-record, then punch-in/out
 
-**Not started.**
+**Not started** (E8-0.1 sync 2026-12-24). Plan: **E8-5.1** model-side loop range
+(`TransportControl::setLoopIn/Out/Range`) + loop-band gesture **only in the 6 px ruler band**;
+**E8-5.2** loop playback + **loop-record** (`record()` on a looped transport; take model decided
+from TE 3.5.0 behaviour); **E8-5.3** **punch-in/out** (`recordingPunchInOut = true` + same loop
+range; pre-roll = existing count-in); **E8-5.4** tests + manual `[5]`. **Defaults:** loop/punch
+**model-driven only** — concert/legacy sessions are **refused**; loop gesture only in the 6 px
+band.
 
 **What to do.** Implement **loop-record first** (transport **loop in/out** + `record()`), **then**
 **punch-in/out** (reuse the **same loop range** + `edit->recordingPunchInOut = true`). **Pre-roll =

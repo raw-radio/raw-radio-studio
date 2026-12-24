@@ -1,21 +1,34 @@
-# HANDOFF — новая сессия оркестратора (2026-12-24)
+# HANDOFF — новая сессия оркестратора (2026-12-24, обновлён)
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.34, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`, `§5.6`);
-план — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5); канон
-требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.37.0**; **P0.5b engine error localisation
-— `bcf2837`/`5c937d1`/`a922bbe`**; ранее — P5-3.1 mono-check measurement `3f0acce`; P5-0 docs
-— ADR 0006 Accepted, `MONO_CHECK.md`, `MANUAL_TEST_P5.md`; P2-1 1a `f95bbd2` — 1d `f52f156`,
-**1e `fdf16e6`**, P2-2a `a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2
-dedup `0c91e0c`, P4-1 `efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c
-`922a110`, P4-4 `804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`; FR-MM-15 — partial,
-кандидаты `PLUGIN_SET.md` §4 по докам/пакетам + on-site identity на 105 подтверждены (state/
-рендер/mono — pending); FR-MM-17 — **partial** (моно-измерение доставлено `3f0acce`; P5-1
-on-site внешний плагин / P5-2 свой плагин / P5-3.4 гайд-примеры pending);
-**P5-1/P5-2/P5-3.4/P5-4 pending**).
+§7.7–§7.36, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
+`§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (E8-0.1); план —
+[`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5); канон
+требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.38.0**; **P5-1 on-site, P5-2 plugin repo,
+R audit, dmg install, Epic 8 E8-0.1 sync**).
 
-## 0. Снимок 2026-12-24 (обновлён) — P0.5b локализация ошибок/сообщений движка доставлена (bcf2837/5c937d1/a922bbe); P0.5b/P2/P4/P5-приёмка pending
+## 0. Снимок 2026-12-24 (новый) — P5-1 on-site, P5-2 plugin repo (`543f279`), R audit, новая установка dmg; Epic 8 E8-0.1 sync + R7 план
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `a1dbdf4`** (`docs: record P0.5b engine error localisation and update I18N checklist`; код `a922bbe`) + docs-коммиты `9dc75ca` (`docs: record P5-1 on-site, P5-2 plugin repo, R audit and new dmg install`) и текущий (`docs: Epic 8 status sync (E8-0.1) and manual checklist skeleton`); не запушено |
+| Установка | **новая** сборка `a1dbdf4`/`a922bbe` (включает P2-2a–2e, P4-1–4, P2-1e, P0.5b, P5-3.1, dedup): dmg `c167ee3d…` **15 295 314 B** (sha256 `c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7`, `hdiutil verify` VALID, mtime 2026-12-24 19:58:35), бинарь `d0d09ea9…` **33 118 144 B** (sha256 `d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6`, `--version` 0.1.3, GUI не запускался, quarantine снят) — **installed — awaiting owner acceptance**; rollback `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261224T165747Z/` = прежняя `f52f156` (`51fd6e04…`). Build: `scripts/local-macos-build.sh --jobs 4 --test` — fast-set 3/3 (incremental 30.8 s). Замечание: старый GUI PID 38724 держал старый inode (8 WAV `concert-19-12-2026-full`), не убивался — перезапуск вручную |
+| P5-1 on-site | **выполнено (105 + macOS scan, 2026-12-24; кандидаты НЕ утверждены):** `HOSTED_FORMATS LV2, VST3`, `outOfProcess=1`, скан `found=447 warnings=0`; x42-dpl v0.7.3: мастер-цепь + рендер ок, threshold −1 TP ON → TP **−0.981 dBTP** (TP OFF +2.103), threshold −3 TP ON → −2.981, state base **459 B** (`dpl:mono` 455 B, threshold −3 — 460 B), recipe 1133 B, reopen+recipe идентично, `monoSum` delta **0.000** (L=R), `dpl:mono` 1in/1out; LSP 1.2.38 (офиц. архив 39 013 963 B, sha256 `ec42b59e…`): version 0.39, 35 params, state **2183 B**, `ovs=22` True Peak/24-bit + `boost=0` → TP **−1.000 dBTP** (дефолт `boost=1` → ceiling к 0 dBFS), ставить **вместо** apt 1.2.14; macOS только скан (dpl виден, lilv шум). **Pending:** редактор LV2/GUI-скан/вставка, `ffmpeg ebur128` (на 105 ffmpeg нет — движковый `measureFile`), end-to-end −13.5 LUFS, LSP mac, live callback, приёмка. Код студии не менялся (ASan/ревью не требовались) |
+| P5-2 свой плагин | **локальный репо** `/Users/mac/projects/raw_radio/raw-radio-studio-stereo`, ветка `main`, коммит **`543f279`** (`feat: P5-2 stereo spread plugin — mono-safe M/S widener, VST3/AU (FR-MM-17, D34)`, DCO, 23 файла); **remote/push/тег не создавались** (владелец; имя-дефолт `raw-radio/raw-radio-studio-stereo`); AGPLv3, JUCE 9.0.3 (gitlink `be29c814…`), CMake ≥ 3.22; параметры `width` 0…2 / `delay` 0…30 мс / `decay` 0…0.95 / `mono_compatibility` 0…1 / `mix` 0…1 / `low_cut` 0…500 Гц / `bypass` (stable IDs), mono-safe M/S; macOS arm64: `rrs_stereo_tests` **16 cases / 119 329 assertions**, `ctest` 1/1, `RAW Radio Stereo Spread.vst3` (~9.9 MB) + `.component` (AU `aufx/Rrst/Rraw`, ~9.6 MB), ad-hoc; **pending:** remote/релиз (владелец), Linux/CI, приёмка `[5-2]`; не бандлится (NFR-L-5) |
+| Пакет R (аудит `~/concerts`) | **reclaim НЕ нужен (закрыт фактом):** 125 `.wav` (26 сессий) over-alloc max **3 590 B/файл**, суммарно **218 014 B** (~213 KiB), GiB-хвостов нет; `concert-19-12-2026` (до hotfix) хвост уже освободила; `cm record verify` OK на временных клонах (`$TMPDIR`, удалены): оба `concert-19-12-2026*` и 21 `rap-061226-*`; `~/concerts` не менялся (49G; диск Avail **164Gi**, Used 271Gi). **Очистка кандидатов — только по решению владельца, не удалялись:** `concert-19-12-2026` 10.714 GiB + `rap-061226-*` 1.508 GiB = **12.22 GiB**; + `lissa-day-041226` 1.796 GiB = **14.02 GiB**. Не трогать `concert-2026-12-12` 18.888 GiB и `concert-19-12-2026-full` 15.991 GiB (открыт в GUI PID 38724); не использовать глоб `concert-19-12-2026*` |
+| Epic 8 (E8-0.1) | **1a/1b — delivered; 2 — delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`); **input routing & recording semantics — delivered** (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`; делегированы shared-span trim/engine-switch); **4 — partial** (Epic 9 R3-5 `d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`; остаток: seconds-snap off/0.1/0.25/1 + сетка/индикатор, follow только при воспроизведении/записи, `[-][Fit][+]`, сверка диапазона); **3 и 5 — не начаты**. Решения-дефолты оркестратора: XRUN `—/unavailable` (LAT+CPU сейчас, без патча Tracktion), компактный метр в статус-строке + пары в `MeterPanel`, loop-жест только в 6 px band, loop/punch только model-driven (concert/legacy — отказ), **per-phase dmg не делать**. Планы E8-3.x/4.x/5.x — `EPIC8_GAPS.md`; новый `MANUAL_TEST_EPIC8.md` (скелет, статусы pending); `EPIC8_UX_SPEC.md` — статусы фаз |
+| Agent (R7) | **план готов, реализация pending** (`EPIC9_GAPS.md` §5.7): v1 = R7 (`studio/mentor/context.json` + opencode skill/agent + 5 acceptance cases); in-app Assistant — отдельным решением (правка NG12); `JUCE_USE_CURL=0`; на 105 `qwen2.5vl:7b` без tool-calling — модель выбирает владелец |
+| Статусы/спека | `STUDIO_SPEC.md` **1.38.0** (delivery note P5-1/P5-2/R/dmg/Epic 8; FR-MM-15 partial, FR-MM-17 partial, FR-MM-16/R7 план; changelog `[1.38.0]`); `PLUGIN_SET.md` §4 (on-site факты) + §4.5 (свой плагин); `MIXING_GUIDE.md` §6.1/§8.3/§8.4; `MANUAL_TEST_P5.md` `[5-1]`/`[5-2]`/`[5-3]`; `EPIC9_GAPS.md` §5.6/§5.7/§4.2 п.20; `EPIC8_GAPS.md`; `EPIC8_UX_SPEC.md`; `MANUAL_TEST_EPIC8.md`; `PLAN_STUDIO_LEVEL.md` §5.5/§9; `HANDOFF_MIX_MASTERING.md` §7.35/§7.36/§1/§8/§11; `docs/README.md` |
+| Приёмка (pending у владельца) | установленная новая сборка (`c167ee3d…`/`d0d09ea9…`): `MANUAL_TEST_P2.md` ([1a–1e], [2-2a–2e]), `MANUAL_TEST_P4.md` ([4-1]–[4-4]), `MANUAL_TEST_I18N.md` §8 (P0.5b), `MANUAL_TEST_P5.md` `[5-3]`, `MANUAL_TEST_CONCERT_PREP.md`/`C4`/`P1`/`C3`/`FX_WINDOWS`; `MANUAL_TEST_P5.md` `[5-1]`/`[5-2]`; `MANUAL_TEST_EPIC8.md` `[1a]`–`[5]` (скелет) |
+| Очередь | **R7-1** (agent v1) → **Epic 8 фаза 3 → фаза 4 (остаток) → фаза 5** (планы готовы, per-phase dmg не делать); P5-1/P5-2/P5-4 — owner acceptance; P5-2 remote/Linux/CI — владелец; очистка кандидатов R — только по решению владельца; фикс macOS-раннера — отдельной строкой |
+| Детали | `EPIC9_GAPS.md` §5.6/§5.7; `EPIC8_GAPS.md` (E8-0.1); `HANDOFF_MIX_MASTERING.md` §7.35/§7.36; `PLUGIN_SET.md` §4/§4.5; `STUDIO_SPEC.md` 1.38.0; `MANUAL_TEST_P5.md`; `MANUAL_TEST_EPIC8.md` |
+
+---
+
+## История снимков (ранее)
+
+## 0-пред-2026-12-24. Снимок 2026-12-24 — P0.5b локализация ошибок/сообщений движка доставлена (bcf2837/5c937d1/a922bbe); P0.5b/P2/P4/P5-приёмка pending
 
 | Что | Значение |
 |---|---|

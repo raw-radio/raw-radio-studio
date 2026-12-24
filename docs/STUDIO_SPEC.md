@@ -5,8 +5,62 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.37.0
-> **Last updated:** 2026-12-24 (Epic 9 — **delivery note: P0.5b engine error localisation
+> **Document version:** 1.38.0
+> **Last updated:** 2026-12-24 (**delivery note: P5-1 on-site, P5-2 own-plugin repository, package
+> R audit, new dmg install and Epic 8 status sync (E8-0.1) + R7 agent plan; no requirement text
+> amended, no requirement IDs added — FR/NFR unchanged**): **P5-1 on-site** (105 fresh scratch
+> `$HOME`, removed; studio tree unchanged; macOS scan only) — `HOSTED_FORMATS LV2, VST3`,
+> `outOfProcess=1`, scan `completed found=447 warnings=0`; **x42-dpl v0.7.3** master chain +
+> plain render OK: threshold −1 TP OFF → TP +2.103 / LUFS 5.362; TP ON → TP **−0.981** / LUFS
+> 2.351; threshold −3 TP ON → TP **−2.981** / LUFS 0.351; recipe re-apply identical; `dpl:mono`
+> mono clip 1in/1out, state 455 B, TP −0.981 / LUFS 2.351 / SP −4.011; `monoSum` on L=R render:
+> `monoSumIntegratedLufs == integratedLufs`, `monoSumTruePeakDb == truePeakDb`,
+> `deltaStereoMonoLu = 0.000`; state base 459 B (threshold −3 — 460 B), recipe JSON 1133 B; reopen
+> `.tracktionedit` (`masterPlugins=1, missing=0, enabled=1`) + recipe → identical render;
+> **LSP 1.2.38** (official GitHub `lsp-plugins-1.2.38-Linux-x86_64.7z`, 39 013 963 B, sha256
+> `ec42b59e…`; only `LV2/lsp-plugins.lv2` into isolated `$HOME/.lv2`; scan `found=470`,
+> duplicate-URI warning alongside apt): version 0.39, 35 params, state base 2183 B, recipe
+> 3409 B; render (`th=0.891251`=−1 dB, `alr=0`, `boost=0`, lookahead 5 ms): `ovs=0` → TP +2.010,
+> `ovs=22` (True Peak/24 bit) → TP **−1.000 dBTP**, SP −4.010; **caveat** `boost=1` (default)
+> shifts ceiling to 0 dBFS (`th=−1, boost=1` → TP 0.000) — use `boost=0`; install 1.2.38
+> **instead of** apt 1.2.14. macOS scan only: official `x42-limiter-v0.7.3.pkg`, `dpl.dylib`
+> universal, `--list-plugins` sees dpl Mono/Stereo (44 plugins, 42 without; lilv noise in stderr).
+> **Candidates NOT approved**; pending: LV2 editor/GUI scan/insert, `ffmpeg ebur128` cross-check
+> (no ffmpeg on 105 — engine `measureFile` used), end-to-end −13.5 LUFS, LSP mac, live callback.
+> **P5-2 own plugin:** separate LOCAL repo `raw-radio-studio-stereo` (commit `543f279`, 23 files,
+> AGPLv3, JUCE 9.0.3 gitlink `be29c814…`, CMake ≥ 3.22; VST3 + AU, no LV2; no remote/push/tag —
+> owner); parameters `width` 0…2, `delay` 0…30 ms, `decay` 0…0.95, `mono_compatibility` 0…1,
+> `mix` 0…1, `low_cut` 0…500 Hz, `bypass` (stable IDs), mono-safe M/S; macOS arm64 `rrs_stereo_tests`
+> **16 cases / 119 329 assertions**, `ctest` 1/1, VST3 (~9.9 MB) + AU (~9.6 MB,
+> `aufx/Rrst/Rraw`); pending: remote/release (owner), Linux/CI, manual `[5-2]`; never bundled
+> (NFR-L-5). **Package R** read-only audit of `~/concerts`: reclaim NOT needed — over-allocation
+> max 3 590 B/file, total 218 014 B (~213 KiB), no GiB tails; `cm record verify` OK on temporary
+> clones; `~/concerts` unchanged (49G, Avail 164Gi); cleanup candidates (NOT deleted, owner
+> decision): `concert-19-12-2026` 10.714 GiB + `rap-061226-*` 1.508 GiB = 12.22 GiB; +
+> `lissa-day-041226` 1.796 GiB = 14.02 GiB; do not touch `concert-2026-12-12` 18.888 GiB /
+> `concert-19-12-2026-full` 15.991 GiB (open in GUI PID 38724); no glob `concert-19-12-2026*`.
+> **New dmg install (0.1.3, build `a1dbdf4`/code `a922bbe`):** binary sha256
+> `d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6` 33 118 144 B; dmg
+> `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` sha256
+> `c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7` 15 295 314 B, `hdiutil verify`
+> VALID; Mac fast-set 3/3 (incremental 30.8 s); installed — **awaiting owner acceptance**; rollback
+> `…20261224T165747Z/` = prior `f52f156` (`51fd6e04…`). **Epic 8 E8-0.1 sync:** 1a/1b/2 delivered
+> (2: `3c710cc`, `a0b4dfd`, `d0359a4`); input routing & recording semantics delivered (`871e6c1`…
+> `f1a3180`, `a0b4dfd`, `d0359a4`; deferred shared-span trim/engine-switch); phase 4 partial via
+> Epic 9 R3-5 `d91b3b2` (`TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`;
+> remaining seconds-snap off/0.1/0.25/1 + grid/indicator, follow only while playing/recording,
+> `[-][Fit][+]`, range check); phases 3 and 5 not started; orchestrator defaults: XRUN
+> `—`/`unavailable` (LAT+CPU now, no Tracktion patch), compact meter in status line + pairs in
+> `MeterPanel`, loop gesture only in 6 px band, loop/punch model-driven only (concert/legacy
+> refused), no per-phase dmg. **R7 agent plan ready, implementation pending** (v1 = R7:
+> `context.json` + opencode skill/agent + 5 acceptance; in-app Assistant — separate NG12
+> decision; `JUCE_USE_CURL=0`; on 105 `qwen2.5vl:7b` lacks tool-calling — owner chooses). Docs:
+> `PLUGIN_SET.md` §4/§4.5, `MIXING_GUIDE.md` §6.1/§8.3/§8.4, `MANUAL_TEST_P5.md`,
+> `EPIC9_GAPS.md` §5.6/§5.7, `EPIC8_GAPS.md`, `EPIC8_UX_SPEC.md`, new `MANUAL_TEST_EPIC8.md`,
+> `PLAN_STUDIO_LEVEL.md` §5.5, `HANDOFF_MIX_MASTERING.md` §7.35/§7.36, `HANDOFF_NEXT_SESSION.md`,
+> `docs/README.md`; changelog `[1.38.0]`.
+>
+> **Last updated (previous),** 2026-12-24 (Epic 9 — **delivery note: P0.5b engine error localisation
 > delivered** (architecture (b); no requirement text amended, no requirement IDs added — FR/NFR
 > unchanged): **P0.5b-1** (`feat/p0-5b-engine-i18n` from `main` `1dc1682`: `17c2f65` → merge
 > **`bcf2837`**), **P0.5b-2** (`feat/p0-5b-engine-coverage` from `bcf2837`: `8434a64` → merge
@@ -731,7 +785,9 @@
 > [§4.9](#49-recording-soak-parity--gate), [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned),
 > [§9](#9-roadmap-epics-09),
 > [`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) and [`docs/adr/`](adr/README.md).
-> Epic 8 (Arrangement UX) remains defined, not started — [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md))
+> Epic 8 (Arrangement UX) — in progress (E8-0.1 sync 2026-12-24: 1a/1b/2 + input package delivered,
+> phase 4 partial via R3-5; phases 3/5 plan ready, implementation pending) —
+> [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md)
 > **Owner:** raw-radio project owner
 > **Repository:** https://github.com/raw-radio/raw-radio-studio
 > **Local project dir:** the repository root (`raw-radio-studio/`)
@@ -1193,9 +1249,9 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-MM-12 | **Export scope** — full session, named region, or **selected tracks only** (stems) via `Renderer::Parameters::tracksToDo`; the export UI shows **progress** (`Handle::getProgress()`) and a working **Cancel** (`Handle::cancel()`). Neither is surfaced today. | [hard] | planned M2 |
 | FR-MM-13 | **Delivery format**: **24-bit WAV at the session rate (48 kHz)** only — session mix, region mix, per-track stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the existing `cm`/ffmpeg CLI; no encoder or distribution path ships in the app (NG11). | [hard] | planned M2 |
 | FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. | [hard] | **partial (R3, 2026-12-08)** — user zoom/pan/fit and follow are delivered and persisted (`src/ui/TimelineViewState.h`, `zoomToRange` exists); the window is expressed as `originSeconds` + `spanSeconds` rather than pixels-per-second, zoom-to-region is not wired to a UI action, and snap/grid (`EPIC8_GAPS.md` phase 4) remains open |
-| FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | **partial (2026-12-24, P4-4/P5-0)** — framework `docs/PLUGIN_SET.md` (goals, admission criteria, verification procedure, install/scan, plugin-free path via `cm`/ffmpeg); **doc-verified candidates in §4** (research `scout`, on-site checks pending P5-1), **not approved**; stereo widener/Haas/doubler category candidates TBD; ADR 0006 Accepted |
-| FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | planned M4 |
-| FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 Accepted (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)); mono check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; **mono-check measurement delivered 2026-12-24, merge `3f0acce`, P5-3.1** — `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` in `WavExport::Measurements`, `--measure` JSON and `.report.json` `measured`; UI control not in v1). | [target] | **partial** — mono-check measurement delivered (`3f0acce`, FR-MM-17/NG9); stereo-spread tooling pending: P5-1 on-site external plugin, P5-2 own plugin, P5-3.4 guide/examples (`MIXING_GUIDE` §6.1) |
+| FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | **partial (2026-12-24, P4-4/P5-0/P5-1 on-site)** — framework `docs/PLUGIN_SET.md` (goals, admission criteria, verification procedure, install/scan, plugin-free path via `cm`/ffmpeg); **candidates in §4** (research `scout` + **on-site P5-1 2026-12-24** on 105 + macOS scan: x42-dpl v0.7.3 master chain OK, TP ON −0.981 dBTP at −1, state 459/460/455 B, `dpl:mono`, reopen/recipe, `monoSum` delta 0; LSP 1.2.38 `ovs=22` + `boost=0` −1.000 dBTP, state 2183 B; install 1.2.38 instead of apt 1.2.14), **still NOT approved** (pending LV2 editor/GUI, `ffmpeg ebur128`, end-to-end −13.5 LUFS, LSP mac, owner approval); stereo widener/Haas/doubler category — own plugin P5-2 (`raw-radio-studio-stereo`, local repo `543f279`), external candidates not chosen; ADR 0006 Accepted |
+| FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | **planned (2026-12-24, R7 plan ready, implementation pending)** — v1 = R7 (`studio/mentor/context.json` export + opencode skill/agent + 5 acceptance cases); in-app Assistant — separate owner decision (NG12 amendment); `JUCE_USE_CURL=0`; on 105 `qwen2.5vl:7b` lacks tool-calling — owner chooses the model (`EPIC9_GAPS.md` §5.7) |
+| FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 Accepted (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)); mono check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; **mono-check measurement delivered 2026-12-24, merge `3f0acce`, P5-3.1** — `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` in `WavExport::Measurements`, `--measure` JSON and `.report.json` `measured`; UI control not in v1). | [target] | **partial** — mono-check measurement delivered (`3f0acce`, FR-MM-17/NG9); own plugin P5-2 — local repo `raw-radio-studio-stereo` (`543f279`, mono-safe M/S widener `width`/`delay`/`decay`/`mono_compatibility`/`mix`/`low_cut`, macOS VST3/AU built, tests 16/119 329; remote/Linux/CI/acceptance pending; not bundled); external on-site P5-1 done on 105 + macOS scan (candidates not approved); P5-3.4 guide updated (`MIXING_GUIDE.md` §6.1); P5-4 manual acceptance pending |
 
 > **Relationship to previously deferred targets.** FR-MM-6 delivers the **fader/pan slice** of the
 > Epic 4 `[target]` **FR-MIX-9** (plugin-parameter automation stays out of scope); FR-CM-2 / FR-MM-4
@@ -2986,8 +3042,9 @@ punch/loop-record `[target]`; both are annotated in their gaps docs.
   [`docs/EPIC7_GAPS.md`](EPIC7_GAPS.md)).
 - **Verification.** Build + `ctest` on the **remote Linux machine** (fast cycle; GUI run on its
   `X0`). On **each phase**, a **CI `.dmg` artifact** is produced for the owner's manual check on
-  macOS. **New unit tests only for pure math** (scroll offset, zoom mapping, lane geometry) —
-  no UI-automation tests.
+  macOS (**E8-0.1 default 2026-12-24: no per-phase dmg** — dmg only at the end of the epic or by
+  owner decision; manual checks per `MANUAL_TEST_EPIC8.md`). **New unit tests only for pure
+  math** (scroll offset, zoom mapping, lane geometry) — no UI-automation tests.
 - **Environment constraints.** **Do not build on macOS** (the standing prohibition); the
   integration suite has a **historical flake** (see [`docs/EPIC7_GAPS.md`](EPIC7_GAPS.md)).
 - **Arrangement-UX resolutions (R-A…R-F).** Lane-height presets **56 / 72 / 96** (floor **56**);
@@ -2998,9 +3055,14 @@ punch/loop-record `[target]`; both are annotated in their gaps docs.
   multichannel metering is limited to active L/R pairs. Recorded in
   [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md) §«Design decisions».
 
-> **Epic 8 — defined, not delivered.** Nothing in this section is an implemented feature yet;
-> every phase is `[ ]` in [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md). This entry freezes the scope,
-> the phase order, and the delivery/verification rules so the work is not re-litigated phase by
+> **Epic 8 — in progress (E8-0.1 sync, 2026-12-24).** Phases 1a/1b/2 and the input-routing &
+> recording-semantics package are delivered; phase 4 is partially delivered via Epic 9 R3-5
+> (`d91b3b2`); phases 3 and 5 are not started — **plan ready, implementation pending**; live
+> status, plans and E8-0.1 defaults (XRUN `—/unavailable`, no Tracktion patch; compact metric +
+> `MeterPanel` pairs; loop gesture only in 6 px band; loop/punch model-driven only;
+> **no per-phase dmg**) — [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md) (E8-0.1), manual skeleton
+> [`docs/MANUAL_TEST_EPIC8.md`](docs/MANUAL_TEST_EPIC8.md). This entry freezes the scope, the
+> phase order, and the delivery/verification rules so the work is not re-litigated phase by
 > phase.
 
 **Depends on:** Epic 4 (arrangement editor) and Epic 5 (delivered baseline); build/verification
@@ -3465,6 +3527,52 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.38.0] — 2026-12-24 — Epic 9: P5-1 on-site, P5-2 plugin repository, package R audit, new dmg + Epic 8 E8-0.1 sync
+
+- **Delivery note — no requirement text amended, no requirement IDs added.** FR-MM-15 partial
+  (on-site P5-1 facts, candidates not approved), FR-MM-17 partial (mono-check delivered `3f0acce`;
+  own plugin repo `543f279`; external on-site done, pending editor/GUI/ffmpeg cross-check/LSP mac/
+  owner approval), FR-MM-16 (R7 plan ready, implementation pending).
+- **P5-1 on-site (105 + macOS scan, 2026-12-24):** x42-dpl v0.7.3 (master chain, TP ON −0.981
+  dBTP at threshold −1, threshold −3 → −2.981, state base 459/460 B, `dpl:mono` 455 B, recipe
+  1133 B, reopen+recipe identical, `monoSum` delta 0.000 on L=R); LSP 1.2.38 (official archive
+  39 013 963 B sha256 `ec42b59e…`, version 0.39, 35 params, state 2183 B, `ovs=22` True Peak/
+  24-bit + `boost=0` → TP −1.000 dBTP, caveat `boost=1` shifts ceiling to 0 dBFS; install instead
+  of apt 1.2.14); macOS scan only (`dpl` visible via `--list-plugins`); pending: LV2 editor/GUI,
+  `ffmpeg ebur128`, end-to-end −13.5 LUFS, LSP mac, live callback. Facts — `PLUGIN_SET.md` §4;
+  manual — `MANUAL_TEST_P5.md` `[5-1]`; guide — `MIXING_GUIDE.md` §6.1/§8.3/§8.4; epic —
+  `EPIC9_GAPS.md` §5.6.
+- **P5-2 own plugin — local repo `raw-radio-studio-stereo` (`543f279`, local, no remote):** mono-safe
+  M/S widener, parameters `width` 0…2 / `delay` 0…30 ms / `decay` 0…0.95 / `mono_compatibility`
+  0…1 / `mix` 0…1 / `low_cut` 0…500 Hz / `bypass`; AGPLv3; JUCE 9.0.3 gitlink; macOS arm64
+  `rrs_stereo_tests` 16 / 119 329, `ctest` 1/1, VST3 + AU built; Linux/CI and remote pending;
+  not bundled (NFR-L-5) — `PLUGIN_SET.md` §4.5, `MANUAL_TEST_P5.md` `[5-2]`.
+- **Package R — read-only audit of `~/concerts`:** reclaim NOT needed (over-allocation max
+  3 590 B/file, total 218 014 B, no GiB tails; `cm record verify` OK on temporary clones; `~/concerts`
+  unchanged, 49G, Avail 164Gi); cleanup candidates 12.22 / 14.02 GiB — owner decision only, NOT
+  deleted (do not touch `concert-2026-12-12`, `concert-19-12-2026-full`; no glob
+  `concert-19-12-2026*`) — `EPIC9_GAPS.md` §5.6 / §4.2 п.20.
+- **New dmg install (0.1.3, build `a1dbdf4`/code `a922bbe`):** binary `d0d09ea9…` 33 118 144 B;
+  dmg `c167ee3d…` 15 295 314 B, `hdiutil verify` VALID; fast-set 3/3; installed — awaiting owner
+  acceptance; rollback `…20261224T165747Z/` = prior `f52f156` (`51fd6e04…`) — `HANDOFF_MIX_MASTERING.md`
+  §7.35/§1.
+- **Epic 8 E8-0.1 sync:** 1a/1b/2 delivered (`3c710cc`, `a0b4dfd`, `d0359a4`); input routing &
+  recording semantics delivered (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`; deferred shared-span
+  trim/engine-switch); phase 4 partial via R3-5 `d91b3b2` (`TimelineViewState`, zoom/pan/fit/follow,
+  persist `ui.timelineView`; remaining seconds-snap off/0.1/0.25/1 + grid/indicator, follow only
+  while playing/recording, `[-][Fit][+]`, range check); phase 3 and phase 5 not started; plans
+  E8-3.x/4.x/5.x; orchestrator defaults: XRUN `—/unavailable` (LAT+CPU now, no Tracktion patch),
+  compact meter in status line + pairs in `MeterPanel`, loop gesture only in 6 px band, loop/punch
+  model-driven only (concert/legacy refused), no per-phase dmg; new `MANUAL_TEST_EPIC8.md`
+  skeleton — `EPIC8_GAPS.md`, `EPIC8_UX_SPEC.md`, `MANUAL_TEST_EPIC8.md`.
+- **R7 agent plan:** v1 = R7 (`studio/mentor/context.json` + opencode skill/agent + 5 acceptance);
+  in-app Assistant — separate owner decision (NG12 amendment); `JUCE_USE_CURL=0`; on 105
+  `qwen2.5vl:7b` lacks tool-calling — owner chooses; plan ready, implementation pending —
+  `EPIC9_GAPS.md` §5.7.
+- **Docs synced:** `PLUGIN_SET.md`, `MIXING_GUIDE.md`, `MANUAL_TEST_P5.md`, `EPIC9_GAPS.md`,
+  `EPIC8_GAPS.md`, `EPIC8_UX_SPEC.md`, `MANUAL_TEST_EPIC8.md`, `PLAN_STUDIO_LEVEL.md`,
+  `HANDOFF_MIX_MASTERING.md`, `HANDOFF_NEXT_SESSION.md`, `docs/README.md`.
 
 ### [1.37.0] — 2026-12-24 — Epic 9: P0.5b engine error localisation (UI-boundary Engine_* catalog)
 

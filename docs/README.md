@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.37.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.38.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -48,7 +48,15 @@ licensing/corresponding-source section).
 - [`EPIC7_GAPS.md`](EPIC7_GAPS.md) — Epic 7 hardening / hardware acceptance; the
   ASan-before-release gate and the integration-suite flake.
 - [`EPIC8_GAPS.md`](EPIC8_GAPS.md) — Epic 8 (Arrangement UX) phase plan and live
-  status; **phase 1a delivered**, phases 1b/2/3/4/5 open.
+  status; **E8-0.1 sync (2026-12-24)**: phases 1a/1b/2 delivered (2: `3c710cc`, `a0b4dfd`,
+  `d0359a4`), input routing & recording semantics delivered (`871e6c1`…`f1a3180`, `a0b4dfd`,
+  `d0359a4`; deferred shared-span trim/engine-switch), phase 4 partial via R3-5 `d91b3b2`
+  (`TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`; remaining seconds-snap
+  off/0.1/0.25/1 + grid/indicator, follow only while playing/recording, `[-][Fit][+]`, range
+  check), phases 3 and 5 not started; plans E8-3.x/E8-4.x/E8-5.x; defaults: XRUN
+  `—/unavailable`, compact status-line meter + `MeterPanel` pairs, loop gesture only in 6 px
+  band, loop/punch model-driven only, **no per-phase dmg**. Manual skeleton —
+  [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md). UX status block — `EPIC8_UX_SPEC.md`.
 - [`EPIC9_GAPS.md`](EPIC9_GAPS.md) — Epic 9 (concert pipeline: record → mix →
   master) live status; **P0.5b engine error/message localisation (UI boundary, architecture (b),
   395 `Engine_*`, merges `bcf2837`/`5c937d1`/`a922bbe`) delivered** — engine stays canonical EN,
@@ -61,8 +69,17 @@ licensing/corresponding-source section).
   Accepted, `MONO_CHECK.md` mono-check contract, `MANUAL_TEST_P5.md` skeleton) and **P5-3.1
   mono-check measurement delivered** (merge `3f0acce`: additive `monoSumIntegratedLufs`,
   `monoSumTruePeakDb`, `deltaStereoMonoLu` in `--measure` JSON and `.report.json` `measured`,
-  engine 2-channel meter on the folded mono duplicated to L/R; FR-MM-17 partial; P5-1/P5-2/P5-3.4
-  pending);
+  engine 2-channel meter on the folded mono duplicated to L/R; FR-MM-17 partial); **P5-1 on-site
+  done 2026-12-24** (105 + macOS scan: x42-dpl v0.7.3 master chain TP ON −0.981 dBTP, state
+  459/460/455 B, `dpl:mono`, reopen/recipe, `monoSum` delta 0; LSP 1.2.38 `ovs=22` + `boost=0`
+  −1.000 dBTP, state 2183 B; candidates still NOT approved — pending LV2 editor/GUI, `ffmpeg
+  ebur128`, end-to-end −13.5 LUFS, LSP mac); **P5-2 own plugin — local repo
+  `raw-radio-studio-stereo` (`543f279`)** (mono-safe M/S widener, macOS VST3/AU built, tests
+  16/119 329; remote/Linux/CI/acceptance pending; not bundled); P5-3.4 guide updated
+  (`MIXING_GUIDE.md` §6.1); P5-4 manual acceptance pending; **package R (audit `~/concerts`) —
+  reclaim no-op, cleanup candidates pending owner**; **R7 agent plan ready, implementation
+  pending** (§5.7); **new dmg install 2026-12-24 (0.1.3, build `a1dbdf4`/code `a922bbe`)** —
+  installed, awaiting owner acceptance;
   **stage R1 (read-only concert-master session import)
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
@@ -166,18 +183,22 @@ licensing/corresponding-source section).
 - [`UX_MASTERING_SETTINGS.md`](UX_MASTERING_SETTINGS.md) — **mastering settings dialog — UX spec
   (implemented, P4-4 `804fac8`)**: 440×330 dialog layout, fields/ranges/validation, states
   (default/dirty/plain/invalid/saving-failed/no-change), 28 EN/RU keys, manual checks (§9).
-- [`PLUGIN_SET.md`](PLUGIN_SET.md) — **curated free plugin set (FR-MM-15) — framework + candidates
-  verified by docs/packages; on-site identities confirmed on 105 (2026-12-24: 449 `--list-plugins`
-  lines with empty `$HOME`; `Robin Gareus | x42-dpl - Digital Peak Limiter Mono | LV2`, `... Stereo
-  | LV2`, `LSP LV2 | LSP Limiter Mono | LV2`, `... Stereo | LV2`; apt LSP 1.2.14 without True Peak
-  modes); state ≤ 2 MiB / render / mono / editor checks still pending, P5-1; not approved yet**: goals (NG9/D34,
-  NFR-L-5 — binaries never bundled), admission criteria (licence, macOS arm64 VST3/AU,
-  Ubuntu 24.04 VST3/LV2, state ≤ 2 MiB, mono compatibility, out-of-process scan / in-process
-  host), verification procedure + on-site checklist, §4 candidates (#1 x42-limiter / dpl.lv2
-  v0.7.3, #2 LSP Limiter 1.2.38, LoudMax v1.47 owner-only, baseline AUPeakLimiter; rejected list
-  and legal notes), install/scan, plugin-free path via `cm`/ffmpeg; **LV2 hosting is on by
-  default** (opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`); §4.2 stereo spread/width (FR-MM-17)
-  candidates — TBD; stereo spread / width and own plugins — **ADR 0006** (Accepted).
+- [`PLUGIN_SET.md`](PLUGIN_SET.md) — **curated free plugin set (FR-MM-15) — framework + candidates;
+  on-site P5-1 executed on 105 + macOS scan (2026-12-24), candidates still NOT approved**:
+  §4 «On-site факты P5-1» — x42-dpl v0.7.3 (master chain, TP ON −0.981 dBTP at −1, state
+  459/460/455 B, `dpl:mono` 1in/1out, reopen/recipe identical, `monoSum` delta 0.000), LSP 1.2.38
+  (official archive 39 013 963 B sha256 `ec42b59e…`, version 0.39, 35 params, state 2183 B,
+  `ovs=22` True Peak/24-bit + `boost=0` −1.000 dBTP, caveat `boost=1`; install 1.2.38 instead of
+  apt 1.2.14), macOS scan only (`--list-plugins` sees dpl; lilv noise); pending: LV2 editor/GUI,
+  `ffmpeg ebur128`, end-to-end −13.5 LUFS, LSP mac. **§4.5 own plugin P5-2** — local repo
+  `raw-radio-studio-stereo` (`543f279`): params `width`/`delay`/`decay`/`mono_compatibility`/
+  `mix`/`low_cut`, mono-safe M/S, macOS VST3/AU, tests 16/119 329; remote/Linux/CI pending; never
+  bundled. Goals (NG9/D34, NFR-L-5), admission criteria, verification procedure + on-site
+  checklist, §4 candidates (#1 x42-limiter / dpl.lv2 v0.7.3, #2 LSP Limiter 1.2.38, LoudMax
+  v1.47 owner-only, baseline AUPeakLimiter; rejected list and legal notes), install/scan,
+  plugin-free path via `cm`/ffmpeg; **LV2 hosting is on by default** (opt-out
+  `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`); §4.2 stereo spread/width (FR-MM-17); stereo spread / width
+  and own plugins — **ADR 0006** (Accepted).
 - [`MONO_CHECK.md`](MONO_CHECK.md) — **mono-check contract (P5-3.1 delivered merge `3f0acce`;
   contract synced to the code after review F1)**: mono compatibility is a **measurement** (engine
   `te::LoudnessMeter` on the folded mono sum `0.5*(L+R)` **duplicated to L/R** into a 2-channel
@@ -191,11 +212,19 @@ licensing/corresponding-source section).
   first L/R); unit/integration tests (`add_test = 12`); NG9 rationale.
 - [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) — manual acceptance checklist for P5 (stereo spread /
   width, external/own plugin, mono check): package statuses P5-0..P5-4, sections `[5-0]` docs,
-  `[5-1]` external plugin (on-site pending), `[5-2]` own plugin (separate repo, pending),
-  **`[5-3]` mono check — delivered (merge `3f0acce`), section 4 filled (fact block, measured
-  values, limitations) and runnable; manual acceptance on a new build pending with the owner**,
-  `[5-4]` acceptance/build — placeholders, do not run as accepted until the packages are
-  delivered.
+  **`[5-1]` external plugin — on-site done 2026-12-24 (105 + macOS scan; fact block, x42/LSP
+  numbers, pending editor/GUI/ffmpeg cross-check/LSP mac; candidates not approved; owner
+  acceptance pending)**, **`[5-2]` own plugin — local repo `raw-radio-studio-stereo` (`543f279`),
+  macOS build/tests 16/119 329, VST3/AU; remote/Linux/CI/acceptance pending**, **`[5-3]` mono
+  check — delivered (merge `3f0acce`), section 4 filled (fact block, measured values, limitations)
+  and runnable; manual acceptance on a new build pending with the owner** (split added: `[5-3]`
+  with x42 on-site monoSum delta 0), `[5-4]` acceptance/build — checklist, owner pending.
+- [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) — **Epic 8 manual acceptance skeleton (E8-0.1,
+  2026-12-24; statuses pending)**: `[1a]` sidebar/lane heights/scroll, `[1b]` in-lane controls,
+  `[2]` clip waveforms (`3c710cc`/`a0b4dfd`/`d0359a4`), `[input]` input routing & recording
+  semantics (`871e6c1`…`f1a3180`), `[3]` runtime diagnostics (not started), `[4]` timeline zoom/
+  follow/snap (partial via R3-5 `d91b3b2`), `[5]` loop-range/loop-record/punch-in-out (not
+  started; model-driven only, concert/legacy refused); per-phase dmg — no.
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
   `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
   `Ab_*` EN/RU keys with layout budgets, manual checks (§9).
@@ -231,7 +260,9 @@ licensing/corresponding-source section).
   (planned/in progress: Open without starting the take, faders 0.1 dB wheel/fine drag, mono VU
   bars, stereo-width via an external plugin once P5 lands);
   [`HANDOFF_NEXT_SESSION.md`](HANDOFF_NEXT_SESSION.md) — compact handoff + orchestrator starter
-  prompt for a new session; C1/C2 checklist —
+  prompt for a new session (updated 2026-12-24: new dmg `c167ee3d…`/`d0d09ea9…` installed, P5-1
+  on-site, P5-2 repo `543f279`, R audit, Epic 8 E8-0.1, R7 plan; queue R7-1 → Epic 8 phase 3 → 4
+  → 5); C1/C2 checklist —
   [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
   mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`
