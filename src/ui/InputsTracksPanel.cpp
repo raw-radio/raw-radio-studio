@@ -1884,7 +1884,7 @@ namespace rrs
         text << "  |  TRK " << (int) model.getTracks().size();
 
         if (! validation.ok)
-            text << "  |  " << validation.error;
+            text << "  |  " << localizeEngineMessage (validation.error);
 
         if (header.getText() != text)
             header.setText (text, juce::dontSendNotification);

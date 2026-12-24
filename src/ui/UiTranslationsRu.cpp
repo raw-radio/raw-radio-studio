@@ -110,7 +110,7 @@ namespace rrs::detail
             case TextKey::Engine_CouldNotWritePreset: return "Не удалось записать пресет на диск.";
             case TextKey::Engine_CouldNotReadPreset: return "Не удалось прочитать пресет.";
             case TextKey::Engine_InvalidInsertInstrument: return "Это инструмент или другой неэффектовый плагин. Цепочка эффектов принимает только аудиоэффекты; добавьте MIDI-трек и используйте слот инструмента для синтезаторов и сэмплеров.";
-            case TextKey::Engine_InvalidInsertLayout: return "Канальная схема плагина ({inputs} входов / {outputs} выходов) несовместима со стерео-вставкой и может заглушить трек, поэтому он не вставлен.";
+            case TextKey::Engine_InvalidInsertLayout: return "Канальная схема плагина (входов: {inputs}, выходов: {outputs}) несовместима со стерео-вставкой и может заглушить трек, поэтому он не вставлен.";
             case TextKey::Engine_InvalidInstrumentSlot: return "Это не инструмент. Слот инструмента на MIDI-треке принимает синтезаторы и сэмплеры (VST3/LV2/AU); аудиоэффекты ставятся в цепочку эффектов на панели плагинов трека.";
             case TextKey::Engine_ClipPluginAutomationUnsupported: return "Автоматизация параметров плагинов клипа не поддерживается.";
             case TextKey::Engine_ProtectedPluginAutomationUnsupported: return "Автоматизация параметров защищённых плагинов не поддерживается.";
@@ -178,9 +178,9 @@ namespace rrs::detail
             case TextKey::Engine_OffsetNotFinite: return "Смещение не является конечным числом.";
             case TextKey::Engine_LinkedPairNoTracks: return "В связанной паре нет треков.";
             case TextKey::Engine_WarningOrphanAutomationCurve: return "предупреждение: пропущена осиротевшая кривая автоматизации для отсутствующего параметра '{name}'";
-            case TextKey::Engine_TrackHasNoParameter: return "У этого трека нет параметра {parameter}.";
-            case TextKey::Engine_SessionHasNoMasterParameter: return "В этой сессии нет мастер-параметра {parameter}.";
-            case TextKey::Engine_PairMemberHasNoParameter: return "У трека {n} нет параметра {parameter}.";
+            case TextKey::Engine_TrackHasNoParameter: return "У этого трека нет параметра \"{parameter}\".";
+            case TextKey::Engine_SessionHasNoMasterParameter: return "В этой сессии нет мастер-параметра \"{parameter}\".";
+            case TextKey::Engine_PairMemberHasNoParameter: return "У трека {n} нет параметра \"{parameter}\".";
             case TextKey::Engine_SelectedTracksNotFound: return "Выбранных треков нет в этой сессии.";
             case TextKey::Engine_CouldNotStartRender: return "Не удалось запустить рендер. Возможно, сессия пуста.";
             case TextKey::Engine_OfflineRenderFailed: return "Офлайн-рендер не удался.";
@@ -210,6 +210,211 @@ namespace rrs::detail
             case TextKey::Engine_CouldNotAutoSavePreviousRegionScene: return "Не удалось автосохранить сцену предыдущего региона: {error}";
             case TextKey::Engine_CouldNotCaptureMixReason: return "Не удалось снять текущий микс: {error}";
             case TextKey::Engine_RegionErrorWithFile: return "ошибка: {file}: {error}";
+            case TextKey::Engine_TrackNoAutomationToTrim: return "У этого трека нет автоматизации \"{label}\" для смещения.";
+            case TextKey::Engine_MasterNoAutomationToTrim: return "В этой сессии нет мастер-автоматизации \"{label}\" для смещения.";
+            case TextKey::Engine_PairNoAutomationToTrim: return "У этой связанной пары нет автоматизации \"{label}\" для смещения.";
+            case TextKey::Engine_NoMixSceneForThisRegion: return "У этого региона нет сцены микса.";
+            case TextKey::Engine_CouldNotRemoveNewDestination: return "Не удалось удалить новый целевой файл: {path}";
+            case TextKey::Engine_BackupMissing: return "Резервная копия отсутствует: {path}";
+            case TextKey::Engine_WarnCouldNotRemoveBackupFile: return "предупреждение: не удалось удалить резервную копию: {path}";
+            case TextKey::Engine_NoInputAssigned: return "Вход не назначен. Сначала назначьте вход этому треку.";
+            case TextKey::Engine_NoInputDeviceOpen: return "Входное устройство не открыто. Выберите его на панели \"Устройство\".";
+            case TextKey::Engine_TrackNoInputDeviceAssigned: return "У трека не назначено входное устройство.";
+            case TextKey::Engine_ArmTrackBeforeRecording: return "Сначала подготовьте трек к записи.";
+            case TextKey::Engine_CouldNotStartOfflineRender: return "Не удалось запустить офлайн-рендер.";
+            case TextKey::Engine_CouldNotCreateExportDirectory: return "Не удалось создать каталог экспорта:\n{path}";
+            case TextKey::Engine_FailedToSaveSessionNL: return "Не удалось сохранить сессию:\n{path}";
+            case TextKey::Engine_FailedToSaveSessionAs: return "Не удалось сохранить сессию как:\n{path}";
+            case TextKey::Engine_CouldNotCreateDestinationDirectory: return "Не удалось создать целевой каталог:\n{path}";
+            case TextKey::Engine_FailedToOpenOrCreateSession: return "Не удалось открыть или создать сессию:\n{path}";
+            case TextKey::Engine_CouldNotCreateSessionsDirectory: return "Не удалось создать каталог сессий:\n{path}";
+            case TextKey::Engine_SessionFileDoesNotExistNL: return "Файл сессии не существует:\n{path}";
+            case TextKey::Engine_CouldNotCreateStudioDirectory: return "Не удалось создать студийный каталог:\n{path}";
+            case TextKey::Engine_CouldNotCreateSessionsStudioFolder: return "Не удалось создать студийную папку сессии:\n{path}";
+            case TextKey::Engine_SessionFolderNotWritable: return "Папка сессии недоступна для записи:\n{path}";
+            case TextKey::Engine_CouldNotWriteStudioSidecar: return "Не удалось записать студийный сайдкар:\n{path}";
+            case TextKey::Engine_ConcertSourceUnavailable: return "Источник концерта недоступен, открыт только сохранённый микс.\n{error}";
+            case TextKey::Engine_CouldNotCreateSessionFolder: return "Не удалось создать папку сессии:\n{path}";
+            case TextKey::Engine_CouldNotCreateSessionJournal: return "Не удалось создать журнал сессии:\n{path}";
+            case TextKey::Engine_CouldNotWriteNL: return "Не удалось записать:\n{path}";
+            case TextKey::Engine_CouldNotReplaceNL: return "Не удалось заменить:\n{path}";
+            case TextKey::Engine_SessionPathIsFile: return "Путь сессии указывает на файл:\n{path}";
+            case TextKey::Engine_SessionAlreadyExistsIn: return "Сессия уже существует в:\n{path}\nВыберите другое место или сначала удалите существующую сессию.";
+            case TextKey::Engine_StudioNotADirectory: return "Это не каталог:\n{path}";
+            case TextKey::Engine_NoConcertSessionFound: return "Концертная сессия не найдена в:\n{path}\nОжидается проект concert-master (session.json + raw/recording.json + raw/tracks/) или сессия записи (record.json + audiofiles/).";
+            case TextKey::Engine_CouldNotParseSessionManifest: return "Не удалось разобрать манифест сессии:\n{path}";
+            case TextKey::Engine_UnsupportedSchemaVersion: return "Неподдерживаемая версия схемы сессии \"{version}\" в {path}\nПоддерживается только record.json v3; переимпортируйте запись через `cm import --recording` (v1/v2 вне области).";
+            case TextKey::Engine_SessionNotUsable: return "Сессия непригодна для открытия:\n{error}";
+            case TextKey::Engine_SessionHasNoChannels: return "В сессии нет каналов для открытия.";
+            case TextKey::Engine_SessionNeedsDeviceInput: return "Сессии нужен вход {n} устройства ({m} кан.), а открытое устройство даёт только {k} вх.";
+            case TextKey::Engine_RecordJsonCouldNotBeLoaded: return "Не удалось загрузить record.json: {error}";
+            case TextKey::Engine_WarnSourceSessionStatus: return "Статус исходной сессии \"{status}\": она может быть неполной - проверьте её через `cm-record verify`.";
+            case TextKey::Engine_WarnChannelNoFileName: return "У канала {n} нет fileName; используется \"{file}\".";
+            case TextKey::Engine_WarnDuplicateChannelRole: return "Повторяющаяся роль канала \"{role}\"; треки сопоставляются по номеру канала, а не по имени.";
+            case TextKey::Engine_WarnChannelMultiChannelFile: return "Канал {n} (\"{role}\") - файл на {m} каналов; импортируется как стереотрек.";
+            case TextKey::Engine_WarnFilesEntryNoValidChannelIndex: return "В files[] есть запись без корректного channelIndex (нумерация с 1).";
+            case TextKey::Engine_WarnFilesListsChannelTwice: return "files[] перечисляет канал {n} больше одного раза.";
+            case TextKey::Engine_WarnFilesEntryNoPath: return "Запись files[] для канала {n} не содержит path.";
+            case TextKey::Engine_WarnFilesMissingEntry: return "В files[] нет записи для канала {n}.";
+            case TextKey::Engine_WarnSkippedMarkerNoFrame: return "Маркер \"{id}\" пропущен: нет корректного неотрицательного frame.";
+            case TextKey::Engine_WarnSkippedRegionMissingEndFrame: return "Регион \"{id}\" пропущен: отсутствует endFrame.";
+            case TextKey::Engine_WarnSkippedRegionEndBeforeFrame: return "Регион \"{id}\" пропущен: endFrame < frame.";
+            case TextKey::Engine_WarnRegionZeroLength: return "Регион \"{id}\" нулевой длины; импортирован как регион в один сэмпл.";
+            case TextKey::Engine_WarnSkippedMarkerUnknownKind: return "Маркер \"{id}\" пропущен: неизвестный тип \"{kind}\".";
+            case TextKey::Engine_WarnNoSessionJson: return "Нет session.json: показаны данные только из raw/recording.json.";
+            case TextKey::Engine_WarnBareRecordingSession: return "Открыта одиночная сессия записи (без проекта concert-master). Состояние студии будет записано в \"{path}\" рядом с записью; сама запись остаётся только для чтения.";
+            case TextKey::Engine_FileDoesNotExistNL: return "Файл не существует:\n{path}";
+            case TextKey::Engine_CouldNotReadAnyAudioNL: return "Не удалось прочитать аудио из:\n{path}";
+            case TextKey::Engine_UnsupportedAudioFormat: return "Неподдерживаемый формат аудио: {name}\nПоддерживаются: WAV, AIFF, FLAC, MP3, OGG.";
+            case TextKey::Engine_CouldNotCreateTrackForImportedFile: return "Не удалось создать трек для импортированного файла.";
+            case TextKey::Engine_CouldNotInsertAudioClip: return "Не удалось вставить аудиоклип.";
+            case TextKey::Engine_SelectAtLeastOneInput: return "Выберите хотя бы один вход для записи.";
+            case TextKey::Engine_ConcertMax32Channels: return "Концертная сессия поддерживает не более 32 каналов.";
+            case TextKey::Engine_InputNoUsableRole: return "У входа {n} нет пригодного имени роли.";
+            case TextKey::Engine_RoleWillBeSavedAs: return "Роль входа {n} \"{raw}\" будет сохранена как \"{role}\".";
+            case TextKey::Engine_DuplicateChannelRoleUniqueFiles: return "Повторяющаяся роль канала \"{role}\" (имена файлов должны быть уникальны).";
+            case TextKey::Engine_NotEnoughDiskForTake: return "Недостаточно свободного места для дубля на {n} каналов{limit}: нужно {needed} + {reserve} запаса, свободно {free}.";
+            case TextKey::Engine_ChooseDestinationFolder: return "Выберите папку для записи концертной сессии.";
+            case TextKey::Engine_EnterConcertName: return "Введите название концерта для сессии.";
+            case TextKey::Engine_ConcertFixed48000: return "Концертная сессия фиксирована на 48000 Гц (устройство работает на {n} Гц).";
+            case TextKey::Engine_ConcertRecords24Bit: return "Концертная сессия пишет 24-битный WAV (устройство пишет {n}-бит).";
+            case TextKey::Engine_UnknownAudioBackend: return "Неизвестный аудиобэкенд \"{name}\".";
+            case TextKey::Engine_CouldNotCreateDestinationFolder: return "Не удалось создать целевую папку:\n{path}";
+            case TextKey::Engine_SessionFolderNameUnusable: return "В имени папки сессии нет допустимых символов (a-z, 0-9, -).";
+            case TextKey::Engine_InputMapSizeMismatch: return "Карта входов содержит {n} записей для {m} ролей.";
+            case TextKey::Engine_ChannelMapsToInput: return "Канал {n} сопоставлен входу {m} (должно быть 1..{max}).";
+            case TextKey::Engine_InputUsedByMoreThanOneChannel: return "Вход {n} используется более чем одним каналом.";
+            case TextKey::Engine_ChannelHasNoRole: return "У канала {n} нет роли; используется \"{role}\".";
+            case TextKey::Engine_ChannelRoleSanitised: return "Роль канала {n} \"{raw}\" нормализована в \"{role}\".";
+            case TextKey::Engine_DuplicateChannelRoleCase: return "Повторяющаяся роль канала \"{role}\" (имена файлов должны быть уникальны без учёта регистра).";
+            case TextKey::Engine_ConcertAlreadyStarted: return "Концертная сессия уже запущена.";
+            case TextKey::Engine_WarnHardLinkSegments: return "Не удалось создать жёсткие ссылки на сегменты дубля для защиты от сбоя ({path}); пересборка графа во время дубля может потерять аудио.";
+            case TextKey::Engine_WarnEngineDroppedTakeFile: return "Движок потерял файл дубля канала {n} посреди записи (аудио сохранено: {frames} кадров).";
+            case TextKey::Engine_WarnAudioDeviceLostTake: return "Аудиоустройство потеряно: {reason}. Дубль остановлен и финализирован.";
+            case TextKey::Engine_WarnTrimmedFrames: return "Обрезано {n} кадр(ов) у самых длинных каналов, чтобы все каналы имели одинаковую длину (требование cm).";
+            case TextKey::Engine_AddAtLeastOneTrack: return "Добавьте хотя бы один трек.";
+            case TextKey::Engine_EnableAtLeastOneInput: return "Включите хотя бы один вход.";
+            case TextKey::Engine_TrackArmedNoInput: return "Трек {n} подготовлен к записи, но у него нет входа.";
+            case TextKey::Engine_TrackPointsAtDisabledInput: return "Трек {n} указывает на вход {m}, который не включён.";
+            case TextKey::Engine_WarnTrackDisarmedNoInput: return "Трек {n} был подготовлен без входа; подготовка снята.";
+            case TextKey::Engine_NoRecordedTakeToNormaliseTrack: return "На этом треке нет записанного дубля для нормализации.";
+            case TextKey::Engine_CouldNotReadTakeAudio: return "Не удалось прочитать аудио дубля для нормализации.";
+            case TextKey::Engine_NoRecordedTakeToNormalise: return "Нет записанного дубля для нормализации.";
+            case TextKey::Engine_StopTakeBeforeConcert: return "Остановите текущий дубль перед запуском концертной сессии.";
+            case TextKey::Engine_NotLiveConcertSession: return "Это не сессия живой концертной записи.";
+            case TextKey::Engine_StopRecordingBeforeRetake: return "Остановите запись перед началом перезаписи.";
+            case TextKey::Engine_ConcertNoFinishedTake: return "В концертной сессии нет завершённого дубля для замены.";
+            case TextKey::Engine_CouldNotRemovePreviousTakeFiles: return "Не удалось удалить файлы предыдущего дубля из:\n{path}";
+            case TextKey::Engine_CouldNotPrepareConcertRetake: return "Не удалось подготовить перезапись концерта.";
+            case TextKey::Engine_CompNeedsOneFewerBoundary: return "Для склейки нужно ровно на одну границу меньше, чем выбрано дублей.";
+            case TextKey::Engine_NoSuchTakeTrack: return "Такого трека дублей нет.";
+            case TextKey::Engine_CompTakeNotFound: return "Дубль для склейки не найден.";
+            case TextKey::Engine_CompChoseMissingTake: return "Склейка выбрала несуществующий дубль.";
+            case TextKey::Engine_CompBoundariesInvalid: return "Границы склейки должны возрастать и лежать внутри дублей.";
+            case TextKey::Engine_ConcertAlreadyHoldsTake: return "В этой концертной сессии уже есть дубль. Запустите новую концертную сессию, чтобы записать ещё один.";
+            case TextKey::Engine_DeviceStillInitialisingConcert: return "Аудиоустройство ещё инициализируется; концертный дубль не начат. Повторите попытку через момент.";
+            case TextKey::Engine_OpenConcertProjectFirst: return "Сначала откройте концертный проект.";
+            case TextKey::Engine_CouldNotSwitchAudioBackend: return "Не удалось переключиться на аудиобэкенд \"{name}\".";
+            case TextKey::Engine_DeviceBusyLong: return "Аудиоустройство занято, открыть его не удалось.\n\nВ Linux это обычно значит, что ALSA-устройство держит PipeWire/PulseAudio (или другой клиент). Остановите службу или освободите устройство и повторите.\n\nraw-radio-studio намеренно НЕ переключается на другой бэкенд.";
+            case TextKey::Engine_DeviceNotFound: return "Выбранное аудиоустройство не найдено. Возможно, его отключили или его нет на этой машине.";
+            case TextKey::Engine_FailedToOpenAudioDevice: return "Не удалось открыть аудиоустройство.";
+            case TextKey::Engine_SavedDeviceNotAvailable: return "Сохранённое аудиоустройство \"{name}\" недоступно. Выберите устройство на панели \"Устройство\".";
+            case TextKey::Engine_SavedDeviceUnavailable: return "Сохранённое аудиоустройство недоступно: {error}";
+            case TextKey::Engine_NoDirectAlsaDevice: return "Прямое ALSA-аппаратное аудиоустройство не найдено. raw-radio-studio открывает ALSA-оборудование напрямую; PipeWire/PulseAudio/JACK и PCM-устройства dmix/dsnoop исключены по замыслу (без отката).";
+            case TextKey::Engine_CouldNotReadReferenceWavPath: return "Не удалось прочитать эталонный WAV: {path}";
+            case TextKey::Engine_EvaluationRangeEmpty: return "Диапазон оценки пуст.";
+            case TextKey::Engine_CouldNotMeasureReferenceSpan: return "Не удалось измерить эталон на выбранном отрезке.";
+            case TextKey::Engine_FileDoesNotExist: return "Файл не существует: {path}";
+            case TextKey::Engine_CouldNotReadWavFile: return "Не удалось прочитать WAV-файл: {path}";
+            case TextKey::Engine_MixNotJsonObject: return "рецепт должен быть JSON-объектом";
+            case TextKey::Engine_MixMustBeObject: return "должен быть объектом";
+            case TextKey::Engine_MixMustBeArray: return "должен быть массивом";
+            case TextKey::Engine_MixMustBeString: return "должен быть строкой";
+            case TextKey::Engine_MixMustBeBool: return "должно быть true или false";
+            case TextKey::Engine_MixMissingOrEmpty: return "отсутствует или пусто";
+            case TextKey::Engine_MixMissingOrNotNumber: return "отсутствует или не число";
+            case TextKey::Engine_MixMissingOrNotInteger: return "отсутствует или не целое число";
+            case TextKey::Engine_MixMissingOrNotString: return "отсутствует или не строка";
+            case TextKey::Engine_MixMissingVersionRange: return "отсутствует (ожидается 1 .. 5)";
+            case TextKey::Engine_MixNotANumber: return "не число";
+            case TextKey::Engine_MixNotAnInteger: return "не целое число";
+            case TextKey::Engine_MixMustBeNonNegative: return "должно быть >= 0";
+            case TextKey::Engine_MixMustNotGoBackwards: return "не должно убывать";
+            case TextKey::Engine_MixMustBeNonNegativeInteger: return "должно быть неотрицательным целым";
+            case TextKey::Engine_MixRequiresVersion: return "требуется версия {n}";
+            case TextKey::Engine_MixRequiresVendorAndName: return "требуются vendor и name";
+            case TextKey::Engine_MixNeedsBuiltinOrVendorName: return "нужен один из вариантов: builtin или vendor + name";
+            case TextKey::Engine_MixBuiltinCannotCombine: return "builtin нельзя сочетать с vendor/name";
+            case TextKey::Engine_MixOrdinalOnlyExternal: return "ordinal применим только к внешнему плагину";
+            case TextKey::Engine_MixOnlyAppliesExternal: return "применимо только к внешнему плагину";
+            case TextKey::Engine_MixIndexOnlyBuiltin: return "index применим только к встроенному эффекту";
+            case TextKey::Engine_MixOnlyAppliesBuiltin: return "применимо только к встроенному эффекту";
+            case TextKey::Engine_MixOnlyBuiltinTakesParams: return "params принимает только встроенный эффект";
+            case TextKey::Engine_MixNoRegionsInSession: return "в этой сессии нет регионов";
+            case TextKey::Engine_MixParamNameNotEmpty: return "имя параметра не может быть пустым";
+            case TextKey::Engine_MixVendorNameStrings: return "vendor/name должны быть строками";
+            case TextKey::Engine_MixNeedsVolumeOrPan: return "нужен хотя бы один из \"volume\" или \"pan\"";
+            case TextKey::Engine_MixEmptyExpectedBase64: return "пусто (ожидается состояние плагина в base64)";
+            case TextKey::Engine_MixInvalidBase64State: return "некорректное состояние плагина в base64";
+            case TextKey::Engine_MixRegionMustBeNumberOrLabel: return "должно быть номером региона с 1 или точной меткой";
+            case TextKey::Engine_MixTrackIndexOutside: return "trackIndex {n} вне диапазона 1 .. {m}";
+            case TextKey::Engine_MixUnknownKey: return "неизвестный ключ \"{name}\"";
+            case TextKey::Engine_MixUnknownScope: return "неизвестная область \"{name}\"";
+            case TextKey::Engine_MixUnknownRegion: return "неизвестный регион \"{name}\"";
+            case TextKey::Engine_MixUnknownBuiltin: return "неизвестный встроенный эффект \"{name}\" (доступны: {list})";
+            case TextKey::Engine_MixTrackIndexOnlyTrackScope: return "trackIndex применим только к области \"track\"";
+            case TextKey::Engine_MixBusOnlyBusScope: return "bus применим только к области \"bus\"";
+            case TextKey::Engine_MixOnlyAppliesTrackScope: return "применимо только к области \"track\"";
+            case TextKey::Engine_MixOnlyAppliesBusScope: return "применимо только к области \"bus\"";
+            case TextKey::Engine_MixTooManyPoints: return "слишком много точек: {n} (не более {m} на кривую параметра плагина)";
+            case TextKey::Engine_MixMissingEmptyClearsCurve: return "отсутствует (пустой список очищает кривую)";
+            case TextKey::Engine_MixMissingExpectedClipId: return "отсутствует (ожидается строка id клипа)";
+            case TextKey::Engine_MixMissingExpectedPairId: return "отсутствует (ожидается строка id пары)";
+            case TextKey::Engine_MixMissingExpectedRecipeObject: return "отсутствует (ожидается объект рецепта)";
+            case TextKey::Engine_MixStateTooLarge: return "состояние плагина слишком велико (максимум {n} байт после декодирования)";
+            case TextKey::Engine_MixMissingScopeExpected: return "отсутствует (ожидается \"track\", \"bus\" или \"master\")";
+            case TextKey::Engine_MixScopeMustBeToken: return "должно быть \"track\", \"bus\" или \"master\"";
+            case TextKey::Engine_MixUnknownScopeExpected: return "неизвестная область \"{name}\" (ожидается \"track\", \"bus\" или \"master\")";
+            case TextKey::Engine_MixTrackIndexNeeded: return "отсутствует (для области \"track\" нужен trackIndex с 1)";
+            case TextKey::Engine_MixBusNeeded: return "отсутствует (для области \"bus\" нужно имя шины)";
+            case TextKey::Engine_MixValueOutsideRange: return "{value} вне диапазона {low} .. {high}";
+            case TextKey::Engine_MixTrackNumberOutside: return "{n} вне диапазона 1 .. {max} (нумерация треков с 1)";
+            case TextKey::Engine_MixThereIsNoTrack: return "{where}: нет трека {n}";
+            case TextKey::Engine_MixMissingClipOnTrack: return "{where}: нет клипа \"{clip}\" на треке {track}";
+            case TextKey::Engine_MixUnknownBusNamed: return "{where}: неизвестная шина \"{name}\"";
+            case TextKey::Engine_MixBusNoReturnTrackNamed: return "{where}: у шины \"{name}\" нет возвратного трека";
+            case TextKey::Engine_MixUnknownPair: return "{where}: неизвестная пара \"{name}\"";
+            case TextKey::Engine_MixPluginMissingInChain: return "{where}: плагин {vendor} / {name} отсутствует в цепочке";
+            case TextKey::Engine_MixPluginNotScanned: return "{where}: плагин {vendor} / {name} отсутствует в просканированном списке";
+            case TextKey::Engine_MixPluginNotInChain: return "{where}: {plugin} отсутствует в цепочке";
+            case TextKey::Engine_MixNoSuchParameterOn: return "{where}: нет параметра \"{param}\" у {plugin}";
+            case TextKey::Engine_MixBuiltinDisappeared: return "{where}: встроенный эффект исчез";
+            case TextKey::Engine_MixTheBusNoReturnTrack: return "{where}: у шины нет возвратного трека";
+            case TextKey::Engine_MixCouldNotRemoveBuiltin: return "{where}: не удалось удалить встроенный эффект: {error}";
+            case TextKey::Engine_MixDuplicatePairId: return "{where}: повторяющийся pairId \"{id}\"";
+            case TextKey::Engine_MixDuplicateTrackIndex: return "{where}: повторяющийся trackIndex {n}";
+            case TextKey::Engine_MixDuplicateExternalPlugin: return "{where}: повторяющийся внешний плагин в области {scope} (та же сущность или явный ordinal)";
+            case TextKey::Engine_MixDuplicatePluginAutomation: return "{where}: повторяющаяся запись pluginAutomation для той же области, плагина и paramId";
+            case TextKey::Engine_MixClipDisappeared: return "клип \"{clip}\" на треке {track} исчез";
+            case TextKey::Engine_MixMasterFaderCouldNotBeSet: return "не удалось задать фейдер мастера";
+            case TextKey::Engine_MixProjectSavedBeforeFailure: return "предупреждение: проект был сохранён до сбоя";
+            case TextKey::Engine_MixScanCancelledByQuit: return "предупреждение: сканирование плагинов прервано закрытием";
+            case TextKey::Engine_MixScanCouldNotBeStopped: return "предупреждение: не удалось остановить сканирование плагинов; список плагинов неизвестен";
+            case TextKey::Engine_MixBusExisted: return "предупреждение: шина \"{name}\" уже существовала (её выход не менялся)";
+            case TextKey::Engine_MixClipAtPluginLimit: return "{where}: клип \"{clip}\" на треке {track} достиг лимита плагинов ({limit}); необязательный плагин пропущен";
+            case TextKey::Engine_MixTooManyPluginAutomationEntries: return "pluginAutomation: слишком много записей: {n} (не более {m})";
+            case TextKey::Engine_TransferBuiltinNotFound: return "встроенный эффект \"{name}\" не найден в {scope}";
+            case TextKey::Engine_TransferExternalNotFound: return "внешний плагин \"{vendor} / {name}\" не найден в {scope}";
+            case TextKey::Engine_TransferWarnNoBuiltin: return "пропущено: несовместимый плагин - встроенного \"{name}\" нет в {scope}";
+            case TextKey::Engine_TransferWarnNoExternal: return "пропущено: несовместимый плагин - внешнего \"{vendor} / {name}\" нет в {scope}";
+            case TextKey::Engine_TransferWarnNoSettings: return "пропущено: несовместимо - нет переносимых настроек для {scope}";
+            case TextKey::Engine_TransferExactSparseSource: return "пропущено: несовместимый точный перенос цепочки - исходная цепочка является неполным снимком (для точных цепочек нужен pluginsExact и в источнике, и в цели)";
+            case TextKey::Engine_TransferExactSparseTarget: return "пропущено: несовместимый точный перенос цепочки - целевая сцена неполная (для точных цепочек нужен pluginsExact и в источнике, и в цели)";
+            case TextKey::Engine_TransferSourceScopeNoPlugins: return "в исходной области {scope} нет плагинов";
+            case TextKey::Engine_TransferResultingRecipeEmpty: return "получившийся рецепт пуст";
+            case TextKey::Engine_TransferSourceChainEmpty: return "исходная цепочка пуста";
+            case TextKey::Engine_TransferWarnBusNotDefined: return "пропущено: несовместимая шина \"{name}\" не определена в целевом рецепте";
+            case TextKey::Engine_TransferTrackOutside: return "трек {n} вне диапазона 1 .. {m}";
             case TextKey::Common_Ok: return "ОК";
             case TextKey::Common_Cancel: return "Отмена";
             case TextKey::Common_Close: return "Закрыть";
@@ -1165,6 +1370,107 @@ namespace rrs::detail
         }
 
         return "";
+    }
+
+    juce::String russianEngineArgument (const juce::String& name,
+                                        const juce::String& value)
+    {
+        if (value.isEmpty())
+            return value;
+
+        if (name == "parameter" || name == "label")
+        {
+            if (value == "volume")
+                return juce::String::fromUTF8 ("громкость");
+            if (value == "pan")
+                return juce::String::fromUTF8 ("панорама");
+            return value;
+        }
+
+        if (name == "action")
+        {
+            static const std::pair<const char*, const char*> actions[] = {
+                { "modify the session", "изменить сессию" },
+                { "rename a track", "переименовать трек" },
+                { "add a track", "добавить трек" },
+                { "remove a track", "удалить трек" },
+                { "import audio", "импортировать аудио" },
+                { "add a region", "добавить регион" },
+                { "change a track gain", "изменить усиление трека" },
+                { "change a track mute", "изменить заглушение трека" },
+                { "change a track pan", "изменить панораму трека" },
+                { "change a track solo", "изменить соло трека" },
+                { "change mastering targets", "изменить цели мастеринга" },
+                { "change the master gain", "изменить усиление мастера" },
+                { "change the master mute", "изменить заглушение мастера" },
+                { "change the master pan", "изменить панораму мастера" },
+                { "insert a built-in effect", "вставить встроенный эффект" },
+                { "insert a master built-in effect", "вставить встроенный эффект мастера" },
+                { "insert a master plugin", "вставить плагин мастера" },
+                { "insert a plugin", "вставить плагин" },
+                { "remove a built-in effect", "удалить встроенный эффект" },
+                { "remove a master built-in effect", "удалить встроенный эффект мастера" },
+                { "remove a master plugin", "удалить плагин мастера" },
+                { "remove a plugin", "удалить плагин" },
+                { "save the session", "сохранить сессию" },
+            };
+
+            for (const auto& entry : actions)
+                if (value == entry.first)
+                    return juce::String::fromUTF8 (entry.second);
+
+            return value;
+        }
+
+        if (name == "owner")
+        {
+            if (value.startsWith ("track ") && value.length() > 6)
+                return juce::String::fromUTF8 ("трек ") + value.substring (6);
+
+            return value;
+        }
+
+        if (name == "inputs")
+        {
+            const auto trimmed = value.trim();
+
+            if (trimmed.endsWith (" inputs") && trimmed.length() > 7)
+                return trimmed.dropLastCharacters (7) + juce::String::fromUTF8 (" вх");
+
+            if (trimmed.endsWith (" input") && trimmed.length() > 6)
+                return trimmed.dropLastCharacters (6) + juce::String::fromUTF8 (" вх");
+
+            return value;
+        }
+
+        if (name == "limit")
+        {
+            if (value.startsWith (" of ") && value.endsWith (" min") && value.length() > 9)
+                return juce::String::fromUTF8 (" на ") + value.substring (4, value.length() - 4) + juce::String::fromUTF8 (" мин");
+
+            const juce::String reservingPrefix (" (no duration limit: reserving ");
+
+            if (value.startsWith (reservingPrefix) && value.endsWith (" min)")
+                && value.length() > reservingPrefix.length() + 5)
+                return juce::String::fromUTF8 (" (без лимита: резерв ")
+                       + value.substring (reservingPrefix.length(), value.length() - 5)
+                       + juce::String::fromUTF8 (" мин)");
+
+            return value;
+        }
+
+        return value;
+    }
+
+    juce::String russianEnginePrefix (const juce::String& englishPrefix)
+    {
+        if (englishPrefix == "warning: ")
+            return juce::String::fromUTF8 ("предупреждение: ");
+
+        if (englishPrefix == "error: ")
+            return juce::String::fromUTF8 ("ошибка: ");
+
+        return {};
     }
 }
 

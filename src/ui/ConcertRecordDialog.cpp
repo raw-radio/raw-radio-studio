@@ -4,6 +4,7 @@
 
 #include "BrandColours.h"
 #include "BrandFonts.h"
+#include "ui/EngineStatusText.h"
 #include "ui/UiText.h"
 
 namespace rrs
@@ -105,6 +106,8 @@ namespace rrs
     };
 
     //==============================================================================
+    ConcertRecordDialog::~ConcertRecordDialog() = default;
+
     ConcertRecordDialog::ConcertRecordDialog (ConcertRecordSetup initialSetup,
                                               juce::File parentDirectory,
                                               std::function<void (const ConcertRecordSetup&, ConcertDialogAction)> onAccept)
@@ -379,10 +382,10 @@ namespace rrs
         juce::StringArray problems;
 
         if (result.error.isNotEmpty())
-            problems.add (result.error);
+            problems.add (localizeEngineMessage (result.error));
 
         if (result.error.isEmpty() && ! space.fits)
-            problems.add (space.message);
+            problems.add (localizeEngineMessage (space.message));
 
         errorLabel.setText (problems.joinIntoString ("\n"), juce::dontSendNotification);
 

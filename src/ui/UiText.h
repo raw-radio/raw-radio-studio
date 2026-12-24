@@ -209,7 +209,212 @@
     X(Engine_CouldNotApplyActiveRegionScene) \
     X(Engine_CouldNotAutoSavePreviousRegionScene) \
     X(Engine_CouldNotCaptureMixReason) \
-    X(Engine_RegionErrorWithFile)
+    X(Engine_RegionErrorWithFile) \
+    X(Engine_TrackNoAutomationToTrim) \
+    X(Engine_MasterNoAutomationToTrim) \
+    X(Engine_PairNoAutomationToTrim) \
+    X(Engine_NoMixSceneForThisRegion) \
+    X(Engine_CouldNotRemoveNewDestination) \
+    X(Engine_BackupMissing) \
+    X(Engine_WarnCouldNotRemoveBackupFile) \
+    X(Engine_NoInputAssigned) \
+    X(Engine_NoInputDeviceOpen) \
+    X(Engine_TrackNoInputDeviceAssigned) \
+    X(Engine_ArmTrackBeforeRecording) \
+    X(Engine_CouldNotStartOfflineRender) \
+    X(Engine_CouldNotCreateExportDirectory) \
+    X(Engine_FailedToSaveSessionNL) \
+    X(Engine_FailedToSaveSessionAs) \
+    X(Engine_CouldNotCreateDestinationDirectory) \
+    X(Engine_FailedToOpenOrCreateSession) \
+    X(Engine_CouldNotCreateSessionsDirectory) \
+    X(Engine_SessionFileDoesNotExistNL) \
+    X(Engine_CouldNotCreateStudioDirectory) \
+    X(Engine_CouldNotCreateSessionsStudioFolder) \
+    X(Engine_SessionFolderNotWritable) \
+    X(Engine_CouldNotWriteStudioSidecar) \
+    X(Engine_ConcertSourceUnavailable) \
+    X(Engine_CouldNotCreateSessionFolder) \
+    X(Engine_CouldNotCreateSessionJournal) \
+    X(Engine_CouldNotWriteNL) \
+    X(Engine_CouldNotReplaceNL) \
+    X(Engine_SessionPathIsFile) \
+    X(Engine_SessionAlreadyExistsIn) \
+    X(Engine_StudioNotADirectory) \
+    X(Engine_NoConcertSessionFound) \
+    X(Engine_CouldNotParseSessionManifest) \
+    X(Engine_UnsupportedSchemaVersion) \
+    X(Engine_SessionNotUsable) \
+    X(Engine_SessionHasNoChannels) \
+    X(Engine_SessionNeedsDeviceInput) \
+    X(Engine_RecordJsonCouldNotBeLoaded) \
+    X(Engine_WarnSourceSessionStatus) \
+    X(Engine_WarnChannelNoFileName) \
+    X(Engine_WarnDuplicateChannelRole) \
+    X(Engine_WarnChannelMultiChannelFile) \
+    X(Engine_WarnFilesEntryNoValidChannelIndex) \
+    X(Engine_WarnFilesListsChannelTwice) \
+    X(Engine_WarnFilesEntryNoPath) \
+    X(Engine_WarnFilesMissingEntry) \
+    X(Engine_WarnSkippedMarkerNoFrame) \
+    X(Engine_WarnSkippedRegionMissingEndFrame) \
+    X(Engine_WarnSkippedRegionEndBeforeFrame) \
+    X(Engine_WarnRegionZeroLength) \
+    X(Engine_WarnSkippedMarkerUnknownKind) \
+    X(Engine_WarnNoSessionJson) \
+    X(Engine_WarnBareRecordingSession) \
+    X(Engine_FileDoesNotExistNL) \
+    X(Engine_CouldNotReadAnyAudioNL) \
+    X(Engine_UnsupportedAudioFormat) \
+    X(Engine_CouldNotCreateTrackForImportedFile) \
+    X(Engine_CouldNotInsertAudioClip) \
+    X(Engine_SelectAtLeastOneInput) \
+    X(Engine_ConcertMax32Channels) \
+    X(Engine_InputNoUsableRole) \
+    X(Engine_RoleWillBeSavedAs) \
+    X(Engine_DuplicateChannelRoleUniqueFiles) \
+    X(Engine_NotEnoughDiskForTake) \
+    X(Engine_ChooseDestinationFolder) \
+    X(Engine_EnterConcertName) \
+    X(Engine_ConcertFixed48000) \
+    X(Engine_ConcertRecords24Bit) \
+    X(Engine_UnknownAudioBackend) \
+    X(Engine_CouldNotCreateDestinationFolder) \
+    X(Engine_SessionFolderNameUnusable) \
+    X(Engine_InputMapSizeMismatch) \
+    X(Engine_ChannelMapsToInput) \
+    X(Engine_InputUsedByMoreThanOneChannel) \
+    X(Engine_ChannelHasNoRole) \
+    X(Engine_ChannelRoleSanitised) \
+    X(Engine_DuplicateChannelRoleCase) \
+    X(Engine_ConcertAlreadyStarted) \
+    X(Engine_WarnHardLinkSegments) \
+    X(Engine_WarnEngineDroppedTakeFile) \
+    X(Engine_WarnAudioDeviceLostTake) \
+    X(Engine_WarnTrimmedFrames) \
+    X(Engine_AddAtLeastOneTrack) \
+    X(Engine_EnableAtLeastOneInput) \
+    X(Engine_TrackArmedNoInput) \
+    X(Engine_TrackPointsAtDisabledInput) \
+    X(Engine_WarnTrackDisarmedNoInput) \
+    X(Engine_NoRecordedTakeToNormaliseTrack) \
+    X(Engine_CouldNotReadTakeAudio) \
+    X(Engine_NoRecordedTakeToNormalise) \
+    X(Engine_StopTakeBeforeConcert) \
+    X(Engine_NotLiveConcertSession) \
+    X(Engine_StopRecordingBeforeRetake) \
+    X(Engine_ConcertNoFinishedTake) \
+    X(Engine_CouldNotRemovePreviousTakeFiles) \
+    X(Engine_CouldNotPrepareConcertRetake) \
+    X(Engine_CompNeedsOneFewerBoundary) \
+    X(Engine_NoSuchTakeTrack) \
+    X(Engine_CompTakeNotFound) \
+    X(Engine_CompChoseMissingTake) \
+    X(Engine_CompBoundariesInvalid) \
+    X(Engine_ConcertAlreadyHoldsTake) \
+    X(Engine_DeviceStillInitialisingConcert) \
+    X(Engine_OpenConcertProjectFirst) \
+    X(Engine_CouldNotSwitchAudioBackend) \
+    X(Engine_DeviceBusyLong) \
+    X(Engine_DeviceNotFound) \
+    X(Engine_FailedToOpenAudioDevice) \
+    X(Engine_SavedDeviceNotAvailable) \
+    X(Engine_SavedDeviceUnavailable) \
+    X(Engine_NoDirectAlsaDevice) \
+    X(Engine_CouldNotReadReferenceWavPath) \
+    X(Engine_EvaluationRangeEmpty) \
+    X(Engine_CouldNotMeasureReferenceSpan) \
+    X(Engine_FileDoesNotExist) \
+    X(Engine_CouldNotReadWavFile) \
+    X(Engine_MixNotJsonObject) \
+    X(Engine_MixMustBeObject) \
+    X(Engine_MixMustBeArray) \
+    X(Engine_MixMustBeString) \
+    X(Engine_MixMustBeBool) \
+    X(Engine_MixMissingOrEmpty) \
+    X(Engine_MixMissingOrNotNumber) \
+    X(Engine_MixMissingOrNotInteger) \
+    X(Engine_MixMissingOrNotString) \
+    X(Engine_MixMissingVersionRange) \
+    X(Engine_MixNotANumber) \
+    X(Engine_MixNotAnInteger) \
+    X(Engine_MixMustBeNonNegative) \
+    X(Engine_MixMustNotGoBackwards) \
+    X(Engine_MixMustBeNonNegativeInteger) \
+    X(Engine_MixRequiresVersion) \
+    X(Engine_MixRequiresVendorAndName) \
+    X(Engine_MixNeedsBuiltinOrVendorName) \
+    X(Engine_MixBuiltinCannotCombine) \
+    X(Engine_MixOrdinalOnlyExternal) \
+    X(Engine_MixOnlyAppliesExternal) \
+    X(Engine_MixIndexOnlyBuiltin) \
+    X(Engine_MixOnlyAppliesBuiltin) \
+    X(Engine_MixOnlyBuiltinTakesParams) \
+    X(Engine_MixNoRegionsInSession) \
+    X(Engine_MixParamNameNotEmpty) \
+    X(Engine_MixVendorNameStrings) \
+    X(Engine_MixNeedsVolumeOrPan) \
+    X(Engine_MixEmptyExpectedBase64) \
+    X(Engine_MixInvalidBase64State) \
+    X(Engine_MixRegionMustBeNumberOrLabel) \
+    X(Engine_MixTrackIndexOutside) \
+    X(Engine_MixUnknownKey) \
+    X(Engine_MixUnknownScope) \
+    X(Engine_MixUnknownRegion) \
+    X(Engine_MixUnknownBuiltin) \
+    X(Engine_MixTrackIndexOnlyTrackScope) \
+    X(Engine_MixBusOnlyBusScope) \
+    X(Engine_MixOnlyAppliesTrackScope) \
+    X(Engine_MixOnlyAppliesBusScope) \
+    X(Engine_MixTooManyPoints) \
+    X(Engine_MixMissingEmptyClearsCurve) \
+    X(Engine_MixMissingExpectedClipId) \
+    X(Engine_MixMissingExpectedPairId) \
+    X(Engine_MixMissingExpectedRecipeObject) \
+    X(Engine_MixStateTooLarge) \
+    X(Engine_MixMissingScopeExpected) \
+    X(Engine_MixScopeMustBeToken) \
+    X(Engine_MixUnknownScopeExpected) \
+    X(Engine_MixTrackIndexNeeded) \
+    X(Engine_MixBusNeeded) \
+    X(Engine_MixValueOutsideRange) \
+    X(Engine_MixTrackNumberOutside) \
+    X(Engine_MixThereIsNoTrack) \
+    X(Engine_MixMissingClipOnTrack) \
+    X(Engine_MixUnknownBusNamed) \
+    X(Engine_MixBusNoReturnTrackNamed) \
+    X(Engine_MixUnknownPair) \
+    X(Engine_MixPluginMissingInChain) \
+    X(Engine_MixPluginNotScanned) \
+    X(Engine_MixPluginNotInChain) \
+    X(Engine_MixNoSuchParameterOn) \
+    X(Engine_MixBuiltinDisappeared) \
+    X(Engine_MixTheBusNoReturnTrack) \
+    X(Engine_MixCouldNotRemoveBuiltin) \
+    X(Engine_MixDuplicatePairId) \
+    X(Engine_MixDuplicateTrackIndex) \
+    X(Engine_MixDuplicateExternalPlugin) \
+    X(Engine_MixDuplicatePluginAutomation) \
+    X(Engine_MixClipDisappeared) \
+    X(Engine_MixMasterFaderCouldNotBeSet) \
+    X(Engine_MixProjectSavedBeforeFailure) \
+    X(Engine_MixScanCancelledByQuit) \
+    X(Engine_MixScanCouldNotBeStopped) \
+    X(Engine_MixBusExisted) \
+    X(Engine_MixClipAtPluginLimit) \
+    X(Engine_MixTooManyPluginAutomationEntries) \
+    X(Engine_TransferBuiltinNotFound) \
+    X(Engine_TransferExternalNotFound) \
+    X(Engine_TransferWarnNoBuiltin) \
+    X(Engine_TransferWarnNoExternal) \
+    X(Engine_TransferWarnNoSettings) \
+    X(Engine_TransferExactSparseSource) \
+    X(Engine_TransferExactSparseTarget) \
+    X(Engine_TransferSourceScopeNoPlugins) \
+    X(Engine_TransferResultingRecipeEmpty) \
+    X(Engine_TransferSourceChainEmpty) \
+    X(Engine_TransferWarnBusNotDefined) \
+    X(Engine_TransferTrackOutside)
 
 #define RRS_UI_TEXT_KEYS(X) \
     RRS_ENGINE_TEXT_KEYS(X) \
@@ -1249,6 +1454,17 @@ namespace rrs
     {
         const char* englishText (TextKey key);
         const char* russianText (TextKey key);
+
+        /** RU engine-argument dictionary (P0.5b-3): localises well-known
+            argument values captured by an Engine_* template (parameter/label
+            names, action phrases, owner prefix, input counts, session limit);
+            unknown values and all names/paths/numbers come back verbatim. */
+        juce::String russianEngineArgument (const juce::String& name,
+                                            const juce::String& value);
+
+        /** RU display prefix for a canonical `warning: ` / `error: ` engine
+            prefix (returns empty for an unknown prefix). */
+        juce::String russianEnginePrefix (const juce::String& englishPrefix);
     }
 
 }

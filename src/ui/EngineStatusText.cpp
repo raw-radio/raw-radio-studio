@@ -125,6 +125,32 @@ namespace rrs
         juce::String localizeEngineMessageInternal (const juce::String& canonicalEn,
                                                     UiLanguage language, int depth);
 
+        /** True for any non-ASCII character: in the localisation boundary that
+            means RU text already produced by an earlier pass (the RU table is
+            ASCII + Cyrillic only). */
+        bool containsNonAscii (const juce::String& text)
+        {
+            for (auto c : text)
+                if (c > 0x7E)
+                    return true;
+
+            return false;
+        }
+
+        /** Argument dictionary at the UI boundary (RU): well-known engine
+            argument values (parameter/label names, action phrases, the
+            `track ` owner prefix, `N input(s)` counts, the take-duration limit
+            phrase) are translated; names, paths, ids and numbers stay verbatim. */
+        juce::String localizeEngineArgument (const juce::String& name,
+                                             const juce::String& value,
+                                             UiLanguage language)
+        {
+            if (language != UiLanguage::Ru || value.isEmpty())
+                return value;
+
+            return detail::russianEngineArgument (name, value);
+        }
+
         juce::String substituteTemplate (const TemplatePattern& localizedPattern,
                                          const juce::String& localizedText,
                                          const std::vector<juce::String>& sourceNames,
@@ -159,10 +185,13 @@ namespace rrs
                 auto value = captures[(size_t) index];
 
                 // Only nested errors/reasons are localised; names, paths and
-                // numbers stay verbatim.
+                // numbers stay verbatim; known argument values go through the
+                // RU argument dictionary.
                 if (depth < maxEngineMessageDepth
                     && (name == "error" || name == "reason"))
                     value = localizeEngineMessageInternal (value, language, depth + 1);
+                else if (name != "error" && name != "reason")
+                    value = localizeEngineArgument (name, value, language);
 
                 result << value;
             }
@@ -216,7 +245,34 @@ namespace rrs
             if (exactFound)
                 return exactResult;
 
-            // 2) Templates: pick the most specific (longest literal segments).
+            // 2) Leading `warning: ` / `error: ` prefix: the rest of the message
+            //    is localised recursively and the prefix gets its RU display
+            //    form (`предупреждение: ` / `ошибка: `); already-RU prefixes do
+            //    not match and stay untouched.
+            if (depth < maxEngineMessageDepth && language == UiLanguage::Ru)
+            {
+                for (const char* englishPrefix : { "warning: ", "error: " })
+                {
+                    const juce::String prefix (englishPrefix);
+
+                    if (! canonicalEn.startsWith (prefix)
+                        || canonicalEn.length() <= prefix.length())
+                        continue;
+
+                    const auto rest = canonicalEn.substring (prefix.length());
+                    const auto localizedRest = localizeEngineMessageInternal (rest, language, depth + 1);
+
+                    if (localizedRest == rest)
+                        continue;
+
+                    const auto localizedPrefix = detail::russianEnginePrefix (prefix);
+
+                    if (localizedPrefix.isNotEmpty())
+                        return localizedPrefix + localizedRest;
+                }
+            }
+
+            // 3) Templates: pick the most specific (longest literal segments).
             bool templateFound = false;
             int bestScore = -1;
             juce::String bestLocalized;
@@ -265,8 +321,13 @@ namespace rrs
                                            bestSourcePattern.names, bestCaptures,
                                            language, depth);
 
-            // 3) "where: reason" fallback: path/prefix stays verbatim, only a
-            //    known engine reason after ": " is localised.
+            // 4) "where: reason" fallback: path/prefix stays verbatim, only a
+            //    known engine reason after ": " is localised. A prefix that
+            //    already contains non-ASCII (Cyrillic) text was produced by an
+            //    earlier localisation pass, so the suffix is left alone to keep
+            //    the pass idempotent (e.g. `Could not create plugin: No such
+            //    track.` -> `Не удалось создать плагин: No such track.` must not
+            //    localise the `name` argument on a second call).
             if (depth < maxEngineMessageDepth)
             {
                 std::vector<int> separators;
@@ -282,6 +343,9 @@ namespace rrs
                     const auto suffix = canonicalEn.substring (pos + 2);
 
                     if (prefix.isEmpty() || suffix.isEmpty())
+                        continue;
+
+                    if (containsNonAscii (prefix))
                         continue;
 
                     const auto localizedSuffix = localizeEngineMessageInternal (suffix, language, depth + 1);

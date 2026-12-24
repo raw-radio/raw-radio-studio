@@ -33,6 +33,7 @@ namespace rrs
         ConcertRecordDialog (ConcertRecordSetup initialSetup,
                              juce::File parentDirectory,
                              std::function<void (const ConcertRecordSetup&, ConcertDialogAction)> onAccept);
+        ~ConcertRecordDialog() override;
 
         static void launch (juce::Component* owner,
                             ConcertRecordSetup setup,
@@ -42,6 +43,9 @@ namespace rrs
         void paint (juce::Graphics&) override;
         void resized() override;
         bool keyPressed (const juce::KeyPress&) override;
+
+        /** Test seam (P0.5b-3): the localised problems line. */
+        juce::String getErrorTextForTest() const { return errorLabel.getText(); }
 
     private:
         class RoleRow;

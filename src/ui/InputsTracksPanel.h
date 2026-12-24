@@ -148,6 +148,8 @@ namespace rrs
             a snapshot test can prove the bar is DRAWN at the level it holds. */
         void setMetersForcedForTest (bool shouldForce) { metersForcedForTest = shouldForce; }
         /** Test-only: are the two list viewports currently visible (collapsed hides them)? */
+        juce::String headerTextForTest() const { return header.getText(); }
+
         bool contentVisibleForTest() const
         {
             return inputsViewport.isVisible() && tracksViewport.isVisible();
