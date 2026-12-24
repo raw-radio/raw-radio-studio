@@ -33558,6 +33558,579 @@ TEST_CASE ("automation: lane curve math matches the engine bezier for every curv
 }
 
 //==============================================================================
+// P2-1e (FR-AUT-1/7): verification close-out — measured renders for the remaining
+// P2-1 curve targets (track volume, linked pair volume and pan), reopen/relocation
+// of all P2-1 curves and modes, the orphan scan on the master/pair trees, and the
+// mute/solo contract with curves (master pan, track volume).
+TEST_CASE ("automation: track volume and linked pair curves change the render (measured >= 1 dB RMS, P2-1e)")
+{
+    auto deltaDb = [] (double loud, double quiet)
+    {
+        REQUIRE (loud > 0.0);
+        REQUIRE (quiet > 0.0);
+        return 20.0 * std::log10 (loud / quiet);
+    };
+
+    auto renderRms = [] (Session& session, const juce::File& dest)
+    {
+        dest.deleteFile();
+
+        std::atomic<bool> finished { false };
+        bool succeeded = false;
+        juce::String renderError;
+
+        auto handle = WavExport::start (*session.getEdit(), dest,
+                                        [&] (bool success, juce::File, juce::String message)
+                                        {
+                                            succeeded = success;
+                                            renderError = message;
+                                            finished = true;
+                                        });
+
+        REQUIRE (handle != nullptr);
+
+        for (int i = 0; i < 400 && ! finished.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+
+        REQUIRE (finished.load());
+        INFO ("render error: " << renderError);
+        REQUIRE (succeeded);
+        return readWavRms (dest);
+    };
+
+    juce::String error;
+
+    // --- track volume: -12 dB curve vs 0 dB curve --------------------------------
+    {
+        auto dir = scratchDirectory ("automation-render-track-volume");
+
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (dir.getChildFile ("TrackVolumeRender.tracktionedit")));
+
+        auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+        REQUIRE (session.importAudioFile (tone));
+        const int audioTrack = session.getNumAudioTracks() - 1;
+
+        REQUIRE (session.setTrackAutomation (audioTrack, Session::AutomationParameter::Volume,
+                                             { { 0.0, -12.0f, 0.0f }, { 2.0, -12.0f, 0.0f } },
+                                             error));
+        const auto quiet = renderRms (session, dir.getChildFile ("track-quiet.wav"));
+
+        REQUIRE (session.setTrackAutomation (audioTrack, Session::AutomationParameter::Volume,
+                                             { { 0.0, 0.0f, 0.0f }, { 2.0, 0.0f, 0.0f } },
+                                             error));
+        const auto loud = renderRms (session, dir.getChildFile ("track-loud.wav"));
+
+        const auto delta = deltaDb (loud, quiet);
+        INFO ("track volume RMS " << loud << " vs " << quiet << " (delta " << delta << " dB)");
+        CHECK (delta > 1.0);
+        CHECK (delta == doctest::Approx (12.0).epsilon (0.15));
+
+        session.close();
+        dir.deleteRecursively();
+    }
+
+    // --- linked pair: one volume curve on both members, one pan shift ------------
+    {
+        auto dir = scratchDirectory ("automation-render-pair");
+        ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+
+        // Distinct member levels make a pan shift show up in the summed RMS (equal
+        // in-phase sines at 0.1 / 0.03: a ±1 shift differs by ~1.8 dB).
+        const auto tracksDir = dir.getChildFile ("raw").getChildFile ("tracks");
+        REQUIRE (writeSineWav (tracksDir.getChildFile ("01_room_l.wav"), 48000.0, 0.4, 0.1f,
+                               220.0, 1)
+                     .existsAsFile());
+        REQUIRE (writeSineWav (tracksDir.getChildFile ("02_room_r.wav"), 48000.0, 0.4, 0.03f,
+                               220.0, 1)
+                     .existsAsFile());
+
+        const auto loaded = StudioProject::load (dir);
+        REQUIRE (loaded.success);
+
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getNumAudioTracks() == 2);
+        REQUIRE (session.getLinkGroups().size() == 1);
+
+        REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Volume,
+                                            { { 0.0, -12.0f, 0.0f }, { 2.0, -12.0f, 0.0f } },
+                                            error));
+        const auto quiet = renderRms (session, dir.getChildFile ("pair-quiet.wav"));
+
+        REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Volume,
+                                            { { 0.0, 0.0f, 0.0f }, { 2.0, 0.0f, 0.0f } },
+                                            error));
+        const auto loud = renderRms (session, dir.getChildFile ("pair-loud.wav"));
+
+        const auto volumeDelta = deltaDb (loud, quiet);
+        INFO ("pair volume RMS " << loud << " vs " << quiet << " (delta " << volumeDelta
+                                 << " dB)");
+        CHECK (volumeDelta > 1.0);
+
+        REQUIRE (session.clearPairAutomation (0, Session::AutomationParameter::Volume, error));
+        REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
+                                            { { 0.0, -1.0f, 0.0f }, { 2.0, -1.0f, 0.0f } },
+                                            error));
+        const auto left = renderRms (session, dir.getChildFile ("pair-left.wav"));
+
+        REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
+                                            { { 0.0, 1.0f, 0.0f }, { 2.0, 1.0f, 0.0f } },
+                                            error));
+        const auto right = renderRms (session, dir.getChildFile ("pair-right.wav"));
+
+        const auto panDelta = deltaDb (left, right);
+        INFO ("pair pan RMS " << left << " vs " << right << " (delta " << panDelta << " dB)");
+        CHECK (panDelta > 1.0);
+
+        session.close();
+        dir.deleteRecursively();
+    }
+}
+
+// FR-AUT-7 close-out: every P2-1 curve target (track volume/pan, pair volume/pan,
+// master volume/pan) and the per-target modes survive save -> reopen and a moved
+// session directory (the original directory is removed before opening the copy so
+// nothing can resolve through the old path); a change after relocation also
+// survives the next reopen.
+TEST_CASE ("automation: curves and modes survive reopen and a moved session directory (FR-AUT-7, P2-1e)")
+{
+    auto dir = scratchDirectory ("automation-reopen-relocation");
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r", "vocal" }, "", true);
+
+    juce::String error;
+
+    auto verify = [&] (const juce::String& stage, Session& session, const juce::String& pairId)
+    {
+        INFO (stage.toStdString());
+        REQUIRE (session.getNumAudioTracks() == 3);
+        REQUIRE (session.getLinkGroups().size() == 1);
+        CHECK (session.getLinkGroups()[0].id == pairId);
+        CHECK (session.getLinkGroups()[0].trackIndices == juce::Array<int> { 0, 1 });
+        CHECK (session.getIgnoredOrphanAutomationCount() == 0);
+
+        for (int track = 0; track < 3; ++track)
+        {
+            const auto clips = session.getClips (track);
+            REQUIRE (clips.size() == 1);
+            CHECK (clips[0].sourceFile.existsAsFile());
+        }
+
+        // vocal (non-pair) track curves
+        const auto vocalVol = session.getTrackAutomation (2, Session::AutomationParameter::Volume);
+        REQUIRE (vocalVol.size() == 2);
+        CHECK (vocalVol[0].timeSeconds == doctest::Approx (0.0));
+        CHECK (vocalVol[0].value == doctest::Approx (-6.0f).epsilon (0.01));
+        CHECK (vocalVol[1].timeSeconds == doctest::Approx (1.5));
+        CHECK (vocalVol[1].value == doctest::Approx (0.0f).epsilon (0.01));
+        CHECK (vocalVol[1].curve == doctest::Approx (0.25f).epsilon (0.001));
+
+        const auto vocalPan = session.getTrackAutomation (2, Session::AutomationParameter::Pan);
+        REQUIRE (vocalPan.size() == 2);
+        CHECK (vocalPan[0].value == doctest::Approx (-0.4f).epsilon (0.001));
+        CHECK (vocalPan[1].timeSeconds == doctest::Approx (2.0));
+        CHECK (vocalPan[1].value == doctest::Approx (0.6f).epsilon (0.001));
+        CHECK (vocalPan[1].curve == doctest::Approx (-0.25f).epsilon (0.001));
+
+        // pair curves: one canonical curve, expanded on both members
+        const auto pairVol = session.getPairAutomation (0, Session::AutomationParameter::Volume);
+        REQUIRE (pairVol.size() == 2);
+        CHECK (pairVol[0].value == doctest::Approx (-3.0f).epsilon (0.01));
+        CHECK (pairVol[1].value == doctest::Approx (3.0f).epsilon (0.01));
+        CHECK (pairVol[1].curve == doctest::Approx (0.5f).epsilon (0.001));
+
+        for (const int member : { 0, 1 })
+        {
+            const auto memberVol = session.getTrackAutomation (member,
+                                                              Session::AutomationParameter::Volume);
+            REQUIRE (memberVol.size() == 2);
+            CHECK (memberVol[0].value == doctest::Approx (-3.0f).epsilon (0.01));
+        }
+
+        const auto pairPan = session.getPairAutomation (0, Session::AutomationParameter::Pan);
+        REQUIRE (pairPan.size() == 2);
+        CHECK (pairPan[0].value == doctest::Approx (0.25f).epsilon (0.001));
+        CHECK (pairPan[1].timeSeconds == doctest::Approx (1.0));
+        CHECK (pairPan[1].value == doctest::Approx (-0.5f).epsilon (0.001));
+
+        // master curves
+        const auto masterVol = session.getMasterAutomation (Session::AutomationParameter::Volume);
+        REQUIRE (masterVol.size() == 2);
+        CHECK (masterVol[0].value == doctest::Approx (-9.0f).epsilon (0.01));
+        CHECK (masterVol[1].value == doctest::Approx (-3.0f).epsilon (0.01));
+        CHECK (masterVol[1].curve == doctest::Approx (0.5f).epsilon (0.001));
+
+        const auto masterPan = session.getMasterAutomation (Session::AutomationParameter::Pan);
+        REQUIRE (masterPan.size() == 2);
+        CHECK (masterPan[0].value == doctest::Approx (0.3f).epsilon (0.001));
+        CHECK (masterPan[1].value == doctest::Approx (-0.2f).epsilon (0.001));
+        CHECK (masterPan[1].curve == doctest::Approx (-0.5f).epsilon (0.001));
+
+        // modes (per track / master) survive too
+        CHECK (session.getAutomationMode (2) == Session::AutomationMode::touch);
+        CHECK (session.getMasterAutomationMode() == Session::AutomationMode::latch);
+    };
+
+    const auto initialLoaded = StudioProject::load (dir);
+    REQUIRE (initialLoaded.success);
+
+    AudioEngine audio (false);
+    juce::String pairId;
+
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*initialLoaded.project));
+        REQUIRE (session.getNumAudioTracks() == 3);
+        REQUIRE (session.getLinkGroups().size() == 1);
+        pairId = session.getLinkGroups()[0].id;
+
+        REQUIRE (session.setTrackAutomation (2, Session::AutomationParameter::Volume,
+                                             { { 0.0, -6.0f, 0.0f }, { 1.5, 0.0f, 0.25f } },
+                                             error));
+        REQUIRE (session.setTrackAutomation (2, Session::AutomationParameter::Pan,
+                                             { { 0.0, -0.4f, 0.0f }, { 2.0, 0.6f, -0.25f } },
+                                             error));
+        REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Volume,
+                                            { { 0.0, -3.0f, 0.0f }, { 1.0, 3.0f, 0.5f } },
+                                            error));
+        REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
+                                            { { 0.0, 0.25f, 0.0f }, { 1.0, -0.5f, 0.0f } },
+                                            error));
+        REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Volume,
+                                              { { 0.0, -9.0f, 0.0f }, { 1.0, -3.0f, 0.5f } },
+                                              error));
+        REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Pan,
+                                              { { 0.0, 0.3f, 0.0f }, { 2.0, -0.2f, -0.5f } },
+                                              error));
+        REQUIRE (session.setAutomationMode (2, Session::AutomationMode::touch, error));
+        REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::latch, error));
+        REQUIRE (session.save());
+
+        // FR-AUT-7: no second copy of the curves in the studio sidecar (the
+        // sourceRoot path contains "automation", so match the curve fields).
+        const auto notes = session.getStudioDirectory().getChildFile ("notes.json")
+                               .loadFileAsString();
+        CHECK_FALSE (notes.containsIgnoreCase ("panAutomation"));
+        CHECK_FALSE (notes.containsIgnoreCase ("masterAutomation"));
+        CHECK_FALSE (notes.containsIgnoreCase ("pairAutomation"));
+        CHECK_FALSE (notes.containsIgnoreCase ("AUTOMATIONCURVE"));
+        CHECK_FALSE (notes.containsIgnoreCase ("automationMode"));
+
+        session.close();
+    }
+
+    // Reopen in place.
+    {
+        const auto loaded = StudioProject::load (dir);
+        REQUIRE (loaded.success);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        verify ("reopen in place", session, pairId);
+        session.close();
+    }
+
+    // Relocation: copy the whole project directory, delete the original, open the copy.
+    auto relocated = scratchDirectory ("automation-relocated");
+    dir.copyDirectoryTo (relocated);
+    dir.deleteRecursively();
+
+    {
+        const auto movedLoaded = StudioProject::load (relocated);
+        REQUIRE (movedLoaded.success);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*movedLoaded.project));
+        verify ("relocated open", session, pairId);
+
+        // Change after relocation -> save -> reopen again.
+        REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Pan,
+                                              { { 0.0, -0.6f, 0.0f }, { 1.0, 0.6f, 0.5f } },
+                                              error));
+        REQUIRE (session.setAutomationMode (2, Session::AutomationMode::write, error));
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        const auto finalLoaded = StudioProject::load (relocated);
+        REQUIRE (finalLoaded.success);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*finalLoaded.project));
+        CHECK (session.getAutomationMode (2) == Session::AutomationMode::write);
+        CHECK (session.getMasterAutomationMode() == Session::AutomationMode::latch);
+        const auto masterPan = session.getMasterAutomation (Session::AutomationParameter::Pan);
+        REQUIRE (masterPan.size() == 2);
+        CHECK (masterPan[0].value == doctest::Approx (-0.6f).epsilon (0.001));
+        CHECK (masterPan[1].value == doctest::Approx (0.6f).epsilon (0.001));
+        CHECK (masterPan[1].curve == doctest::Approx (0.5f).epsilon (0.001));
+        CHECK (session.getPairAutomation (0, Session::AutomationParameter::Volume).size() == 2);
+        CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan).size() == 2);
+        CHECK (session.getTrackAutomation (2, Session::AutomationParameter::Volume).size() == 2);
+        CHECK (session.getIgnoredOrphanAutomationCount() == 0);
+        session.close();
+    }
+
+    relocated.deleteRecursively();
+}
+
+// FR-AUT-7: the orphan scan covers the master plugin tree and a linked-pair member
+// as well; the ghosts are reported, ignored, counted and preserved, while the valid
+// pair and master curves stay intact.
+TEST_CASE ("automation: orphan curves on the master and a linked pair still open, warn and are preserved (FR-AUT-7, P2-1e)")
+{
+    auto dir = scratchDirectory ("automation-orphan-master-pair");
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+
+    auto addGhost = [] (juce::ValueTree& state, const juce::String& paramId, double t, double v)
+    {
+        juce::ValueTree ghost (te::IDs::AUTOMATIONCURVE);
+        ghost.setProperty (te::IDs::paramID, paramId, nullptr);
+        juce::ValueTree point (te::IDs::POINT);
+        point.setProperty (te::IDs::t, t, nullptr);
+        point.setProperty (te::IDs::v, v, nullptr);
+        point.setProperty (te::IDs::c, 0.0, nullptr);
+        ghost.addChild (point, -1, nullptr);
+        state.addChild (ghost, -1, nullptr);
+    };
+
+    juce::String error;
+
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getLinkGroups().size() == 1);
+
+        REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Volume,
+                                            { { 0.0, -3.0f, 0.0f }, { 1.0, 0.0f, 0.0f } },
+                                            error));
+        REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Pan,
+                                              { { 0.0, 0.25f, 0.0f } }, error));
+
+        auto* memberTrack = session.getTrack (0);
+        REQUIRE (memberTrack != nullptr);
+        auto* memberVolume = memberTrack->getVolumePlugin();
+        REQUIRE (memberVolume != nullptr);
+        addGhost (memberVolume->state, "pairGhost", 0.0, 0.5);
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+
+        {
+            auto masterVolume = edit->getMasterVolumePlugin();
+            REQUIRE (masterVolume != nullptr);
+            addGhost (masterVolume->state, "masterGhost", 0.0, 0.5);
+        }
+
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto warnings = session.getStudioWarnings().joinIntoString ("\n");
+        INFO (warnings.toStdString());
+        CHECK (warnings.contains (
+            "ignored orphan automation curve for missing parameter 'pairGhost'"));
+        CHECK (warnings.contains (
+            "ignored orphan automation curve for missing parameter 'masterGhost'"));
+        CHECK (session.getIgnoredOrphanAutomationCount() == 2);
+        CHECK_FALSE (warnings.contains ("missing parameter 'volume'"));
+        CHECK_FALSE (warnings.contains ("missing parameter 'pan'"));
+
+        // The valid curves survive (pair volume on both members, master pan).
+        CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).size() == 2);
+        CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Volume).size() == 2);
+        CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).size() == 1);
+
+        // Save keeps the orphans in the Edit (never deleted).
+        REQUIRE (session.save());
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+        bool masterGhostPresent = false;
+
+        {
+            auto masterVolume = edit->getMasterVolumePlugin();
+            REQUIRE (masterVolume != nullptr);
+
+            for (int i = 0; i < masterVolume->state.getNumChildren(); ++i)
+            {
+                const auto child = masterVolume->state.getChild (i);
+
+                if (child.hasType (te::IDs::AUTOMATIONCURVE)
+                    && child.getProperty (te::IDs::paramID).toString() == "masterGhost")
+                    masterGhostPresent = true;
+            }
+        }
+
+        CHECK (masterGhostPresent);
+        session.close();
+    }
+
+    dir.deleteRecursively();
+}
+
+// FR-AUT-7 / master mute contract with the pan curve (the volume curve case is the
+// P2-1a test): the mute node still silences the master output while a master pan
+// curve is active, and the curve is untouched by mute/unmute.
+TEST_CASE ("automation: master mute silences the render with a master pan curve (P2-1e)")
+{
+    auto dir = scratchDirectory ("automation-master-mute-pan");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MasterMutePan.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    REQUIRE (session.importAudioFile (tone));
+
+    juce::String error;
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Pan,
+                                          { { 0.0, -0.8f, 0.0f }, { 2.0, -0.8f, 0.0f } },
+                                          error));
+
+    auto renderPeak = [&] (const juce::String& name)
+    {
+        auto dest = dir.getChildFile (name);
+        dest.deleteFile();
+
+        std::atomic<bool> finished { false };
+        bool succeeded = false;
+        juce::String renderError;
+
+        auto handle = WavExport::start (*session.getEdit(), dest,
+                                        [&] (bool success, juce::File, juce::String message)
+                                        {
+                                            succeeded = success;
+                                            renderError = message;
+                                            finished = true;
+                                        });
+
+        REQUIRE (handle != nullptr);
+
+        for (int i = 0; i < 400 && ! finished.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+
+        REQUIRE (finished.load());
+        INFO ("render error: " << renderError);
+        REQUIRE (succeeded);
+        return readWavPeak (dest);
+    };
+
+    const auto audible = renderPeak ("pan-audible.wav");
+    INFO ("master pan audible peak " << audible);
+    REQUIRE (audible > 0.1f);
+
+    REQUIRE (session.setMasterMute (true));
+    CHECK (session.isMasterMuted());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).size() == 2);
+
+    const auto muted = renderPeak ("pan-muted.wav");
+    INFO ("master pan muted peak " << muted);
+    CHECK (muted < 0.001f);
+
+    REQUIRE (session.setMasterMute (false));
+    CHECK_FALSE (session.isMasterMuted());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).size() == 2);
+
+    const auto unmuted = renderPeak ("pan-unmuted.wav");
+    INFO ("master pan unmuted peak " << unmuted);
+    CHECK (unmuted > 0.1f);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+// Checklist [1a] mute/solo vs curves: explicit mute still silences a track that has
+// a volume curve (the curve is not deleted or rewritten), and solo changes neither
+// the curve nor the explicit mute flag.
+TEST_CASE ("automation: a muted track renders silent with a volume curve and solo keeps the curve (P2-1e)")
+{
+    auto dir = scratchDirectory ("automation-track-mute-solo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("TrackMuteCurve.tracktionedit")));
+
+    auto toneA = writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.5, 0.5f, 440.0);
+    auto toneB = writeSineWav (dir.getChildFile ("b.wav"), 48000.0, 0.5, 0.05f, 880.0);
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+    const int trackA = session.getNumAudioTracks() - 2;
+    const int trackB = session.getNumAudioTracks() - 1;
+    REQUIRE (trackA >= 0);
+    REQUIRE (trackB > trackA);
+    REQUIRE (session.getClips (trackA).size() == 1);
+    REQUIRE (session.getClips (trackB).size() == 1);
+
+    juce::String error;
+    REQUIRE (session.setTrackAutomation (trackA, Session::AutomationParameter::Volume,
+                                         { { 0.0, 0.0f, 0.0f }, { 2.0, 0.0f, 0.0f } }, error));
+
+    auto renderRms = [&] (const juce::String& name)
+    {
+        auto dest = dir.getChildFile (name);
+        dest.deleteFile();
+
+        std::atomic<bool> finished { false };
+        bool succeeded = false;
+        juce::String renderError;
+
+        auto handle = WavExport::start (*session.getEdit(), dest,
+                                        [&] (bool success, juce::File, juce::String message)
+                                        {
+                                            succeeded = success;
+                                            renderError = message;
+                                            finished = true;
+                                        });
+
+        REQUIRE (handle != nullptr);
+
+        for (int i = 0; i < 400 && ! finished.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+
+        REQUIRE (finished.load());
+        INFO ("render error: " << renderError);
+        REQUIRE (succeeded);
+        return readWavRms (dest);
+    };
+
+    const auto baseline = renderRms ("baseline.wav");
+    INFO ("baseline RMS " << baseline);
+    REQUIRE (baseline > 0.1);
+
+    REQUIRE (session.setTrackMute (trackA, true));
+    CHECK (session.isTrackMuted (trackA));
+    CHECK (session.getTrackAutomation (trackA, Session::AutomationParameter::Volume).size() == 2);
+
+    const auto muted = renderRms ("muted.wav");
+    INFO ("muted RMS " << muted);
+    // Only the quiet 0.05-amplitude track remains (+ ~20 dB down).
+    CHECK (20.0 * std::log10 (baseline / juce::jmax (1.0e-9, muted)) > 10.0);
+
+    REQUIRE (session.setTrackMute (trackA, false));
+    REQUIRE (session.setTrackSolo (trackB, true));
+    CHECK (session.isTrackSolo (trackB));
+    CHECK_FALSE (session.isTrackMuted (trackA));   // solo-derived mute is not explicit
+    CHECK (session.getTrackAutomation (trackA, Session::AutomationParameter::Volume).size() == 2);
+    REQUIRE (session.setTrackSolo (trackB, false));
+
+    const auto restored = renderRms ("restored.wav");
+    INFO ("restored RMS " << restored);
+    CHECK (restored == doctest::Approx (baseline).epsilon (0.01));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
 // P2-2a (FR-AUT-8 phase 2): plugin parameter automation core — built-in and
 // hosted external EFFECTS on tracks (including return/bus tracks) and the master
 // chain, addressed in NORMALISED 0..1 units; clip plugins, instruments and the
