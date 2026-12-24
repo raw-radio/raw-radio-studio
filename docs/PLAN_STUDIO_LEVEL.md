@@ -5,8 +5,11 @@
 > docs-пакетом (1.18.0): **FR-CAP-28** (Open, concert-prep), **FR-MX-9** (фейдеры 0.1 дБ,
 > concert-prep), **FR-MM-17** (стерео-спред/ширина + свои плагины, P5), уточнения NG9/FR-MM-2/
 > FR-MM-15 и **D34**; FR-CAP-28 / FR-MX-9 / FR-MET-1 — **delivered** merge `4f71621` (concert-prep);
-> FR-MM-17 / D34 — backlog P5.
-> **Дата:** 2026-12-24 (обновлено: **P2-1e verification/добор тестов — доставлено merge `fdf16e6`**
+> FR-MM-17 / D34 — **P5-0 docs доставлено** (ADR 0006 Accepted, `MONO_CHECK.md`, `MANUAL_TEST_P5.md`;
+> P5-1..P5-4 pending).
+> **Дата:** 2026-12-24 (обновлено: **P5-0 docs — доставлено (docs-only: ADR 0006 Accepted —
+> `docs/adr/0006-stereo-spread-and-own-plugins.md`, `docs/MONO_CHECK.md`, `docs/MANUAL_TEST_P5.md`,
+> `STUDIO_SPEC.md` 1.35.0; код P5-1..P5-4 pending)**; ранее — **P2-1e verification/добор тестов — доставлено merge `fdf16e6`**
 > (ветка `feat/p2-1e-verification` от `main` `762f4da`: `e9672f3` + фикс `2c9a180`; только
 > `tests/test_integration.cpp`, +655; ревью `approve with comments` на `e9672f3`; ASan-гейт на
 > `2c9a180` 12/12 `521.51 s`; unit 271 / 193 303; новые P2-1e 5/5 (262 assertions),
@@ -130,7 +133,8 @@ R6/A-B/живые метры и путь к −13.5 LUFS. Отдельным ш�
   внешние VST3/LV2/AU (лимитер — библиотечный/движковый, не свой алгоритм). **Уточнено 2026-12-19
   (решение владельца, D34):** **свои плагины** (например, Haas/doubler/стерео-widener) —
   отдельные плагин-проекты (свой репозиторий/лицензия, VST3/AU/LV2), хостятся студией тем же
-  публичным путём, что и сторонние, и **не бандлятся** (NFR-L-5); ADR 0006 — планируется с P5.
+  публичным путём, что и сторонние, и **не бандлятся** (NFR-L-5); ADR 0006 — **Accepted**
+  (2026-12-24, `docs/adr/0006-stereo-spread-and-own-plugins.md`).
 - **`persist=false` = ни одной записи:** никакой `save()`, ни структурный шаг, ни `setMixScene`.
 - **Undo:** одно пользовательское действие = одна `UndoManager`-транзакция (где возможно; для
   структурных сцен — см. P1-3, задокументированная политика).
@@ -1395,16 +1399,34 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ## 5.5 Пакет P5 — стерео-спред/ширина (Haas / doubler / widener) и внешние/свои плагины (backlog)
 
-> **Статус (2026-12-24): P5-0.1 scout — сделано (docs-only):** `docs/PLUGIN_SET.md` §4 заполнен
-> кандидатами, проверенными по докам/пакетам (x42-limiter / dpl.lv2 v0.7.3, LSP Limiter 1.2.38,
-> LoudMax v1.47, baseline AuPeakLimiter; отклонённые + юр. заметки; on-site — pending); **LV2
-> включён по умолчанию** (факт исправлен в доках). **Следующий шаг — P5-1** (on-site проверка:
-> state ≤ 2 MiB, скан/загрузка, рендер −13.5/TP, mono) → **P5-3** интеграция; ADR 0006 planned.
-> Ранее (2026-12-19): backlog / planned — после основных работ** (P3, concert-prep, P2,
+> **Статус (2026-12-24): P5-0 docs — доставлено (docs-only, кода нет):**
+> - **P5-0.1 scout — сделано:** `docs/PLUGIN_SET.md` §4 заполнен кандидатами, проверенными по
+>   докам/пакетам (x42-limiter / dpl.lv2 v0.7.3, LSP Limiter 1.2.38, LoudMax v1.47, baseline
+>   AuPeakLimiter; отклонённые + юр. заметки; on-site — pending); **LV2 включён по умолчанию**
+>   (факт исправлен в доках).
+> - **P5-0.2 ADR 0006 — done (Accepted):** [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)
+>   — уточнение NG9/FR-MM-2 и D34/FR-MM-17; свой плагин — отдельный репозиторий (имя-дефолт
+>   `raw-radio/raw-radio-studio-stereo`, AGPLv3, JUCE 9.0.3 + CMake, VST3 macOS arm64 + Linux
+>   x86_64, AU macOS; LV2 не экспортируется), `NOTICE`/`LICENSES`/`DEPENDENCIES` студии не
+>   меняются (не бандлится).
+> - **P5-0.3 mono-check spec — done:** [`MONO_CHECK.md`](MONO_CHECK.md) — измерение движковым
+>   `te::LoudnessMeter` на свёрнутом моно `0.5*(L+R)`; аддитивные поля `monoSumIntegratedLufs`,
+>   `monoSumTruePeakDb`, `deltaStereoMonoLu` в `--measure` JSON и `.report.json` `measured`;
+>   CLI/отчёт в v1 (UI-контрол не делается); порог — ориентир, не авто-гейт.
+> - **P5-0.4 manual skeleton — done:** [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) (разделы
+>   `[5-0]`–`[5-4]` — заготовки, пока не выполнять как принятые).
+> - Спека — `STUDIO_SPEC.md` **1.35.0** (delivery note P5-0 docs); статусы — `EPIC9_GAPS.md`
+>   §5.6, `HANDOFF_MIX_MASTERING.md` §7.32.
+>
+> **Следующий шаг — P5-3.1** (моно-проверка в `WavExport::Measurements`/`--measure`/`measured` +
+> unit/integration, контракт `MONO_CHECK.md`) / **P5-1** (on-site проверка кандидатов
+> `PLUGIN_SET.md` §4: state ≤ 2 MiB, скан/загрузка, рендер −13.5/TP, mono; имена не утверждать
+> без проверки) → **P5-2** (свой плагин, отдельный репозиторий) → **P5-4** приёмка.
+> **Ранее (2026-12-19):** backlog / planned — после основных работ (P3, concert-prep, P2,
 > P4, P0.5b, пакет R). **Решение владельца 2026-12-19:** использовать **и внешние, и разрабатывать
 > свои плагины**; требование **FR-MM-17**, решение **D34**, уточнение **NG9 / FR-MM-2** и
-> расширение **FR-MM-15** — в `STUDIO_SPEC.md` (1.18.0); **ADR 0006** — планируется вместе с
-> этим пакетом (в отдельном репозитории плагина — свой NOTICE/лицензия). **Ничего не обещать
+> расширение **FR-MM-15** — в `STUDIO_SPEC.md` (1.18.0); ADR 0006 записан 2026-12-24 (в
+> отдельном репозитории плагина — свой NOTICE/лицензия). **Ничего не обещать
 > про split-плагины на концертной сессии:** один клип на канал и число треков = каналам —
 > контракт сессии; multi-clip (P1-1) частично закрыл remap/verify, но это не цель P5.
 
@@ -1525,7 +1547,7 @@ mono-safe).
 | 8.5 | **concert-prep**: Open (FR-CAP-28), фейдеры 0.1 дБ (FR-MX-9), моно-VU (FR-MET-1) | **P1** (вечер 2026-12-19 — новый концерт) | `main` `76cbf02` (P3 полностью закрыт) | M | **доставлено merge `4f71621`** (`d390741` + фикс `2caa5d0`, `approve` на `2caa5d0`); гейт 2 на `2caa5d0`: Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`); локально fast-set 3/3, unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172, `add_test`=12; ревьюер `concert Open*` 4/4 (76); **установлено devops (2026-12-19):** dmg `da877660…` (14 921 825 B), бинарь `1538df7d…` (32 201 984 B), `installed — awaiting owner acceptance` (GUI не запускался); rollback `…20261219T111459Z/` (бинарь `6d22210f…`, расхождение с ранее задокументированной `9ba8bdde…`); чек-лист `MANUAL_TEST_CONCERT_PREP.md`; open follow-up'ы — `EPIC9_GAPS.md` §5.4w |
 | 8.6 | **concert-retake-collapse**: retake финализированного тейка (FR-CAP-29), сворачивание Inputs/Tracks (FR-MX-10) | **P1** (концерт 2026-12-19 вечера) | `main` `061a89e` (ветка `be13c87` от `f616862`) | M | **доставлено merge `061a89e`** (ревью `approve with comments` на `be13c87`, блокеров нет); гейт 2 на `be13c87`: Release 12/12 (`350.12 s`) + ASan 12/12 (`397.84 s`); локально fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test=12`; integration на 105: `concert retake*` 2/89, `Inputs/Tracks panel: manual collapse*` 1/13; **dmg/установка — DONE (devops 2026-12-19):** dmg `134cceae…`, бинарь `4ce12769…`, installed — awaiting owner acceptance; чек-лист `MANUAL_TEST_CONCERT_PREP.md` §3a; open follow-ups — `EPIC9_GAPS.md` §5.4x |
 | 1 | **Recorder reliability hotfix**: prealloc delta (FR-CAP-30) + stopped-channel guard (FR-CAP-31) | **P0** (после концерта 19–20.12.2026, **до P2**) | main `2fa9068` (инцидент 2026-12-19) | M | **доставлено merge `5bec73a`; установлено devops 2026-12-20** (`d1a2588` + фикс `6de3bc3`; дельта-ревью `approve with comments` на `6de3bc3`, блокеров/мажоров нет); гейт 2 на `6de3bc3`: Release 12/12 (`352.61 s`) + ASan 12/12 (`401.86 s`); локально unit 227 / 83 921, channel-lock 108/108, panel 29/29, Mac fast-set 3/3, `--i18n` OK, `add_test=12`; **dmg/установка — DONE (devops, 2026-12-20): dmg `76a148de…`, бинарь `f1a69853…`**; факты — `EPIC9_GAPS.md` §5.4y, план — §2b; приёмка — `MANUAL_TEST_CONCERT_PREP.md` §6 |
-| 9 | **P5** стерео-спред/ширина (Haas/doubler/widener) + внешние/свои плагины | backlog | P3-1/P3-2 (есть), P2-2 (пер-секционно — позже), FR-MM-15 | L/XL | **backlog**, решение владельца 2026-12-19 (D34, FR-MM-17, NG9 уточнён, ADR 0006 planned) — после основных работ |
+| 9 | **P5** стерео-спред/ширина (Haas/doubler/widener) + внешние/свои плагины | после P4/P0.5b | P3-1/P3-2 (есть), P2-2 (пер-секционно — позже), FR-MM-15 | L/XL | **P5-0 docs доставлено (2026-12-24, docs-only):** ADR 0006 Accepted, `MONO_CHECK.md` (P5-3.1 spec), `MANUAL_TEST_P5.md`, `STUDIO_SPEC.md` 1.35.0; **P5-1/P5-2/P5-3/P5-4 pending** — next P5-3.1 / P5-1; решение владельца 2026-12-19 (D34, FR-MM-17, NG9 уточнён) |
 
 **Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); P0.5 (EN/RU) — отдельный малый
 релиз сразу после P0, до P1/P3 (доставлено `c8c35b7`, 2026-12-18); 0.1.5 — P1-1/P1-2; 0.2.0 — P1-3…P1-5 (появление v3); далее
@@ -1623,8 +1645,9 @@ dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.t
 15. **P5 — стерео-спред и свои плагины (D34/FR-MM-17):** конкретный внешний кандидат **не
     выбран** — проверять лицензию, arm64, формат (VST3/AU/LV2), state ≤ 2 MiB и моно-совместимость
     перед рекомендацией; репозиторий/лицензия/название своего плагина — решение при старте P5;
-    ADR 0006 (уточнение NG9/FR-MM-2) — написать и принять до кода; не обещать пер-секционное
-    применение до P2-2 и split-плагины на концертной сессии.
+    **ADR 0006 (уточнение NG9/FR-MM-2, D34/FR-MM-17) — Accepted 2026-12-24**; **MONO_CHECK.md**
+    (контракт моно-измерения, P5-3.1) — готов; не обещать пер-секционное применение до P2-2 и
+    split-плагины на концертной сессии.
 
 ## 10. Вне scope
 

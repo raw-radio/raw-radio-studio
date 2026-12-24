@@ -2,15 +2,30 @@
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.29, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z9`, `§5.6`);
+§7.7–§7.32, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z10`, `§5.6`);
 план — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §2, §2b, §4, §3, §5); канон
-требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.34.0; P2-1 1a `f95bbd2` — 1d `f52f156`, **1e
-`fdf16e6`**, P2-2a `a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2 dedup
-`0c91e0c`, P4-1 `efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c `922a110`,
-P4-4 `804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`; FR-MM-15 — partial, кандидаты
-`PLUGIN_SET.md` §4, on-site pending).
+требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.35.0**; P5-0 docs — ADR 0006 Accepted,
+`MONO_CHECK.md`, `MANUAL_TEST_P5.md`; P2-1 1a `f95bbd2` — 1d `f52f156`, **1e `fdf16e6`**,
+P2-2a `a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2 dedup `0c91e0c`,
+P4-1 `efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c `922a110`, P4-4
+`804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`; FR-MM-15 — partial, кандидаты
+`PLUGIN_SET.md` §4 по докам/пакетам, on-site pending; **P5-1..P5-4 pending**).
 
-## 0. Снимок 2026-12-24 — P2-1e verification доставлено; P2-1 (1a–1e) и P4 в коде; PLUGIN_SET кандидаты
+## 0. Снимок 2026-12-24 — P5-0 docs (ADR 0006, MONO_CHECK, MANUAL_TEST_P5); P5-1..P5-4 pending
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `dd7ec50`** (`docs: FR-MM-15 curated candidates and LV2 default fact`) + текущий P5-0 docs commit (локальный, не запушен; `docs: P5-0 — ADR 0006, mono-check spec and P5 manual skeleton`). Ранее: P2-1e `fdf16e6`, P4-4 `804fac8`, P4-3c `922a110`, P4-3b `bf40b03`, P4-3a `d94d6c8`, P4-2 `36f2f9a`, P4-1 `efd5a36`, P4-3, P2, P3, recorder hotfix `5bec73a` |
+| Что доставлено (P5-0, docs-only) | **ADR 0006 Accepted** — `docs/adr/0006-stereo-spread-and-own-plugins.md` (D34/FR-MM-17/NG9/FR-MM-2/NFR-L-5; свой плагин — отдельный репозиторий, имя-дефолт `raw-radio/raw-radio-studio-stereo`, AGPLv3, JUCE 9.0.3 + CMake, VST3 macOS arm64 + Linux x86_64, AU macOS, LV2 не экспортируется; `NOTICE`/`LICENSES`/`DEPENDENCIES` студии не меняются); **`docs/MONO_CHECK.md`** (P5-3.1 контракт: измерение движковым `te::LoudnessMeter` на `0.5*(L+R)`, аддитивные `monoSumIntegratedLufs`/`monoSumTruePeakDb`/`deltaStereoMonoLu` в `--measure` JSON и `.report.json` `measured`; CLI/отчёт v1, UI-контрола нет; порог — ориентир, не авто-гейт); **`docs/MANUAL_TEST_P5.md`** (скелет `[5-0]`–`[5-4]`); строка `0006` в `docs/adr/README.md` — Accepted |
+| Статусы/спека | `STUDIO_SPEC.md` **1.35.0** (delivery note P5-0 docs; NG9/FR-MM-2/FR-MM-15/FR-MM-17/D34 — ADR 0006 Accepted, MONO_CHECK; changelog `[1.35.0]`); `PLAN_STUDIO_LEVEL.md` §5.5 (P5-0.1 scout / P5-0.2 ADR / P5-0.3 mono spec / P5-0.4 manual skeleton — done; next P5-3.1/P5-1; §9 таблица/риск 15); `EPIC9_GAPS.md` §5.3/§5.6 (FR-MM-15/FR-MM-17/NG9; P5-0 done; P5-1..4 pending); `HANDOFF_MIX_MASTERING.md` §7.32/§11; `PLUGIN_SET.md` §4.2 (кандидаты ширины TBD); `MIXING_GUIDE.md` §6.1; `docs/README.md` |
+| Кода нет | P5-0 — только `docs/`; `src/`, `tests/`, `CMakeLists.txt`, `NOTICE`/`LICENSES`/`DEPENDENCIES` не менялись; гейты/ревью для docs-only не требовались; `git diff --check` — чисто |
+| Очередь | **P5-3.1** моно-проверка (код по `MONO_CHECK.md`: `Measurements`/`--measure`/`measured` + unit/integration, `add_test=12` не растёт) / **P5-1** on-site проверка кандидатов `PLUGIN_SET.md` §4 (state ≤ 2 MiB, скан/загрузка, рендер −13.5/TP, mono; имена не утверждать без проверки) → **P5-2** свой плагин (отдельный репозиторий; remote создаёт владелец) → **P5-4** приёмка → P0.5b → пакет R → агент; ручная приёмка P2/P4 у владельца (`MANUAL_TEST_P2.md`, `MANUAL_TEST_P4.md`); фикс macOS-раннера — отдельной строкой |
+| Приёмка | **ручная приёмка P2/P4** на установленной `f52f156` — pending у владельца; новая dmg — по решению владельца; установленная `f52f156` не менялась |
+| Детали | `EPIC9_GAPS.md` §5.5/§5.6; `HANDOFF_MIX_MASTERING.md` §7.31/§7.32/§11; `STUDIO_SPEC.md` 1.35.0; `PLAN_STUDIO_LEVEL.md` §5.5; `PLUGIN_SET.md`; `MONO_CHECK.md`; `MANUAL_TEST_P5.md`; `adr/0006-stereo-spread-and-own-plugins.md` |
+
+---
+
+## 0a. Снимок 2026-12-24 — P2-1e verification доставлено; P2-1 (1a–1e) и P4 в коде; PLUGIN_SET кандидаты
 
 | Что | Значение |
 |---|---|
@@ -27,7 +42,7 @@ P4-4 `804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`; FR-MM-15 — partial
 
 ---
 
-## 0a. Снимок 2026-12-24 — P4-4 per-session mastering settings и диалог доставлены; P4 (1–4) полностью в коде
+## 0b. Снимок 2026-12-24 — P4-4 per-session mastering settings и диалог доставлены; P4 (1–4) полностью в коде
 
 | Что | Значение |
 |---|---|
@@ -44,7 +59,7 @@ P4-4 `804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`; FR-MM-15 — partial
 
 ---
 
-## 0b. Снимок 2026-12-24 — P4-3c reference A/B panel UI доставлено; P4-3 полностью в коде (история)
+## 0c. Снимок 2026-12-24 — P4-3c reference A/B panel UI доставлено; P4-3 полностью в коде (история)
 
 | Что | Значение |
 |---|---|
@@ -144,6 +159,15 @@ P4-4 `804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`; FR-MM-15 — partial
 
 ## 4. Что осталось (очередь)
 
+0. **P5 (актуальная очередь, 2026-12-24):** P5-0 docs доставлено (`ADR 0006` Accepted,
+   `MONO_CHECK.md`, `MANUAL_TEST_P5.md`, спека 1.35.0). Далее: **P5-3.1** моно-проверка (код по
+   `MONO_CHECK.md`: аддитивные `monoSumIntegratedLufs`/`monoSumTruePeakDb`/`deltaStereoMonoLu` в
+   `Measurements`/`--measure`/`measured` + unit/integration, `add_test=12` не растёт) /
+   **P5-1** on-site проверка кандидатов `PLUGIN_SET.md` §4 (state ≤ 2 MiB, скан/загрузка,
+   рендер −13.5/TP, mono; имена не утверждать без проверки) → **P5-2** свой плагин (отдельный
+   репозиторий; remote создаёт владелец) → **P5-4** приёмка → P0.5b → пакет R → агент.
+   P5-1..P5-4 — **pending**, ручная приёмка P5 — после реализации (`MANUAL_TEST_P5.md` —
+   скелет, пункты заполнятся по мере реализации).
 1. **Полная приёмка владельцем установленной сборки `f52f156`** (владелец 2026-12-22 **бегло
    проверил, всё ок**; полная приёмка по чек-листам — pending; dmg `3335bcd6…`, 15 024 934 B,
    mtime 2026-12-21 18:37:34 MSK, verify VALID; бинарь `51fd6e04…`, 32 420 704 B, `--version`
@@ -303,6 +327,54 @@ P4-4 `804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`; FR-MM-15 — partial
   (не удалять без указания владельца).
 
 ## 6. Готовый стартовый промпт для оркестратора новой сессии
+
+```text
+Ты — оркестратор проекта raw-radio-studio (/Users/mac/projects/raw_radio/raw-radio-studio).
+Роль: декомпозировать задачу, вести разработку через профильных агентов (cpp-audio-dev /
+frontend-dev / designer / docs-writer / code-reviewer / devops), гонять гейты, фиксировать
+статусы в доках и отдавать владельцу отчёт с фактами; сам не выдумывай числа и не трогай код
+вне выданных пакетов без решения владельца.
+**Контекст прошлой сессии исчерпан — ты начинаешь с нуля; опирайся только на этот промпт и файлы
+репозитория, не на историю чата.**
+
+Состояние на 2026-12-24 (P5-0 docs): main HEAD dd7ec50 (docs: FR-MM-15 curated candidates and
+LV2 default fact) + текущий P5-0 docs commit (локальный, не запушен: docs: P5-0 — ADR 0006,
+mono-check spec and P5 manual skeleton). P5-0 docs доставлено (docs-only, кода нет):
+docs/adr/0006-stereo-spread-and-own-plugins.md Accepted (2026-12-24; решения владельца
+D34/FR-MM-17 от 2026-12-19; NG9/FR-MM-2 уточнено: ядро DSP-free; свой плагин — отдельный
+репозиторий, имя-дефолт raw-radio/raw-radio-studio-stereo (обсуждаемо), AGPLv3, JUCE 9.0.3
+pinned + CMake, Tracktion не используется, VST3 macOS arm64 + Linux x86_64, AU macOS, LV2 не
+экспортируется (v1 out), параметры amount/width, delay, decay/feedback, mono compatibility
+(+ mix, опц. low-cut), stable parameter IDs, mono-safe by design, state << 2 MiB, хостится
+студией как сторонний, не бандлится (NFR-L-5); NOTICE/LICENSES/DEPENDENCIES студии не
+меняются; out of scope: split+clip на концертной сессии, clip/instrument automation,
+LV2-экспорт, бандлинг, свой brickwall); docs/MONO_CHECK.md (контракт P5-3.1, реализация
+pending): измерение движковым te::LoudnessMeter на свёрнутом моно mono = 0.5*(L+R),
+аддитивные float-поля monoSumIntegratedLufs, monoSumTruePeakDb, deltaStereoMonoLu
+(= monoSumIntegratedLufs - integratedLufs; моно-файл -> 0.0) в WavExport::Measurements
+(WavFileMeasurements), --measure JSON и .report.json measured; существующие поля/ok/
+measureError/блоки отчёта не меняются; невалидный/тихий — существующий контракт;
+интерпретация — ориентир (≈ -1..-2 LU или рост TP моно-суммы -> уменьшить width/delay,
+проверить mono-compat), не авто-гейт; CLI/отчёт v1, UI-контрола НЕТ (решение 2026-12-24);
+unit/integration в двух существующих бинарях (add_test=12 не растёт) + ручной чек-лист;
+NG9-обоснование — измерение движковым метром, не процессор; docs/MANUAL_TEST_P5.md —
+скелет ([5-0]..[5-4] — заготовки, не выполнять как принятые до доставки пакетов);
+STUDIO_SPEC.md 1.35.0 (delivery note P5-0 docs; changelog [1.35.0]); статусы —
+PLAN_STUDIO_LEVEL.md §5.5 (P5-0.1/0.2/0.3/0.4 done; next P5-3.1/P5-1),
+EPIC9_GAPS.md §5.6 (FR-MM-15/FR-MM-17/NG9: ADR 0006 accepted, MONO_CHECK ready; P5-1..4
+pending), HANDOFF_MIX_MASTERING.md §7.32/§11, docs/README.md; PLUGIN_SET.md §4.2 (кандидаты
+ширины TBD; x42-limiter/dpl.lv2 v0.7.3 и LSP Limiter 1.2.38 — кандидаты по докам для лимитера,
+on-site pending, не утверждены; бинарники не бандлятся); MIXING_GUIDE.md §6.1. P2-1 (1a-1e)
+ПОЛНОСТЬЮ ДОСТАВЛЕН в коде; P4 (P4-1..P4-4) доставлен в коде; ручная приёмка P2/P4 на
+установленной f52f156 — pending у владельца; новая dmg — по решению владельца. Спека 1.35.0.
+Очередь: P5-3.1 моно-проверка (код по MONO_CHECK.md) / P5-1 on-site проверка/выбор кандидатов
+(state <= 2 MiB, скан/загрузка, рендер -13.5/TP, mono) -> P5-2 свой плагин (отдельный
+репозиторий) -> P5-4 приёмка -> P0.5b -> пакет R -> агент; приёмка P2/P4; фикс macOS-раннера
+отдельной строкой. Детали: EPIC9_GAPS §5.5/§5.6; HANDOFF_MIX_MASTERING §7.31/§7.32;
+PLAN_STUDIO_LEVEL §3/§5.5; PLUGIN_SET.md; MONO_CHECK.md; MANUAL_TEST_P5.md; MANUAL_TEST_P2.md.
+```
+
+Earlier prompt (P4-4, 2026-12-24):
 
 ```text
 Ты — оркестратор проекта raw-radio-studio (/Users/mac/projects/raw_radio/raw-radio-studio).

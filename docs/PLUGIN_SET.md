@@ -82,7 +82,12 @@ VST2); Airwindows (клипперы, VST2/no VST3); calfNXT (Linux-only VST3 + �
 ### 4.2 Стерео-спред/ширина (FR-MM-17)
 
 Кандидаты **не выбраны** (research по категории отдельно; LV-каталог на 105 — для проверки
-существующих LV2, но arm64/macOS и моно-сумма не проверены) — TBD до on-site-проверки.
+существующих LV2, но arm64/macOS и моно-сумма не проверены) — TBD до on-site-проверки (P5-1).
+Правила — [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)
+(внешние через существующий хост; свой плагин — отдельный репозиторий, не бандлится,
+NFR-L-5); моно-проверка кандидата/плагина — измерением по [`MONO_CHECK.md`](MONO_CHECK.md)
+(`--measure`: `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu`; P5-3.1, код
+pending) + ручная моно-прослушка. Конкретные имена не утверждать без проверки.
 
 ### 4.3 Прочее (EQ/динамика, по необходимости)
 

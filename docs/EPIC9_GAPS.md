@@ -2234,12 +2234,21 @@ duplicated logic in `planPlugin`; all documented here.
   bundled** (NFR-L-5). `STUDIO_SPEC.md` 1.18.0: **FR-MM-17**, **D34**, clarification of **NG9 /
   FR-MM-2** (studio core stays DSP-free), **FR-MM-15** extended with a stereo widener/Haas/doubler
   category (specific candidates unverified: licence, arm64, format, state ≤ 2 MiB, mono
-  compatibility). **ADR 0006 planned** with package P5. Facts: no built-in Haas/widener (Tracktion
+  compatibility). **ADR 0006 Accepted** (2026-12-24). Facts: no built-in Haas/widener (Tracktion
   `chorus` fixed params, `delay` L=R, `reverb` has `width`); buses/sends/return allow a stereo wet
   via a bus; external plugins on the machine: Apple stock AU + Dragonfly Hall Reverb VST3, no
   Haas/widener; split+clip plugins broke `--verify`/`remap` before (P1-1 multi-clip partly closed
   it, but a concert session is one clip per channel, tracks = channels — do not promise). Plan —
   [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §5.5; guide — [`MIXING_GUIDE.md`](MIXING_GUIDE.md).
+  **P5-0 docs — delivered (2026-12-24, docs-only):** **ADR 0006 Accepted**
+  ([`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md),
+  D34/FR-MM-17/NG9/FR-MM-2/NFR-L-5; own plugin — separate repository, AGPLv3, JUCE 9.0.3,
+  VST3 macOS arm64 + Linux x86_64 + AU macOS, LV2 not exported, never bundled);
+  **mono-check contract ready** ([`MONO_CHECK.md`](MONO_CHECK.md): engine `te::LoudnessMeter` on
+  the folded mono sum `0.5*(L+R)`, additive `monoSumIntegratedLufs`/`monoSumTruePeakDb`/
+  `deltaStereoMonoLu` in `--measure` JSON and `.report.json` `measured`; CLI/report v1, no UI
+  control; implementation P5-3.1 pending); **manual skeleton**
+  [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md); `STUDIO_SPEC.md` 1.35.0. **P5-1..P5-4 pending.**
 
 ### 5.4x Concert retake + collapsible Inputs/Tracks panel — **delivered (merge `061a89e`, 2026-12-19)**
 
@@ -3695,8 +3704,17 @@ duplicated logic in `planPlugin`; all documented here.
 > `cm master`/ffmpeg (`PLUGIN_SET.md` §6). Rejected candidates and legal notes — §4.4. **LV2
 > hosting is on by default** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`). **Still open:** on-site
 > verification (state ≤ 2 MiB, scan/load, render −13.5 LUFS / TP, mono), integration and owner
-> approval — **P5-1**; stereo spread/width (FR-MM-17) candidates — TBD; **ADR 0006 planned** with
-> package P5.
+> approval — **P5-1**; stereo spread/width (FR-MM-17) candidates — TBD; **P5-0 docs delivered
+> (2026-12-24, docs-only):** **ADR 0006 Accepted**
+> ([`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)) —
+> NG9/FR-MM-2/D34/FR-MM-17 clarification, own plugin as a separate repository (AGPLv3, JUCE 9.0.3,
+> VST3 macOS arm64 + Linux x86_64, AU macOS, LV2 not exported, never bundled; `NOTICE`/`LICENSES`/
+> `DEPENDENCIES` of the studio unchanged); **mono-check spec ready** —
+> [`MONO_CHECK.md`](MONO_CHECK.md) (measurement with the engine `te::LoudnessMeter` on
+> `0.5*(L+R)`, additive `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` in
+> `--measure` JSON and `.measured` report; CLI/report in v1, no UI control; implementation
+> **P5-3.1 pending**); [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) skeleton; `STUDIO_SPEC.md` 1.35.0.
+> **P5-1..P5-4 pending.**
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)
 

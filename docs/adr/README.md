@@ -16,10 +16,13 @@ alternatives and the consequences we accept.
 | [0003](0003-native-recorder.md) | A native recorder inside the studio (not a supervisor over `cm-record`) | D29 | Accepted (owner) |
 | [0004](0004-cm-compatible-recording-format.md) | cm-compatible recording format; RF64 from JUCE; verify/repair delegated | D30 | Accepted (owner) |
 | [0005](0005-recorder-switch-gate.md) | Recorder switch gate: soak parity before live concerts | D31 | Accepted (owner) |
+| [0006](0006-stereo-spread-and-own-plugins.md) | Stereo spread / width (Haas / doubler / widener) and own plugins as separate plugin projects | D34 | Accepted (owner) |
 
-**Planned ADR 0006** (not written yet, to be created when package **P5** starts): stereo spread /
-width (Haas / doubler / widener) and own plugins as separate plugin projects — the clarification of
-NG9 / FR-MM-2 under **D34** ([`STUDIO_SPEC.md`](../STUDIO_SPEC.md) §12, [`PLAN_STUDIO_LEVEL.md`](../PLAN_STUDIO_LEVEL.md) §5.5).
+**ADR 0006** (Accepted, recorded 2026-12-24 for the owner decisions **D34 / FR-MM-17** of
+2026-12-19): stereo spread / width and own plugins as separate plugin projects — the clarification
+of NG9 / FR-MM-2 under **D34** ([`STUDIO_SPEC.md`](../STUDIO_SPEC.md) §12,
+[`PLAN_STUDIO_LEVEL.md`](../PLAN_STUDIO_LEVEL.md) §5.5, [`MONO_CHECK.md`](../MONO_CHECK.md),
+[`PLUGIN_SET.md`](../PLUGIN_SET.md)).
 
 Requirement IDs introduced alongside these decisions live in
 [§3.9](../STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host) (`FR-CM-*`,

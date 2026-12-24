@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.34.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.35.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -53,7 +53,9 @@ licensing/corresponding-source section).
   master) live status; **P2-1 (1a–1e) fully delivered in code** (P2-1e verification/extra tests
   merge `fdf16e6`; `EPIC9_GAPS.md` §5.4z10) and **P4 (P4-1..P4-4) fully delivered in code**
   (P4-4 `804fac8`; manual acceptance owner-pending); **FR-MM-15 partial** — doc-verified candidate
-  list in `PLUGIN_SET.md` §4 (on-site checks pending, P5-1; ADR 0006 planned); **stage R1 (read-only concert-master session import)
+  list in `PLUGIN_SET.md` §4 (on-site checks pending, P5-1); **P5-0 docs delivered** (ADR 0006
+  Accepted, `MONO_CHECK.md` mono-check spec, `MANUAL_TEST_P5.md` skeleton; P5-1..P5-4 pending);
+  **stage R1 (read-only concert-master session import)
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
   delivered (2026-12-06 … 2026-12-08)**, **the markup stage — authoring markers/regions
@@ -96,7 +98,8 @@ licensing/corresponding-source section).
   `061a89e` (`134cceae…`/`4ce12769…`), ранее `…20261219T124659Z/`, бинарь `1538df7d…`; ранее
   `…20261219T111459Z/`, бинарь `6d22210f…` — расхождение с ранее задокументированной `9ba8bdde…`); **P5** (§5.5 — стерео-спред/
   ширина Haas/doubler/widener + внешние/свои плагины) — **backlog** (решение владельца
-  2026-12-19, FR-MM-17/D34/ADR 0006 planned); **доставлено merge `061a89e`** (`be13c87`, от `f616862`; ревью `approve with comments` на
+  2026-12-19, FR-MM-17/D34, ADR 0006 Accepted 2026-12-24); **P5-0 docs доставлено** (`ADR 0006`,
+  `MONO_CHECK.md`, `MANUAL_TEST_P5.md`, `STUDIO_SPEC.md` 1.35.0; P5-1..P5-4 pending); **доставлено merge `061a89e`** (`be13c87`, от `f616862`; ревью `approve with comments` на
   `be13c87`, блокеров нет; гейт 2 на `be13c87` Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`) —
   FR-CAP-29 retake финализированного концертного тейка + FR-MX-10 сворачивание Inputs/Tracks
   (`§4.6`); установлено devops 2026-12-19, позже вошло в сборку `5bec73a` (2026-12-20: dmg
@@ -156,7 +159,20 @@ licensing/corresponding-source section).
   host), verification procedure + on-site checklist, §4 candidates (#1 x42-limiter / dpl.lv2
   v0.7.3, #2 LSP Limiter 1.2.38, LoudMax v1.47 owner-only, baseline AUPeakLimiter; rejected list
   and legal notes), install/scan, plugin-free path via `cm`/ffmpeg; **LV2 hosting is on by
-  default** (opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`).
+  default** (opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`); §4.2 stereo spread/width (FR-MM-17)
+  candidates — TBD; stereo spread / width and own plugins — **ADR 0006** (Accepted).
+- [`MONO_CHECK.md`](MONO_CHECK.md) — **mono-check specification (P5-3.1, implementation pending;
+  P5-0 docs)**: mono compatibility is a **measurement** (engine `te::LoudnessMeter` on the folded
+  mono sum `0.5*(L+R)`), not a processor; additive fields `monoSumIntegratedLufs`,
+  `monoSumTruePeakDb`, `deltaStereoMonoLu` in `WavExport::Measurements`, `--measure` JSON and
+  `.report.json` `measured`; existing fields/report unchanged; interpretation guide (≈ −1…−2 LU
+  or rising mono TP → reduce width/delay), not an automatic gate; CLI/report only in v1 (no UI
+  control); unit/integration acceptance + manual checklist; NG9 rationale.
+- [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) — manual acceptance checklist **skeleton** for P5
+  (stereo spread / width, external/own plugin, mono check): package statuses P5-0..P5-4, sections
+  `[5-0]` docs, `[5-1]` external plugin (on-site pending), `[5-2]` own plugin (separate repo,
+  pending), `[5-3]` mono check (code pending), `[5-4]` acceptance/build — **placeholders, do not
+  run as accepted until the packages are delivered**.
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
   `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
   `Ab_*` EN/RU keys with layout budgets, manual checks (§9).
@@ -198,8 +214,10 @@ licensing/corresponding-source section).
   (read-only, file-based, markers → named regions, `<cm-project>/studio/`);
   **0003** native recorder instead of a supervisor over `cm-record`; **0004**
   cm-compatible recording format (RF64 from JUCE, `verify`/`repair` delegated);
-  **0005** the recorder switch gate (soak parity before live concerts). They
-  expand decisions D26–D31 in `STUDIO_SPEC.md` §12 (D32 fixes the routing matrix);
+  **0005** the recorder switch gate (soak parity before live concerts); **0006** stereo spread /
+  width (Haas / doubler / widener) and own plugins as separate plugin projects (D34/FR-MM-17,
+  clarification of NG9/FR-MM-2, NFR-L-5 — never bundled; mono check is a measurement —
+  `MONO_CHECK.md`). They expand decisions D26–D31/D34 in `STUDIO_SPEC.md` §12 (D32 fixes the routing matrix);
   requirements are FR-CM-*, FR-MM-*, FR-CAP-*, FR-MX-*, FR-MET-*, FR-LIM-*, FR-AUT-*,
   FR-MST-*, FR-AB-*, FR-RTM-*, NFR-MM-*, NFR-CAP-*, NFR-MX-* and NFR-MST-* in
   §3.9 / §3.10 / §3.11–§3.13 / §3.15 / §4.8–§4.10.

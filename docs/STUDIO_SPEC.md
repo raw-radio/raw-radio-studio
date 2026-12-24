@@ -5,8 +5,20 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.34.0
-> **Last updated:** 2026-12-24 (Epic 9 — **delivery note: P2-1e verification/extra tests delivered**
+> **Document version:** 1.35.0
+> **Last updated:** 2026-12-24 (Epic 9 — **delivery note: P5-0 docs delivered** (docs-only, no
+> requirement change, no ID added; P5-1..P5-4 pending): **ADR 0006** Accepted
+> ([`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md),
+> D34/FR-MM-17/NG9/FR-MM-2/NFR-L-5; recorded 2026-12-24 for the owner decisions of 2026-12-19);
+> **mono-check contract** [`MONO_CHECK.md`](MONO_CHECK.md) (measurement via the engine
+> `te::LoudnessMeter` on the folded mono sum `0.5*(L+R)`, additive fields
+> `monoSumIntegratedLufs`/`monoSumTruePeakDb`/`deltaStereoMonoLu` in `--measure` JSON and
+> `.report.json` `measured`; CLI/report in v1, no UI control; implementation P5-3.1 pending);
+> **P5 manual checklist skeleton** [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md); `PLUGIN_SET.md` §4
+> candidates remain unapproved (on-site pending, P5-1); `NOTICE`/`LICENSES`/`DEPENDENCIES` of the
+> studio unchanged (plugins are never bundled, NFR-L-5); statuses updated in
+> `PLAN_STUDIO_LEVEL.md` §5.5, `EPIC9_GAPS.md` §5.6, `HANDOFF_MIX_MASTERING.md` §7.32.
+> Previously — **delivery note: P2-1e verification/extra tests delivered**
 > in `main` — merge `fdf16e6` (`merge: P2-1e verification — render, relocation, orphan and mute/solo
 > audio tests (FR-AUT-7)`; `--no-ff --signoff`; branch `feat/p2-1e-verification` from `main`
 > `762f4da`: `e9672f3`
@@ -37,7 +49,9 @@
 > apt 1.2.14 lacks True Peak), **LoudMax v1.47** (closed freeware, macOS-only, owner decision),
 > baseline **Apple AUPeakLimiter**; plugin-free path `cm master`/ffmpeg. **LV2 hosting is on by
 > default** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`, opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`);
-> on-site verification (state ≤ 2 MiB, scan/load, render −13.5/TP) — P5-1; ADR 0006 planned.
+> on-site verification (state ≤ 2 MiB, scan/load, render −13.5/TP) — P5-1; **ADR 0006 Accepted**
+> (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md));
+> mono-check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; implementation P5-3.1 pending).
 > Previously — **delivery note: P4-4 per-session mastering settings and
 > dialog is delivered** in `main` — merge `804fac8` (`merge: P4-4 per-session mastering settings
 > and dialog (FR-MM-10, FR-MST-2/5/7)`; `--no-ff --signoff`; branch `feat/p4-4-mastering` from
@@ -460,7 +474,8 @@
 > studio core still contains no DSP, own plugins are developed as separate plugin projects
 > (separate repository / licence), hosted the same way as third-party plugins and **never bundled**
 > (NFR-L-5); **FR-MM-15** curated set gains a stereo widener / Haas / doubler category; ADR 0006
-> is **planned** with the P5 package. Previously, 1.17.0 (Epic 9 — **delivery note, no requirement
+> is **Accepted** (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)).
+> Previously, 1.17.0 (Epic 9 — **delivery note, no requirement
 > change**: **P3**
 > (`130fc1c`…`edfc364`, merge `4bc00dc`) — **mixer buses/sends/returns**: send rows
 > (chip/bar/dB, drag/double-click), return strip listen/FX, Buses panel create/remove
@@ -718,8 +733,12 @@ The engineer needs a dependable capture tool, not a beat-making environment.
   own DSP outside this repository — hosted by the studio through the **same** plugin-host path as
   third-party plugins and **never bundled** with the application (NFR-L-5, FR-MM-15). Such DSP is
   therefore not "studio core DSP"; hosting it stays in-process (D23) like any other plugin. The
-  wording of NG9/FR-MM-2 and the licence inventory (NOTICE/third-party inventory) are revisited in
-  **ADR 0006** (planned, written when package P5 starts — FR-MM-17).
+  wording of NG9/FR-MM-2 and the licence inventory (NOTICE/third-party inventory) are recorded in
+  **ADR 0006** (Accepted, 2026-12-24 — FR-MM-17;
+  [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)):
+  `NOTICE`/`LICENSES`/`DEPENDENCIES` of this repository are unchanged (own plugins are never
+  bundled); mono compatibility is a measurement (engine `te::LoudnessMeter` on the folded mono
+  sum, [`MONO_CHECK.md`](MONO_CHECK.md)), not a processor.
 - **NG10 — No bit-exact mix reproducibility contract.** Mixes are "data, best effort"
   (`.tracktionedit` + plugin states + sidecar JSON); sample-identical null-test reproduction across
   plugin versions or CPUs is **not** promised (FR-MM-3). This is a deliberate departure from
@@ -1054,7 +1073,7 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
 | FR-MM-1 | This application is the studio's **only** mixing/mastering host; no "export to an external DAW" step exists in the workflow. | [hard] | planned (M2) |
-| FR-MM-2 | **No bespoke DSP in the studio core.** EQ/compressor/gate/reverb/etc. are Tracktion built-in effects or third-party **VST3 / LV2 (on by default, opt-out) / AU (macOS)** plugins in the existing host (§5.5) through public APIs; the studio core implements no processors of its own. **Clarified 2026-12-19 (owner decision, NG9):** **own plugins** are developed as **separate plugin projects** (own repository and licence, VST3/AU/LV2), hosted through the same public host path as third-party plugins and **never bundled** (NFR-L-5) — they are not studio-core DSP. ADR 0006 is planned with package P5 (`FR-MM-17`). | [hard] | planned M2 |
+| FR-MM-2 | **No bespoke DSP in the studio core.** EQ/compressor/gate/reverb/etc. are Tracktion built-in effects or third-party **VST3 / LV2 (on by default, opt-out) / AU (macOS)** plugins in the existing host (§5.5) through public APIs; the studio core implements no processors of its own. **Clarified 2026-12-19 (owner decision, NG9):** **own plugins** are developed as **separate plugin projects** (own repository and licence, VST3/AU/LV2), hosted through the same public host path as third-party plugins and **never bundled** (NFR-L-5) — they are not studio-core DSP. ADR 0006 is **Accepted** (2026-12-24 — [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md), `FR-MM-17`). | [hard] | planned M2 |
 | FR-MM-3 | **"Mix as data", best effort.** Mix state round-trips via `.tracktionedit` (including plugin states) + the sidecar JSON. Bit-exact / null-test reproducibility across plugin versions or CPUs is **not** guaranteed and is not a requirement (NG10). | [hard] | planned M2 |
 | FR-MM-4 | **Region = scope.** A named region is the unit of **focus/solo, metering, A/B and render**: a region can be focused (others dimmed), soloed, and rendered; metering and the A/B reference evaluate over the region. Navigation is marker-based (next/prev marker, zoom to region). | [hard] | planned M2 |
 | FR-MM-5 | Track model: **mono**, **stereo** (first-class, for board feeds and mastering), and **linked mono pair** (two mono tracks driven by one control set: fader, pan, mute, solo, automation). | [hard] | planned M2 |
@@ -1067,9 +1086,9 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-MM-12 | **Export scope** — full session, named region, or **selected tracks only** (stems) via `Renderer::Parameters::tracksToDo`; the export UI shows **progress** (`Handle::getProgress()`) and a working **Cancel** (`Handle::cancel()`). Neither is surfaced today. | [hard] | planned M2 |
 | FR-MM-13 | **Delivery format**: **24-bit WAV at the session rate (48 kHz)** only — session mix, region mix, per-track stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the existing `cm`/ffmpeg CLI; no encoder or distribution path ships in the app (NG11). | [hard] | planned M2 |
 | FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. | [hard] | **partial (R3, 2026-12-08)** — user zoom/pan/fit and follow are delivered and persisted (`src/ui/TimelineViewState.h`, `zoomToRange` exists); the window is expressed as `originSeconds` + `spanSeconds` rather than pixels-per-second, zoom-to-region is not wired to a UI action, and snap/grid (`EPIC8_GAPS.md` phase 4) remains open |
-| FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | **partial (2026-12-24, P4-4)** — framework `docs/PLUGIN_SET.md` (goals, admission criteria, verification procedure, install/scan, plugin-free path via `cm`/ffmpeg); **concrete candidates not approved** (research `scout` in progress) — the table is TBD until verified |
+| FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | **partial (2026-12-24, P4-4/P5-0)** — framework `docs/PLUGIN_SET.md` (goals, admission criteria, verification procedure, install/scan, plugin-free path via `cm`/ffmpeg); **doc-verified candidates in §4** (research `scout`, on-site checks pending P5-1), **not approved**; stereo widener/Haas/doubler category candidates TBD; ADR 0006 Accepted |
 | FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | planned M4 |
-| FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 planned. | [target] | planned (P5) |
+| FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 Accepted (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)); mono check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; implementation P5-3.1 pending). | [target] | planned (P5) |
 
 > **Relationship to previously deferred targets.** FR-MM-6 delivers the **fader/pan slice** of the
 > Epic 4 `[target]` **FR-MIX-9** (plugin-parameter automation stays out of scope); FR-CM-2 / FR-MM-4
@@ -3301,7 +3320,7 @@ decision and the rationale.
 | D31 | Recorder switch gate | **Live concerts stay on `cm-record` until soak parity passes**: 2 h × 18 ch and 3 h × 32 ch with 0 xruns, 0 lost frames, equal channel lengths, `verify`/`repair` green, plus a `kill -9` recovery drill | A lost concert is unrecoverable; the gate makes the new path earn the job instead of inheriting it (ADR [0005](adr/0005-recorder-switch-gate.md)). |
 | D32 | Routing (studio side) | **Studio routing with three receivers (`REC` / `MON` / `MAIN`), typed sources (`IN 1..N` = device channels, `TRK 1..N`) and three tap points (`post-trim`, `pre-fader`, `post-fader`); lists are the primary UI and the «Routing» tab is the overview matrix with presets; duplicate sends are refused by the model.** It mirrors the console's In/Out vocabulary but **never writes to the console** (no OSC/MIDI/network), and `trim`/`input fader`/`track fader`/`master fader` keep fixed meanings. Stage **R4b** ([§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)) | Owner decision after the XR18 In/Out review: the console matrix decides what reaches the Mac and the studio cannot change it; the studio needs an explicit, checkable answer to «where does what arrived go next?» — without becoming a console emulator or a second mixer. |
 | D33 | Routing state storage | **The routing sends live in the Edit state (a custom ValueTree property inside `session.tracktionedit`) and are the single source of truth; `<cm-project>/studio/notes.json` is only a human-readable audit copy** — if they disagree, the Edit wins and the audit copy is rewritten. `Board L/R` is two mono tracks + a link pair, never a stereo track; presets set sends only, pairs stay a separate entity. | The engine project is what reopens; a sidecar that can silently disagree with it would be a second truth (and a support case). Presets must not re-shape the track model — the cm contract is one file per channel (D27/D30). |
-| D34 | Stereo spread / width (Haas, doubler, widener) and own plugins | **Use both third-party and own plugins; own plugins are separate plugin projects** (own repository and licence, VST3/AU/LV2), hosted through the public plugin path and **not bundled** with the studio (NFR-L-5). Stereo width is a **universal** tool for any source — track/instrument, group/bus, bus-return, master — with parameters **amount, delay, decay, mono compatibility** and a mandatory **mono check**; no binding to one instrument. Per-section use (a solo inside a song) is derived later from P2-2 automation / clip editing, not a goal of the tool. | Owner decision **2026-12-19**: the stock Tracktion effects offer no Haas/widener (chorus has fixed parameters, delay is L=R, reverb has only a width control) and no suitable third-party Haas/widener plugin is installed on the studio Mac; a universal width tool must work on any source and stay mono-safe. Separate plugin projects keep the studio core free of DSP (NG9/FR-MM-2); ADR 0006 planned with package P5 (FR-MM-17). |
+| D34 | Stereo spread / width (Haas, doubler, widener) and own plugins | **Use both third-party and own plugins; own plugins are separate plugin projects** (own repository and licence, VST3/AU/LV2), hosted through the public plugin path and **not bundled** with the studio (NFR-L-5). Stereo width is a **universal** tool for any source — track/instrument, group/bus, bus-return, master — with parameters **amount, delay, decay, mono compatibility** and a mandatory **mono check**; no binding to one instrument. Per-section use (a solo inside a song) is derived later from P2-2 automation / clip editing, not a goal of the tool. | Owner decision **2026-12-19**: the stock Tracktion effects offer no Haas/widener (chorus has fixed parameters, delay is L=R, reverb has only a width control) and no suitable third-party Haas/widener plugin is installed on the studio Mac; a universal width tool must work on any source and stay mono-safe. Separate plugin projects keep the studio core free of DSP (NG9/FR-MM-2); ADR 0006 **Accepted** (2026-12-24; [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md); FR-MM-17). |
 
 ### 12.1 Settled vs derived
 
@@ -3315,7 +3334,8 @@ decision and the rationale.
   **D32** fixes the studio-side routing matrix and its three destinations ([§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned));
   **D33** makes the Edit state the single source of truth for the sends (the `notes.json` copy is an audit trail only);
   **D34** settles stereo spread / width and own plugins (2026-12-19) — separate plugin projects,
-  hosted like third-party plugins, never bundled; ADR 0006 is **planned** with package P5.
+  hosted like third-party plugins, never bundled; **ADR 0006** is **Accepted** (2026-12-24,
+  [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)).
 - **Derived (engineering):** module layout ([§5.7](#57-module-layout-proposed)), proposed UI screens
   ([§6.2](#62-screen-inventory)), and suggested CI jobs ([§8.2](#82-ci--github-actions)) — these are
   implementation proposals, not owner decisions, and may be revised by PR. The R4/R5/R6 contract
@@ -3338,6 +3358,40 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.35.0] — 2026-12-24 — Epic 9: P5-0 docs — ADR 0006 Accepted, mono-check contract (MONO_CHECK), P5 manual skeleton
+
+- **Delivery note — P5-0 docs delivered (docs-only; no requirement text amended, no ID added;
+  P5-1..P5-4 pending).** Commit `docs: P5-0 — ADR 0006, mono-check spec and P5 manual skeleton`
+  on `main` (local, not pushed).
+  - **ADR 0006 Accepted** — [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)
+    (recorded 2026-12-24 for the owner decisions **D34 / FR-MM-17** of 2026-12-19): no bespoke
+    width DSP in the studio core (NG9 / FR-MM-2); external plugins through the existing public
+    host (VST3/LV2/AU, in-process per D23, out-of-process scan, `PLUGIN_SET.md`); own plugin
+    (Haas / channel delay / doubler) as a **separate plugin project** (default repository name
+    `raw-radio/raw-radio-studio-stereo`, AGPLv3, JUCE 9.0.3 pinned + CMake, VST3 macOS arm64 +
+    Linux x86_64, AU macOS, LV2 not exported — out of v1; parameters amount/width, delay,
+    decay/feedback, mono compatibility + mix/optional low-cut; stable parameter IDs; mono-safe by
+    design; state ≪ 2 MiB; hosted as a third-party plugin; never bundled, NFR-L-5); mono check
+    is a **measurement** with the engine `te::LoudnessMeter` on the folded mono sum, not a
+    processor; `NOTICE`/`LICENSES`/`DEPENDENCIES` of the studio unchanged; out of scope — split
+    plugins on a concert session, clip/instrument automation, LV2 export, bundling, own brickwall
+    limiter; row 0006 in `docs/adr/README.md` — Accepted.
+  - **Mono-check contract** — [`MONO_CHECK.md`](MONO_CHECK.md) (P5-3.1 spec, implementation
+    pending): fold-down canon `mono = 0.5 * (L + R)`, additive `float` fields
+    `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` (`monoSumIntegratedLufs −
+    integratedLufs`; mono file → `0.0`) in `WavExport::Measurements` (`WavFileMeasurements`),
+    `--measure` JSON and `.report.json` `measured`; existing fields/`ok`/`measureError`/report
+    blocks unchanged; invalid/silent follow the existing measurement contract; interpretation is
+    a guide (≈ −1…−2 LU or rising mono TP → reduce width/delay, check mono compatibility), not an
+    automatic gate; CLI/report only in v1 — no UI control (decision 2026-12-24); unit/integration
+    tests in the two existing binaries (`add_test = 12` does not grow) + manual checklist.
+  - **P5 manual checklist skeleton** — [`MANUAL_TEST_P5.md`](MANUAL_TEST_P5.md) (sections
+    `[5-0]`–`[5-4]` are placeholders until the packages are implemented).
+  - **Statuses:** `PLAN_STUDIO_LEVEL.md` §5.5 (P5-0.2/P5-0.3 done; next P5-3.1 / P5-1),
+    `EPIC9_GAPS.md` §5.6 (FR-MM-15/FR-MM-17/NG9: ADR 0006 accepted, MONO_CHECK spec ready;
+    P5-1..P5-4 pending), `HANDOFF_MIX_MASTERING.md` §7.32/§11, `docs/README.md`;
+    `PLUGIN_SET.md` §4.2 (stereo spread/width candidates TBD) and `MIXING_GUIDE.md` §6.1.
 
 ### [1.34.0] — 2026-12-24 — Epic 9: P2-1e verification delivered; FR-MM-15 candidates (PLUGIN_SET §4)
 
