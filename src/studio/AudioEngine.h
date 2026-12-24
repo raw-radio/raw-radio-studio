@@ -211,6 +211,23 @@ namespace rrs
         bool isUsingAudioDevices() const noexcept               { return useAudioDevices; }
         double getEstimatedRoundTripLatencyMs() const;
 
+        /** Audio-engine CPU load in percent (Epic 8 phase 3a: the status-line
+            CPU read-out). Reads `te::DeviceManager::getCpuUsage()` — Tracktion
+            caches the JUCE device manager's processing-time load measurer there
+            (a 0..1 proportion, clamped while the engine's mute-limit logic runs)
+            — and scales it to 0..100. Message thread only (the status line's
+            30 Hz timer); it is NOT safe to call from the audio callback. Returns
+            0 when no device is open / the engine has not measured a block yet. */
+        float getCpuUsagePercent() const;
+
+        /** Raw audio-device stream-gap counter (`juce::AudioIODevice::getXRunCount()`,
+            public JUCE and implemented on CoreAudio and ALSA), or **-1** when no
+            device is open or the backend does not expose a counter (the status
+            line then shows "--", never a fake 0). The counter is cumulative per
+            device; the UI tracks its deltas over a 2 s activity window. Message
+            thread only. */
+        int getXRunCount() const;
+
         //==============================================================================
         juce::String getLastError() const                { return lastError; }
         void clearLastError()                             { lastError.clear(); }

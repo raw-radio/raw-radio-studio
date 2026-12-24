@@ -332,8 +332,10 @@ service (finished recordings are uploaded by hand, outside the app).
   merged file, so an assembled take above 4 GiB (≈ 8.28 h of 24-bit/48 kHz mono) is out of contract.
   Single-segment takes keep JUCE's own automatic RF64 switch, and `WavRepair` now checks RF64 `ds64`
   headers instead of reporting them `consistent` unexamined.
-- **No `xrun` counter in the UI** — dropouts are journalled as `xrun` events and counted in the
-  headless report only.
+- **XRUN counter in the status line** — the status row shows the open audio device's stream-gap
+  counter (`juce::AudioIODevice::getXRunCount()`, CoreAudio/ALSA) over a 2 s activity window; a
+  backend that does not expose a counter shows `--` (unavailable, not 0). The concert recorder
+  still journals its own `xrun` events for headless reports.
 - **Open (prepare the concert session without starting the take) is delivered in `main`**
   (`4f71621`, FR-CAP-28, `PLAN_STUDIO_LEVEL.md` §4.5): the dialog gets `[Open][Record][Cancel]`;
   Open prepares via `beginConcertRecording` and waits for the transport Record (status

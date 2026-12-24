@@ -1116,6 +1116,15 @@ namespace rrs::detail
             case TextKey::Main_ChannelsSummaryMany: return "Высота дорожки: {h} px\n{n} треков";
             case TextKey::Main_ScrollSuffix: return " - прокрутка";
             case TextKey::Main_StatusText: return "Треки: {tracks} - Активные входы: {inputs}\nБуфер {buffer} - {rate} Hz\nЗадержка ~{lat} ms";
+            case TextKey::Diag_Latency: return "LAT {value}";
+            case TextKey::Diag_Xrun: return "XRUN {value}";
+            case TextKey::Diag_Cpu: return "CPU {value}";
+            case TextKey::Diag_Separator: return " | ";
+            case TextKey::Diag_ValueUnavailable: return "--";
+            case TextKey::Diag_Tooltip: return "Диагностика: LAT, XRUN, CPU";
+            case TextKey::Diag_OfflineTooltip: return "Нет аудиоустройства: LAT, XRUN, CPU offline";
+            case TextKey::Diag_XrunUnavailableTooltip: return "XRUN недоступен";
+            case TextKey::Diag_MeterTooltip: return "Вход-метр: активные каналы (L/R или Mono)";
             case TextKey::Main_RecordingLostTitle: return "Запись остановлена: потеряно аудиоустройство";
             case TextKey::Recovery_UncleanClose: return "Предыдущая сессия закрылась не штатно.\n\n";
             case TextKey::Recovery_UnsavedFound: return "Найдена несохранённая версия сессии.\n\n";

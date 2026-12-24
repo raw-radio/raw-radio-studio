@@ -1119,6 +1119,15 @@
     X(Main_ChannelsSummaryMany) \
     X(Main_ScrollSuffix) \
     X(Main_StatusText) \
+    X(Diag_Latency) \
+    X(Diag_Xrun) \
+    X(Diag_Cpu) \
+    X(Diag_Separator) \
+    X(Diag_ValueUnavailable) \
+    X(Diag_Tooltip) \
+    X(Diag_OfflineTooltip) \
+    X(Diag_XrunUnavailableTooltip) \
+    X(Diag_MeterTooltip) \
     X(Main_RecordingLostTitle) \
     X(Recovery_UncleanClose) \
     X(Recovery_UnsavedFound) \

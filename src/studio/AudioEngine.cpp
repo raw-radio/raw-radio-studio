@@ -11,6 +11,7 @@
 #include "TrackGainStagePlugin.h"
 #include "ui/BrandColours.h"
 
+#include <cmath>
 #include <iostream>
 
 namespace rrs
@@ -614,6 +615,35 @@ namespace rrs
         }
 
         return 0.0;
+    }
+
+    float AudioEngine::getCpuUsagePercent() const
+    {
+        // Tracktion's DeviceManager reads the JUCE load measurer's 0..1
+        // proportion (tracktion_DeviceManager.cpp: currentCpuUsage =
+        // deviceManager.getCpuUsage()); the status line shows percent.
+        const auto proportion = enginePtr->getDeviceManager().getCpuUsage();
+
+        if (! std::isfinite (proportion) || proportion <= 0.0)
+            return 0.0f;
+
+        return (float) juce::jlimit (0.0, 100.0, proportion * 100.0);
+    }
+
+    int AudioEngine::getXRunCount() const
+    {
+        // `enginePtr->getDeviceManager().deviceManager` is the
+        // TracktionEngineAudioDeviceManager (a juce::AudioDeviceManager), the
+        // same member `hasActiveDevice()` / `getNumActiveInputChannels()` read.
+        // `getXRunCount()` is public on juce::AudioIODevice; backends that do
+        // not expose a counter return a negative value -> -1 (unavailable).
+        auto* device = enginePtr->getDeviceManager().deviceManager.getCurrentAudioDevice();
+
+        if (device == nullptr || ! device->isOpen())
+            return -1;
+
+        const int count = device->getXRunCount();
+        return count >= 0 ? count : -1;
     }
 
     //==============================================================================

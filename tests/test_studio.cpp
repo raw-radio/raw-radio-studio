@@ -30,6 +30,7 @@
 #include "ui/RecordHudModel.h"
 #include "ui/RenameModel.h"
 #include "ui/StatusLinePolicy.h"
+#include "ui/RuntimeDiagnostics.h"
 #include "ui/HotkeyGate.h"
 #include "ui/RoutingListModel.h"
 #include "studio/MonitorLimiter.h"
@@ -19543,4 +19544,488 @@ TEST_CASE ("mentor context: code-point ordering, path scrub and -100 dB detent")
     REQUIRE (buses != nullptr);
     CHECK ((double) (*buses)[0].getDynamicObject()->getProperty ("returnGainDb")
            == doctest::Approx (-100.0));
+}
+
+//==============================================================================
+// Epic 8 phase 3a — runtime diagnostics model (pure): thresholds, the 2 s XRUN
+// activity window, offline / unavailable formatting and the status-strip
+// geometry (28 px row, zones, compact input meter). No real timers: every
+// decision takes an explicit `nowMs`.
+TEST_CASE ("runtime diagnostics: latency/cpu states at thresholds")
+{
+    using namespace rrs::diagnostics;
+    const ScopedUiLanguage en (rrs::UiLanguage::En);
+
+    // CPU thresholds (UX spec 6.2) on the QUANTISED integer percent:
+    // 70..90 warn, > 90 overload.
+    CHECK (cpuLevel (true, 0) == Level::ok);
+    CHECK (cpuLevel (true, 23) == Level::ok);
+    CHECK (cpuLevel (true, 69) == Level::ok);
+    CHECK (cpuLevel (true, 70) == Level::warn);
+    CHECK (cpuLevel (true, 85) == Level::warn);
+    CHECK (cpuLevel (true, 90) == Level::warn);
+    CHECK (cpuLevel (true, 91) == Level::overload);
+    CHECK (cpuLevel (true, 99) == Level::overload);
+    CHECK (cpuLevel (false, 96) == Level::offline);
+
+    // Quantisation contract: ONE integer drives both the shown text and the level.
+    auto stateAtRawCpu = [&] (float raw)
+    {
+        State state;
+        state.deviceOpen = true;
+        state.cpuPercent = quantiseCpuPercent (raw);
+        return state;
+    };
+    {
+        // 69.6 is SHOWN as 70% -> warn (never ok while the text says 70%).
+        const auto s = stateAtRawCpu (69.6f);
+        CHECK (s.cpuPercent == 70);
+        CHECK (formatCpuValue (s) == "70%");
+        CHECK (cpuLevel (s) == Level::warn);
+    }
+    {
+        // 70.2 is SHOWN as 70% -> warn.
+        const auto s = stateAtRawCpu (70.2f);
+        CHECK (s.cpuPercent == 70);
+        CHECK (formatCpuValue (s) == "70%");
+        CHECK (cpuLevel (s) == Level::warn);
+    }
+    {
+        // 90.2/90.4 are SHOWN as 90% -> still warn (spec: 90 is warn, > 90 overload).
+        for (const float raw : { 90.2f, 90.4f })
+        {
+            const auto s = stateAtRawCpu (raw);
+            CHECK (s.cpuPercent == 90);
+            CHECK (formatCpuValue (s) == "90%");
+            CHECK (cpuLevel (s) == Level::warn);
+        }
+    }
+    {
+        // 90.6 is SHOWN as 91% -> overload.
+        const auto s = stateAtRawCpu (90.6f);
+        CHECK (s.cpuPercent == 91);
+        CHECK (formatCpuValue (s) == "91%");
+        CHECK (cpuLevel (s) == Level::overload);
+    }
+    // Displayed number and level always agree over the whole 0..100 range.
+    for (int pct = 0; pct <= 100; ++pct)
+    {
+        State s;
+        s.deviceOpen = true;
+        s.cpuPercent = pct;
+        const auto shown = formatCpuValue (s).upToFirstOccurrenceOf ("%", false, false).getIntValue();
+        const auto level = cpuLevel (s);
+        const auto expected = pct > 90 ? Level::overload : (pct >= 70 ? Level::warn : Level::ok);
+        CHECK (shown == pct);
+        CHECK (level == expected);
+    }
+
+    // Raw garbage: non-finite / negative -> 0 %, above 100 -> 100 % (never 101+).
+    CHECK (quantiseCpuPercent (std::numeric_limits<float>::quiet_NaN()) == 0);
+    CHECK (quantiseCpuPercent (-5.0f) == 0);
+    CHECK (quantiseCpuPercent (150.0f) == 100);
+
+    // Tracktion's getCpuUsage() is a 0..1 proportion; the strip shows percent.
+    CHECK (cpuPercentFromFraction (0.23) == doctest::Approx (23.0f));
+    CHECK (cpuPercentFromFraction (0.0) == 0.0f);
+    CHECK (cpuPercentFromFraction (-1.0) == 0.0f);
+    // Tracker quantises the raw snapshot value exactly once.
+    {
+        Tracker tracker;
+        Snapshot snap;
+        snap.deviceOpen = true;
+        snap.cpuPercent = 69.6f;
+        tracker.update (1000, snap);
+        CHECK (tracker.state().cpuPercent == 70);
+        CHECK (cpuLevel (tracker.state()) == Level::warn);
+        snap.cpuPercent = 90.2f;
+        tracker.update (1100, snap);
+        CHECK (tracker.state().cpuPercent == 90);
+        CHECK (cpuLevel (tracker.state()) == Level::warn);
+        snap.cpuPercent = 90.6f;
+        tracker.update (1200, snap);
+        CHECK (tracker.state().cpuPercent == 91);
+        CHECK (cpuLevel (tracker.state()) == Level::overload);
+    }
+
+    // Latency: one decimal, clamped at 0; offline is "--".
+    State state;
+    state.deviceOpen = true;
+    state.latencyMs = 12.34;
+    CHECK (formatLatencyValue (state) == "12.3 ms");
+    state.latencyMs = -3.0;
+    CHECK (formatLatencyValue (state) == "0.0 ms");
+    state.deviceOpen = false;
+    CHECK (formatLatencyValue (state) == "--");
+
+    // XRUN levels: 0 ok, 1..9 warn, >= 10 overload; availability respected.
+    CHECK (xrunLevel (true, true, 0) == Level::ok);
+    CHECK (xrunLevel (true, true, 1) == Level::warn);
+    CHECK (xrunLevel (true, true, 9) == Level::warn);
+    CHECK (xrunLevel (true, true, 10) == Level::overload);
+    CHECK (xrunLevel (true, false, 0) == Level::unavailable);
+    CHECK (xrunLevel (false, true, 5) == Level::offline);
+
+    // Overload blink: 1 Hz, 50 % duty.
+    CHECK (blinkVisible (0));
+    CHECK (blinkVisible (499));
+    CHECK_FALSE (blinkVisible (500));
+    CHECK_FALSE (blinkVisible (999));
+    CHECK (blinkVisible (1000));
+}
+
+TEST_CASE ("runtime diagnostics: xrun activity expires after 2 s")
+{
+    using namespace rrs::diagnostics;
+
+    Tracker tracker;
+    Snapshot snapshot;
+    snapshot.deviceOpen = true;
+    snapshot.latencyMs = 12.3;
+    snapshot.cpuPercent = 23.0f;
+    snapshot.xrunAvailable = true;
+    snapshot.xrunTotal = 0;
+
+    tracker.update (1000, snapshot);
+    CHECK (tracker.state().xrunCount == 0);
+    CHECK (xrunLevel (tracker.state()) == Level::ok);
+
+    // First increase = 3 new gaps in the window -> warn.
+    snapshot.xrunTotal = 3;
+    tracker.update (1500, snapshot);
+    CHECK (tracker.state().xrunCount == 3);
+    CHECK (xrunLevel (tracker.state()) == Level::warn);
+    CHECK (formatXrunValue (tracker.state()) == "3");
+
+    // 1999 ms after the last gap: still active.
+    tracker.update (3499, snapshot);
+    CHECK (tracker.state().xrunCount == 3);
+    CHECK (xrunLevel (tracker.state()) == Level::warn);
+
+    // Exactly 2 s without a new gap: the window expires -> ok.
+    tracker.update (3500, snapshot);
+    CHECK (tracker.state().xrunCount == 0);
+    CHECK (xrunLevel (tracker.state()) == Level::ok);
+
+    // A burst reaching the overload threshold (>= 10) inside the window.
+    snapshot.xrunTotal = 13;
+    tracker.update (4000, snapshot);
+    CHECK (tracker.state().xrunCount == 10);
+    CHECK (xrunLevel (tracker.state()) == Level::overload);
+
+    // An expired window restarts at the new delta and never merges the old count.
+    tracker.update (6000, snapshot); // exactly 2 s after the burst -> expired
+    CHECK (tracker.state().xrunCount == 0);
+    snapshot.xrunTotal = 15;
+    tracker.update (6100, snapshot);
+    CHECK (tracker.state().xrunCount == 2);
+    CHECK (xrunLevel (tracker.state()) == Level::warn);
+
+    // A counter reset (device rebuild) rebaselines without counting.
+    snapshot.xrunTotal = 1;
+    tracker.update (6200, snapshot);
+    CHECK (tracker.state().xrunCount == 2);
+    snapshot.xrunTotal = 2;
+    tracker.update (6300, snapshot);
+    CHECK (tracker.state().xrunCount == 3);
+}
+
+TEST_CASE ("runtime diagnostics: no device is offline, not zero")
+{
+    using namespace rrs::diagnostics;
+    const ScopedUiLanguage en (rrs::UiLanguage::En);
+
+    Tracker tracker;
+    Snapshot snapshot;
+    snapshot.deviceOpen = false;
+    snapshot.latencyMs = 12.3;   // stale engine reading must be ignored while closed
+    snapshot.cpuPercent = 55.0f;
+    snapshot.xrunAvailable = true;
+    snapshot.xrunTotal = 4;
+    tracker.update (1000, snapshot);
+
+    const auto& state = tracker.state();
+    CHECK_FALSE (state.deviceOpen);
+    CHECK (state.latencyMs == 0.0);
+    CHECK (state.cpuPercent == 0.0f);
+    CHECK (state.xrunCount == 0);
+    CHECK_FALSE (state.xrunAvailable);
+    CHECK (cpuLevel (state) == Level::offline);
+    CHECK (xrunLevel (state) == Level::offline);
+    CHECK (formatLatencyValue (state) == "--");
+    CHECK (formatCpuValue (state) == "--");
+    CHECK (formatXrunValue (state) == "--");
+    CHECK (formatTriad (state) == "LAT -- | XRUN -- | CPU --");
+    CHECK_FALSE (formatTriad (state).contains ("0"));
+    CHECK_FALSE (formatTriad (state).contains ("ms"));
+    CHECK_FALSE (formatTriad (state).contains ("%"));
+
+    // Opening the device later shows real values; the existing total is the
+    // baseline (no phantom gap at the open).
+    snapshot.deviceOpen = true;
+    snapshot.xrunAvailable = true;
+    snapshot.xrunTotal = 4;
+    tracker.update (2000, snapshot);
+    CHECK (tracker.state().deviceOpen);
+    CHECK (cpuLevel (tracker.state()) == Level::ok);
+    CHECK (formatLatencyValue (tracker.state()) == "12.3 ms");
+    CHECK (formatCpuValue (tracker.state()) == "55%");
+    CHECK (tracker.state().xrunCount == 0);
+    CHECK (formatXrunValue (tracker.state()) == "0");
+}
+
+TEST_CASE ("runtime diagnostics: xrun unavailable is not a fake zero")
+{
+    using namespace rrs::diagnostics;
+    const ScopedUiLanguage en (rrs::UiLanguage::En);
+
+    Tracker tracker;
+    Snapshot snapshot;
+    snapshot.deviceOpen = true;
+    snapshot.latencyMs = 8.4;
+    snapshot.cpuPercent = 12.0f;
+    snapshot.xrunAvailable = false;
+    snapshot.xrunTotal = 0;
+    tracker.update (1000, snapshot);
+
+    CHECK_FALSE (tracker.state().xrunAvailable);
+    CHECK (xrunLevel (tracker.state()) == Level::unavailable);
+    CHECK (formatXrunValue (tracker.state()) == "--");
+    CHECK (formatTriad (tracker.state()) == "LAT 8.4 ms | XRUN -- | CPU 12%");
+    CHECK_FALSE (formatTriad (tracker.state()).contains ("XRUN 0"));
+
+    // A total changing while unavailable must not surface a count.
+    snapshot.xrunTotal = 5;
+    tracker.update (1100, snapshot);
+    CHECK (tracker.state().xrunCount == 0);
+    CHECK (formatXrunValue (tracker.state()) == "--");
+}
+
+TEST_CASE ("runtime diagnostics: xrun source mapping, re-baseline and cap (m2/m10)")
+{
+    using namespace rrs::diagnostics;
+
+    // `xrunReading` maps the raw device counter: no device / negative value
+    // (backend without a counter) is unavailable, never a fake 0.
+    {
+        const auto off = xrunReading (false, 7);
+        CHECK_FALSE (off.available);
+        CHECK (off.total == 0);
+
+        const auto missing = xrunReading (true, -1);
+        CHECK_FALSE (missing.available);
+        CHECK (missing.total == 0);
+
+        const auto zero = xrunReading (true, 0);
+        CHECK (zero.available);
+        CHECK (zero.total == 0);
+
+        const auto some = xrunReading (true, 7);
+        CHECK (some.available);
+        CHECK (some.total == 7);
+    }
+
+    // `xrunAvailable` off -> on RE-BASELINES: the total that accumulated while
+    // the source was gone must not appear as a phantom burst.
+    {
+        Tracker tracker;
+        Snapshot snap;
+        snap.deviceOpen = true;
+        snap.xrunAvailable = true;
+        snap.xrunTotal = 5;
+        tracker.update (1000, snap);            // baseline 5
+        CHECK (tracker.state().xrunCount == 0);
+
+        snap.xrunTotal = 9;
+        tracker.update (1100, snap);
+        CHECK (tracker.state().xrunCount == 4);
+        CHECK (xrunLevel (tracker.state()) == Level::warn);
+
+        snap.xrunAvailable = false;
+        tracker.update (1200, snap);
+        CHECK (tracker.state().xrunCount == 0);
+        CHECK (xrunLevel (tracker.state()) == Level::unavailable);
+
+        snap.xrunAvailable = true;
+        snap.xrunTotal = 12;
+        tracker.update (1300, snap);            // new baseline 12, no count
+        CHECK (tracker.state().xrunCount == 0);
+        CHECK (xrunLevel (tracker.state()) == Level::ok);
+
+        snap.xrunTotal = 15;
+        tracker.update (1400, snap);
+        CHECK (tracker.state().xrunCount == 3);
+    }
+
+    // A huge counter jump is clamped to the display cap (no int overflow).
+    {
+        Tracker tracker;
+        Snapshot snap;
+        snap.deviceOpen = true;
+        snap.xrunAvailable = true;
+        snap.xrunTotal = 0;
+        tracker.update (1000, snap);
+
+        snap.xrunTotal = std::numeric_limits<int>::max();
+        tracker.update (1100, snap);
+        CHECK (tracker.state().xrunCount == xrunCountCap);
+        CHECK (xrunLevel (tracker.state()) == Level::overload);
+
+        snap.xrunTotal = 0;                     // reset -> baseline, no underflow
+        tracker.update (1200, snap);
+        CHECK (tracker.state().xrunCount == xrunCountCap);   // window still active
+
+        snap.xrunTotal = std::numeric_limits<int>::max();
+        tracker.update (1300, snap);            // clamp again
+        CHECK (tracker.state().xrunCount == xrunCountCap);
+    }
+}
+
+TEST_CASE ("runtime diagnostics: status strip layout at the 1100x820 minimum")
+{
+    using namespace rrs::status_strip;
+
+    // The 28 px row replaces the old 22 px label; the RecordHud row above stays 18.
+    CHECK (height == 28);
+    CHECK (recordHudHeight == 18);
+
+    // Window 1100x820: inner width = 1100 - 2*12 = 1076.
+    const int triadWidth = 200;
+    const int meterWidth = compact::reservedWidth();
+    const auto strip = layout (1100 - 24, triadWidth, meterWidth);
+    CHECK (strip.showTriad);
+    CHECK (strip.showMeter);
+    CHECK (strip.meterWidth == meterWidth);
+    CHECK (strip.triadWidth == triadWidth);
+    CHECK (strip.messageWidth >= minMessageWidth);
+    CHECK (strip.messageWidth + strip.triadWidth + strip.meterWidth
+           + 2 * (zoneGap + dividerWidth + zoneGap) == 1100 - 24);
+
+    // Vertical budget: inner 796 = title 30 + mainRow + status stack
+    // (recordHud 18 + gap 2 + status 28 + gap 4) + action row 32 + gap 8.
+    const int innerHeight = 820 - 24;
+    const int titleBlock = 26 + 4;
+    const int bottomStack = recordHudHeight + recordHudGap + height + statusToActionGap
+                            + 32 + 8;
+    CHECK (innerHeight - titleBlock - bottomStack >= 400); // arrangement still ample
+    CHECK (recordHudGap == 2);
+    CHECK (statusToActionGap == 4);
+    CHECK (dividerInsetY == 8);
+
+    // Narrow window: the meter stays, the triad drops (message keeps its floor).
+    const auto narrow = layout (360, 200, meterWidth);
+    CHECK_FALSE (narrow.showTriad);
+    CHECK (narrow.showMeter);
+    CHECK (narrow.messageWidth >= minMessageWidth);
+
+    // Very narrow: both zones drop; the message keeps the full row.
+    const auto tiny = layout (200, 200, meterWidth);
+    CHECK_FALSE (tiny.showTriad);
+    CHECK_FALSE (tiny.showMeter);
+    CHECK (tiny.messageWidth == 200);
+
+    // Zero width is degenerate, never negative.
+    const auto zero = layout (0, 200, meterWidth);
+    CHECK (zero.messageWidth == 0);
+    CHECK_FALSE (zero.showTriad);
+    CHECK_FALSE (zero.showMeter);
+}
+
+TEST_CASE ("runtime diagnostics: compact input meter shows active channels in L/R pair")
+{
+    using namespace rrs::status_strip::compact;
+
+    CHECK (reservedWidth() == widthFor (Mode::stereo));
+    CHECK (modeFor (false, 8) == Mode::offline);
+    // Output-only device (0 active input channels): quiet "--" bar, NOT "Mono".
+    CHECK (modeFor (true, 0) == Mode::offline);
+    CHECK (modeFor (true, -1) == Mode::offline);
+    CHECK (modeFor (true, 1) == Mode::mono);
+    CHECK (modeFor (true, 2) == Mode::stereo);
+    CHECK (modeFor (true, 8) == Mode::stereo);
+
+    // Stereo pair: two 6x16 bars, inside the 28 px row.
+    const auto stereo = layout (10, 0, reservedWidth(), 28, true, 2);
+    CHECK (stereo.mode == Mode::stereo);
+    CHECK (stereo.count == 2);
+    CHECK (stereo.bars[0].w == barWidth);
+    CHECK (stereo.bars[1].w == barWidth);
+    CHECK (stereo.bars[0].h == barHeight);
+    CHECK (stereo.bars[1].h == barHeight);
+    CHECK (stereo.bars[0].y >= 0);
+    CHECK (stereo.bars[0].y + stereo.bars[0].h <= 28);
+    CHECK (stereo.bars[0].x + stereo.bars[0].w <= stereo.bars[1].x);
+    CHECK (stereo.labels[0].x + stereo.labels[0].w <= stereo.bars[0].x);
+    CHECK (stereo.bars[1].x + stereo.bars[1].w <= 10 + reservedWidth());
+
+    // Mono: one bar, never an L/R pair.
+    const auto mono = layout (10, 0, reservedWidth(), 28, true, 1);
+    CHECK (mono.mode == Mode::mono);
+    CHECK (mono.count == 1);
+    CHECK (mono.bars[0].w == barWidth);
+
+    // Offline: one quiet bar, not a pair and not active data.
+    const auto offline = layout (10, 0, reservedWidth(), 28, false, 2);
+    CHECK (offline.mode == Mode::offline);
+    CHECK (offline.count == 1);
+    CHECK (offline.bars[0].w == barWidth);
+    CHECK (offline.totalWidth < reservedWidth());
+}
+
+TEST_CASE ("runtime diagnostics: triad text fits the reserved status strip budget")
+{
+    using namespace rrs::diagnostics;
+    const ScopedUiLanguage en (rrs::UiLanguage::En);
+
+    State state;
+    state.deviceOpen = true;
+    state.latencyMs = 12.3;
+    state.cpuPercent = 23.0f;
+    state.xrunCount = 0;
+    state.xrunAvailable = false;
+    const auto triad = formatTriad (state);
+    CHECK (triad == "LAT 12.3 ms | XRUN -- | CPU 23%");
+
+    // The worst-case reserve covers the XRUN cap (4 digits: 9999), a >= 1000 ms
+    // latency (9999.9) and 100 % CPU.
+    const auto worst = worstCaseState();
+    CHECK (worst.xrunCount == xrunCountCap);
+    CHECK (worst.cpuPercent == 100);
+    CHECK (worst.latencyMs >= 1000.0);
+    const auto worstText = formatTriad (worst);
+    CHECK (worstText.contains ("9999"));
+    CHECK (worstText.contains ("100%"));
+
+    const auto mono = brand::monoRegular (11.0f);
+    const auto worstWidth = juce::GlyphArrangement::getStringWidthInt (mono, worstText);
+    // At the 1100 px minimum (1076 px inner) the worst-case triad still leaves
+    // the message floor and the compact meter room.
+    CHECK (worstWidth + 2 * (status_strip::zoneGap + status_strip::dividerWidth
+                             + status_strip::zoneGap)
+           + status_strip::compact::reservedWidth()
+           + status_strip::minMessageWidth <= 1100 - 24);
+
+    // Tooltips stay inside the 360 px budget at uiRegular 12 (like the existing
+    // tooltip budget test), INCLUDING the composed unavailable-XRUN tooltip the
+    // status strip returns when the counter is not exposed.
+    const auto tipFont = brand::uiRegular (12.0f);
+    const auto composedTip = tr (TextKey::Diag_Tooltip) + " - "
+                             + tr (TextKey::Diag_XrunUnavailableTooltip);
+    for (auto key : { TextKey::Diag_Tooltip, TextKey::Diag_OfflineTooltip,
+                      TextKey::Diag_XrunUnavailableTooltip, TextKey::Diag_MeterTooltip })
+        CHECK (juce::GlyphArrangement::getStringWidthInt (tipFont, tr (key)) <= 360);
+    CHECK (juce::GlyphArrangement::getStringWidthInt (tipFont, composedTip) <= 360);
+
+    const ScopedUiLanguage ru (rrs::UiLanguage::Ru);
+    for (auto key : { TextKey::Diag_Latency, TextKey::Diag_Xrun, TextKey::Diag_Cpu,
+                      TextKey::Diag_Separator, TextKey::Diag_ValueUnavailable,
+                      TextKey::Diag_Tooltip, TextKey::Diag_OfflineTooltip,
+                      TextKey::Diag_XrunUnavailableTooltip, TextKey::Diag_MeterTooltip })
+        CHECK (juce::GlyphArrangement::getStringWidthInt (tipFont, tr (key)) <= 360);
+    const auto composedRu = tr (TextKey::Diag_Tooltip) + " - "
+                            + tr (TextKey::Diag_XrunUnavailableTooltip);
+    CHECK (juce::GlyphArrangement::getStringWidthInt (tipFont, composedRu) <= 360);
+
+    // The RU triad keeps the same placeholders and the same structure.
+    CHECK (formatTriad (state) == triad);
 }

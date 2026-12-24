@@ -114,7 +114,9 @@ namespace rrs
         statusLabel.setCaretVisible (true);
         statusLabel.setJustification (juce::Justification::centredLeft);
         statusLabel.setFont (brand::uiRegular (13.0f));
-        statusLabel.setIndents (0, 3);
+        // Epic 8 phase 3a: the status row grows to 28 px (message + triad +
+        // compact meter), so the single-line text gets a ~5 px top inset.
+        statusLabel.setIndents (0, 5);
         statusLabel.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
         statusLabel.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
         statusLabel.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
@@ -122,6 +124,13 @@ namespace rrs
         statusLabel.setColour (juce::TextEditor::highlightColourId, brand::accentMuted);
         statusLabel.setColour (juce::TextEditor::highlightedTextColourId, brand::textPrimary);
         setStatusLineColour (brand::textSecondary);
+
+        // Epic 8 phase 3a: reserve the triad zone ONCE from the widest plausible
+        // value set (the strip zones never re-flow when a digit changes) and
+        // seed the cached segments for the initial offline state.
+        diagReservedTriadWidth = juce::GlyphArrangement::getStringWidthInt (
+            brand::monoRegular (11.0f), diagnostics::formatTriad (diagnostics::worstCaseState()));
+        refreshDiagnosticsStrings();
 
         // M1: the live take HUD has its OWN line. When it shared the status label, its
         // once-a-second repaint erased warnings before the operator could read them
@@ -1522,6 +1531,207 @@ namespace rrs
             statusIsError = true;
             setStatusLineColour (brand::errorText);
             statusLabel.setText (stickyStatusText, juce::dontSendNotification);
+        }
+    }
+
+    //==============================================================================
+    // Epic 8 phase 3a: runtime diagnostics (LAT / XRUN / CPU) and the compact
+    // status-line input meter. Everything below runs on the MESSAGE THREAD only
+    // (the 30 Hz timer and paint); the audio callback is never touched.
+    //==============================================================================
+    void MainComponent::refreshRuntimeDiagnostics (juce::int64 nowMs)
+    {
+        diagnostics::Snapshot snapshot;
+        snapshot.deviceOpen = audio.hasActiveDevice();
+
+        if (snapshot.deviceOpen)
+        {
+            snapshot.latencyMs = audio.getEstimatedRoundTripLatencyMs();
+            snapshot.cpuPercent = audio.getCpuUsagePercent();
+
+            // XRUN: `juce::AudioIODevice::getXRunCount()` is public JUCE (CoreAudio
+            // and ALSA implement it) and `AudioEngine::getXRunCount()` reads it from
+            // the open device; -1 means no device / no counter on this backend ->
+            // unavailable ("--"), never a fake 0. The Tracker re-baselines when the
+            // device closes/reopens or the counter resets.
+            const auto xrun = diagnostics::xrunReading (true, audio.getXRunCount());
+            snapshot.xrunTotal = xrun.total;
+            snapshot.xrunAvailable = xrun.available;
+        }
+
+        diagTracker.update (nowMs, snapshot);
+
+        const auto& next = diagTracker.state();
+        const int activeChannels = next.deviceOpen
+                                       ? juce::jlimit (0, 2, audio.getNumActiveInputChannels())
+                                       : 0;
+
+        // M1: sync the state on EVERY tick; only the string rebuild/repaint is
+        // gated. The CPU percent is already the quantised integer the Tracker
+        // shows, and latency is compared in its displayed 0.1 ms resolution (no
+        // per-tick juce::String allocations).
+        const bool changed = next.deviceOpen != diagState.deviceOpen
+                             || next.xrunAvailable != diagState.xrunAvailable
+                             || next.xrunCount != diagState.xrunCount
+                             || juce::roundToInt (next.latencyMs * 10.0)
+                                    != juce::roundToInt (diagState.latencyMs * 10.0)
+                             || next.cpuPercent != diagState.cpuPercent
+                             || activeChannels != diagActiveInputChannels;
+
+        diagState = next;
+        diagActiveInputChannels = activeChannels;
+
+        if (! changed)
+            return;
+
+        refreshDiagnosticsStrings();
+        repaint();
+    }
+
+    void MainComponent::refreshDiagnosticsStrings()
+    {
+        diagLatencyText = diagnostics::latencySegment (diagState);
+        diagXrunText = diagnostics::xrunSegment (diagState);
+        diagCpuText = diagnostics::cpuSegment (diagState);
+        diagSeparatorText = diagnostics::triadSeparator();
+        diagMonoLabel = tr (TextKey::InputMeter_Mono);
+        diagUnavailableLabel = diagnostics::unavailableValue();
+
+        const auto font = brand::monoRegular (11.0f);
+        diagLatencyWidth = juce::GlyphArrangement::getStringWidthInt (font, diagLatencyText);
+        diagXrunWidth = juce::GlyphArrangement::getStringWidthInt (font, diagXrunText);
+        diagCpuWidth = juce::GlyphArrangement::getStringWidthInt (font, diagCpuText);
+        diagSeparatorWidth = juce::GlyphArrangement::getStringWidthInt (font, diagSeparatorText);
+    }
+
+    void MainComponent::paintStatusStrip (juce::Graphics& g)
+    {
+        if (statusStripRow.isEmpty())
+            return;
+
+        // Divider zones (spec §6.5: 1 px border, 8 px vertical inset).
+        g.setColour (brand::border);
+
+        if (statusStripShowTriad)
+            g.fillRect (statusStripDivider1);
+
+        if (statusStripShowMeter)
+            g.fillRect (statusStripDivider2);
+
+        // Export in progress dims the metrics to 60 % (spec §6.6).
+        const bool dimmed = exportInProgress || stemsInProgress || regionExportInProgress;
+        const float opacity = dimmed ? 0.6f : 1.0f;
+
+        auto levelColour = [] (diagnostics::Level level) -> juce::Colour
+        {
+            switch (level)
+            {
+                case diagnostics::Level::ok:          return brand::success;
+                case diagnostics::Level::warn:        return brand::warning;
+                case diagnostics::Level::overload:    return brand::error;
+                case diagnostics::Level::offline:
+                case diagnostics::Level::unavailable:
+                default:                              return brand::offline;
+            }
+        };
+
+        if (statusStripShowTriad)
+        {
+            const auto font = brand::monoRegular (11.0f);
+            g.setFont (font);
+
+            const int total = diagLatencyWidth + diagSeparatorWidth + diagXrunWidth
+                              + diagSeparatorWidth + diagCpuWidth;
+            int x = juce::jmax (statusStripTriad.getX(),
+                                statusStripTriad.getRight() - total);
+            const bool blinkOn = diagnostics::blinkVisible (diagnostics::monotonicNowMs());
+
+            auto drawSegment = [&] (const juce::String& text, int width, juce::Colour colour,
+                                    diagnostics::Level level, bool metric)
+            {
+                const auto cell = juce::Rectangle<int> (x, statusStripTriad.getY(), width,
+                                                        statusStripTriad.getHeight());
+                x += width;
+
+                if (metric && level == diagnostics::Level::overload && ! blinkOn)
+                    return;   // 1 Hz 50 % duty blink of the overloaded metric
+
+                g.setColour (colour.withMultipliedAlpha (opacity));
+                g.drawText (text, cell, juce::Justification::centredLeft, false);
+            };
+
+            const auto xrunState = diagnostics::xrunLevel (diagState);
+            const auto cpuState = diagnostics::cpuLevel (diagState);
+
+            drawSegment (diagLatencyText, diagLatencyWidth, brand::textSecondary,
+                         diagnostics::Level::ok, false);
+            drawSegment (diagSeparatorText, diagSeparatorWidth, brand::textTertiary,
+                         diagnostics::Level::ok, false);
+            drawSegment (diagXrunText, diagXrunWidth, levelColour (xrunState), xrunState, true);
+            drawSegment (diagSeparatorText, diagSeparatorWidth, brand::textTertiary,
+                         diagnostics::Level::ok, false);
+            drawSegment (diagCpuText, diagCpuWidth, levelColour (cpuState), cpuState, true);
+        }
+
+        if (statusStripShowMeter)
+        {
+            const auto layout = status_strip::compact::layout (
+                statusStripMeter.getX(), statusStripMeter.getY(),
+                statusStripMeter.getWidth(), statusStripMeter.getHeight(),
+                diagState.deviceOpen, diagActiveInputChannels);
+
+            for (int i = 0; i < layout.count; ++i)
+            {
+                const auto& labelBox = layout.labels[i];
+                const auto& barBox = layout.bars[i];
+
+                juce::String label;
+
+                if (layout.mode == status_strip::compact::Mode::offline)
+                    label = diagUnavailableLabel;
+                else if (layout.mode == status_strip::compact::Mode::mono)
+                    label = diagMonoLabel;
+                else
+                    label = i == 0 ? "L" : "R";
+
+                g.setColour (brand::textTertiary.withMultipliedAlpha (opacity));
+                g.setFont (brand::monoRegular (9.0f));
+                g.drawText (label,
+                            juce::Rectangle<int> (labelBox.x, labelBox.y, labelBox.w, labelBox.h),
+                            juce::Justification::centred, false);
+
+                const auto bar = juce::Rectangle<int> (barBox.x, barBox.y, barBox.w, barBox.h);
+                g.setColour (brand::meterTrough.withMultipliedAlpha (opacity));
+                g.fillRoundedRectangle (bar.toFloat(), 2.0f);
+
+                if (layout.mode == status_strip::compact::Mode::offline
+                    || i >= diagActiveInputChannels)
+                    continue;
+
+                const auto rms = MeterBallistics::normaliseMeterDb (statusMeterRms[(size_t) i].getDb());
+                const auto peak = MeterBallistics::normaliseMeterDb (statusMeterPeak[(size_t) i].getDb());
+                const float barH = (float) bar.getHeight();
+
+                if (rms > 0.0f)
+                {
+                    g.setColour (brand::vuGreen.withMultipliedAlpha (opacity));
+                    g.fillRoundedRectangle (bar.toFloat().withTrimmedTop (barH * (1.0f - rms)), 2.0f);
+                }
+
+                if (peak > 0.0f)
+                {
+                    const float peakY = (float) bar.getY() + barH * (1.0f - peak);
+                    g.setColour (brand::vuYellow.withMultipliedAlpha (opacity));
+                    g.fillRect (juce::Rectangle<float> ((float) bar.getX(), peakY - 1.0f,
+                                                        (float) bar.getWidth(), 1.5f));
+                }
+
+                if (statusMeterPeak[(size_t) i].getDb() >= -0.1f)
+                {
+                    g.setColour (brand::vuRed.withMultipliedAlpha (opacity));
+                    g.fillRoundedRectangle (bar.toFloat().withHeight (2.0f), 1.0f);
+                }
+            }
         }
     }
 
@@ -4137,6 +4347,10 @@ namespace rrs
         const auto now = juce::Time::getMillisecondCounterHiRes();
         const double dt = lastLaneMeterMs > 0.0 ? (now - lastLaneMeterMs) / 1000.0 : 1.0 / 30.0;
         lastLaneMeterMs = now;
+        // Epic 8 phase 3a: poll the engine's latency / CPU / device state and the
+        // device xrun counter on the message thread at 30 Hz (the XRUN window and
+        // blink phase use the MONOTONIC clock, so an NTP jump cannot stall them).
+        refreshRuntimeDiagnostics (diagnostics::monotonicNowMs());
         pumpMeters (dt);
 
         // D7: the debounced timeline-view write lands here (at most one per gesture).
@@ -5216,6 +5430,10 @@ namespace rrs
 
             g.restoreState();
         }
+
+        // Epic 8 phase 3a: status-line triad + compact input meter (the message
+        // zone is the read-only `statusLabel` child, painted after this).
+        paintStatusStrip (g);
     }
 
     void MainComponent::resized()
@@ -5229,11 +5447,53 @@ namespace rrs
 
         // The status line and the action row are bottom-anchored full-width, so
         // the sidebar column (Epic 8 phase 1a) can run down to the action row.
+        // Epic 8 phase 3a: the status row is 28 px and splits into three zones
+        // (message | LAT/XRUN/CPU triad | compact input meter); the RecordHud row
+        // above it and the action row below it keep their geometry (pure
+        // `status_strip` maths).
         auto outer = area;
-        recordHudLabel.setBounds (outer.removeFromBottom (18));
-        outer.removeFromBottom (2);
-        statusLabel.setBounds (outer.removeFromBottom (22));
-        outer.removeFromBottom (4);
+        recordHudLabel.setBounds (outer.removeFromBottom (status_strip::recordHudHeight));
+        outer.removeFromBottom (status_strip::recordHudGap);
+        statusStripRow = outer.removeFromBottom (status_strip::height);
+        outer.removeFromBottom (status_strip::statusToActionGap);
+
+        {
+            const auto metrics = status_strip::layout (statusStripRow.getWidth(),
+                                                       diagReservedTriadWidth,
+                                                       status_strip::compact::reservedWidth());
+            statusStripShowTriad = metrics.showTriad;
+            statusStripShowMeter = metrics.showMeter;
+            statusStripTriad = {};
+            statusStripMeter = {};
+            statusStripDivider1 = {};
+            statusStripDivider2 = {};
+
+            auto row = statusStripRow;
+
+            if (statusStripShowMeter)
+            {
+                statusStripMeter = row.removeFromRight (metrics.meterWidth);
+                row.removeFromRight (status_strip::zoneGap);
+                statusStripDivider2 = row.removeFromRight (status_strip::dividerWidth)
+                                          .withTrimmedTop (status_strip::dividerInsetY)
+                                          .withTrimmedBottom (status_strip::dividerInsetY);
+                row.removeFromRight (status_strip::zoneGap);
+            }
+
+            if (statusStripShowTriad)
+            {
+                statusStripTriad = row.removeFromRight (metrics.triadWidth);
+                row.removeFromRight (status_strip::zoneGap);
+                statusStripDivider1 = row.removeFromRight (status_strip::dividerWidth)
+                                          .withTrimmedTop (status_strip::dividerInsetY)
+                                          .withTrimmedBottom (status_strip::dividerInsetY);
+                row.removeFromRight (status_strip::zoneGap);
+            }
+
+            statusStripMessage = row.withWidth (juce::jmax (0, row.getWidth()));
+        }
+
+        statusLabel.setBounds (statusStripMessage);
 
         const auto actionHeight = layoutActionRow (outer);
         outer.removeFromBottom (actionHeight);
@@ -7721,10 +7981,30 @@ namespace rrs
 
     juce::String MainComponent::getTooltip()
     {
+        const auto position = getMouseXYRelative();
+
+        // Epic 8 phase 3a: status-line tooltips (triad explains offline /
+        // unavailable XRUN; the compact meter explains the active-channel pair).
+        // Checked BEFORE the export lock so the metrics stay explainable while a
+        // render runs (the strip is dimmed, not gone).
+        if (statusStripShowMeter && statusStripMeter.contains (position))
+            return tr (TextKey::Diag_MeterTooltip);
+
+        if (statusStripShowTriad && statusStripTriad.contains (position))
+        {
+            if (! diagState.deviceOpen)
+                return tr (TextKey::Diag_OfflineTooltip);
+
+            if (! diagState.xrunAvailable)
+                return tr (TextKey::Diag_Tooltip) + " - " + tr (TextKey::Diag_XrunUnavailableTooltip);
+
+            return tr (TextKey::Diag_Tooltip);
+        }
+
         if (! isEnabled() || anyExportBusy())
             return {};
 
-        const auto position = getMouseXYRelative();
+
         bool laneMaster = false;
 
         if (! automationLaneHitTest (position, laneMaster))
@@ -9385,6 +9665,36 @@ namespace rrs
                 laneMeterClipHold[(size_t) i] = 60;
             else if (laneMeterClipHold[(size_t) i] > 0)
                 --laneMeterClipHold[(size_t) i];
+        }
+
+        // Epic 8 phase 3a: compact status-line input meter ballistics. Reads the
+        // SAME per-channel accumulator as `InputMeter`/`MeterPanel`
+        // (`Session::peekInputMeter` — atomic peeks, no engine read-and-clear), only
+        // for the ACTIVE channels: mono -> one bar, stereo/multi -> the L/R pair.
+        // Offline channels decay to the floor (quiet bars, no flicker).
+        {
+            const bool deviceOpen = audio.hasActiveDevice();
+            const int activeChannels = deviceOpen
+                                           ? juce::jlimit (0, 2, audio.getNumActiveInputChannels())
+                                           : 0;
+
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                float peakDb = MeterBallistics::floorDb;
+                float rmsDb = MeterBallistics::floorDb;
+
+                if (ch < activeChannels)
+                {
+                    const auto reading = session.peekInputMeter (ch);
+                    peakDb = juce::Decibels::gainToDecibels (
+                        juce::jmax (reading.peak, 1.0e-6f), MeterBallistics::floorDb);
+                    rmsDb = juce::Decibels::gainToDecibels (
+                        juce::jmax (reading.rms, 1.0e-6f), MeterBallistics::floorDb);
+                }
+
+                statusMeterPeak[(size_t) ch].update (peakDb, dtSeconds);
+                statusMeterRms[(size_t) ch].update (rmsDb, dtSeconds);
+            }
         }
 
         // The master reading is published by Session::timerCallback (the single

@@ -1116,6 +1116,15 @@ namespace rrs::detail
             case TextKey::Main_ChannelsSummaryMany: return "Lane height: {h} px\n{n} tracks";
             case TextKey::Main_ScrollSuffix: return " - scroll";
             case TextKey::Main_StatusText: return "Tracks: {tracks} - Active inputs: {inputs}\nBuffer {buffer} - {rate} Hz\nLatency ~{lat} ms";
+            case TextKey::Diag_Latency: return "LAT {value}";
+            case TextKey::Diag_Xrun: return "XRUN {value}";
+            case TextKey::Diag_Cpu: return "CPU {value}";
+            case TextKey::Diag_Separator: return " | ";
+            case TextKey::Diag_ValueUnavailable: return "--";
+            case TextKey::Diag_Tooltip: return "Diagnostics: LAT, XRUN, CPU";
+            case TextKey::Diag_OfflineTooltip: return "No audio device: LAT, XRUN, CPU offline";
+            case TextKey::Diag_XrunUnavailableTooltip: return "XRUN unavailable";
+            case TextKey::Diag_MeterTooltip: return "Input meter: active channels (L/R or Mono)";
             case TextKey::Main_RecordingLostTitle: return "Recording stopped: audio device lost";
             case TextKey::Recovery_UncleanClose: return "The previous session did not close cleanly.\n\n";
             case TextKey::Recovery_UnsavedFound: return "An unsaved version of the session was found.\n\n";
