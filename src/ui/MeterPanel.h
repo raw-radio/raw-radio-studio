@@ -43,7 +43,7 @@ namespace rrs
     private:
         void timerCallback() override;
         void drawBar (juce::Graphics&, juce::Rectangle<int> area, const juce::String& caption,
-                      float peak, float hold) const;
+                      float peak, float hold, int labelWidth = 28) const;
 
         Session& session;
         std::function<void (bool)> onCollapsedChanged;
@@ -56,9 +56,20 @@ namespace rrs
             juce::String caption;
             float peak = 0.0f;
             float hold = 0.0f;
+            int labelWidth = 28;
         };
 
-        std::vector<Bar> bars;
+        /** A visual group of bars: the stable L/R pair (caption = hardware
+            numbers, 1 or 2 bars) in IN mode, or the unlabelled L/R master pair.
+            The group caption is drawn in a narrow left column spanning its bars,
+            so pairing costs no vertical space. */
+        struct Group
+        {
+            juce::String caption;
+            std::vector<Bar> bars;
+        };
+
+        std::vector<Group> groups;
         /** R4-3: max gain reduction of the monitor limiter since the last tick. */
         float limiterGrDb = 0.0f;
 
