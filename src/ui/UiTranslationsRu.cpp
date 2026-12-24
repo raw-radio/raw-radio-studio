@@ -20,6 +20,19 @@ namespace rrs::detail
     {
         switch (key)
         {
+            case TextKey::Engine_ChannelLocked: return "Во время концертной записи все каналы пишутся до Stop; остановить отдельный канал нельзя - это обрежет остальные.";
+            case TextKey::Engine_NoOpenSession: return "Сессия не открыта.";
+            case TextKey::Engine_OpenSessionFirst: return "Сначала откройте сессию.";
+            case TextKey::Engine_OpenSessionBeforeAddingTracks: return "Сначала откройте сессию, чтобы добавить треки.";
+            case TextKey::Engine_NoSuchTrack: return "Такого трека нет.";
+            case TextKey::Engine_NoSuchRegion: return "Такого региона нет.";
+            case TextKey::Engine_NoSuchMarker: return "Такого маркера нет.";
+            case TextKey::Engine_NoSuchPlugin: return "Такого плагина нет.";
+            case TextKey::Engine_CannotRemoveLastTrack: return "Нельзя удалить последний трек.";
+            case TextKey::Engine_CouldNotCreatePlugin: return "Не удалось создать плагин: {name}";
+            case TextKey::Engine_MissingAudio: return "Нет аудио: {path}";
+            case TextKey::Engine_CouldNotCreateTrackForChannel: return "Не удалось создать трек для канала \"{name}\".";
+            case TextKey::Engine_CouldNotArm: return "Не удалось подготовить канал \"{name}\" к записи: {reason}";
             case TextKey::Common_Ok: return "ОК";
             case TextKey::Common_Cancel: return "Отмена";
             case TextKey::Common_Close: return "Закрыть";

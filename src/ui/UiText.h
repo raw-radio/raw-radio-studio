@@ -15,7 +15,27 @@
 
 #include "ui/UiLanguage.h"
 
+// P0.5b: engine messages (`src/studio`) stay canonical English; the UI
+// localises them at display time through `localizeEngineMessage()`
+// (EngineStatusText.h). Every engine key is part of RRS_UI_TEXT_KEYS, its EN
+// entry is the verbatim engine string (checked by the unit suite).
+#define RRS_ENGINE_TEXT_KEYS(X) \
+    X(Engine_ChannelLocked) \
+    X(Engine_NoOpenSession) \
+    X(Engine_OpenSessionFirst) \
+    X(Engine_OpenSessionBeforeAddingTracks) \
+    X(Engine_NoSuchTrack) \
+    X(Engine_NoSuchRegion) \
+    X(Engine_NoSuchMarker) \
+    X(Engine_NoSuchPlugin) \
+    X(Engine_CannotRemoveLastTrack) \
+    X(Engine_CouldNotCreatePlugin) \
+    X(Engine_MissingAudio) \
+    X(Engine_CouldNotCreateTrackForChannel) \
+    X(Engine_CouldNotArm)
+
 #define RRS_UI_TEXT_KEYS(X) \
+    RRS_ENGINE_TEXT_KEYS(X) \
     X(Common_Ok) \
     X(Common_Cancel) \
     X(Common_Close) \
@@ -981,15 +1001,56 @@ namespace rrs
     /** The catalog text for `key` in `language` (EN/RU). */
     juce::String uiText (TextKey key, UiLanguage language);
 
-    /** Replaces `{name}` placeholders with the supplied values. */
+    /** Replaces `{name}` placeholders with the supplied values in ONE pass:
+        a value containing `{other}` is emitted verbatim and never substituted
+        again. Unknown placeholders stay literal. */
     inline juce::String applyPlaceholders (
         const juce::String& pattern,
         std::initializer_list<std::pair<const char*, juce::String>> values)
     {
-        auto result = pattern;
+        juce::String result;
+        const int length = pattern.length();
+        int pos = 0;
 
-        for (const auto& value : values)
-            result = result.replace ("{" + juce::String (value.first) + "}", value.second);
+        while (pos < length)
+        {
+            const int open = pattern.indexOfChar (pos, '{');
+
+            if (open < 0)
+            {
+                result << pattern.substring (pos);
+                break;
+            }
+
+            const int close = pattern.indexOfChar (open + 1, '}');
+
+            if (close < 0)
+            {
+                result << pattern.substring (pos);
+                break;
+            }
+
+            const auto name = pattern.substring (open + 1, close);
+            const juce::String* replacement = nullptr;
+
+            for (const auto& value : values)
+                if (name == juce::String (value.first))
+                {
+                    replacement = &value.second;
+                    break;
+                }
+
+            if (replacement == nullptr)
+            {
+                result << pattern.substring (pos, open + 1);
+                pos = open + 1;
+                continue;
+            }
+
+            result << pattern.substring (pos, open);
+            result << *replacement;
+            pos = close + 1;
+        }
 
         return result;
     }

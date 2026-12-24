@@ -250,6 +250,7 @@ target_sources(raw_radio_studio PRIVATE
     src/ui/CompactMeters.cpp
     src/ui/UiText.cpp
     src/ui/UiTranslationsRu.cpp
+    src/ui/EngineStatusText.cpp
     src/ui/MainComponent.cpp)
 
 # macOS app icon: the raster `.icns` generated from assets/brand/app-icon.svg by
@@ -365,6 +366,7 @@ target_sources(raw_radio_studio_tests PRIVATE
     src/ui/IconCache.cpp
     src/ui/UiText.cpp
     src/ui/UiTranslationsRu.cpp
+    src/ui/EngineStatusText.cpp
     src/studio/StudioProject.cpp)
 
 target_include_directories(raw_radio_studio_tests PRIVATE
@@ -454,7 +456,8 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     # focus — a real component, not a pure helper).
     src/ui/MarkerListPanel.cpp
     src/ui/UiText.cpp
-    src/ui/UiTranslationsRu.cpp)
+    src/ui/UiTranslationsRu.cpp
+    src/ui/EngineStatusText.cpp)
 
 target_include_directories(raw_radio_studio_integration_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")

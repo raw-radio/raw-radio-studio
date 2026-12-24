@@ -95,6 +95,7 @@
 #include "ui/UiText.h"
 #include "ui/AbReferenceUiModel.h"
 #include "ui/UiLanguage.h"
+#include "ui/EngineStatusText.h"
 #include "ui/MixFileModel.h"
 #include "ui/SceneBadgeModel.h"
 #include "ui/PluginTransferUiModel.h"
@@ -13675,6 +13676,289 @@ TEST_CASE ("ui text: brand fonts have Cyrillic glyphs for RU keys")
                 CHECK (false);
             }
     }
+}
+
+TEST_CASE ("ui engine text: every Engine key has EN, RU and matching placeholders")
+{
+    using namespace rrs;
+
+    auto check = [] (TextKey key)
+    {
+        const auto en = uiText (key, UiLanguage::En);
+        const auto ru = uiText (key, UiLanguage::Ru);
+        INFO ("EN: " << en.toStdString() << " RU: " << ru.toStdString());
+        CHECK (en.isNotEmpty());
+        CHECK (ru.isNotEmpty());
+        CHECK (placeholderNames (en) == placeholderNames (ru));
+        CHECK (containsCyrillic (ru));
+        CHECK (onlyAllowedRuChars (ru));
+        CHECK (en.length() <= 1000);
+        CHECK (ru.length() <= juce::jmax (3 * en.length(), 64));
+
+        for (auto c : en)
+        {
+            CHECK (allowedEnChar (c));
+            CHECK (c <= 0x7E);
+        }
+    };
+
+#define RRS_TEST_ENGINE_KEY(name) check (TextKey::name);
+    RRS_ENGINE_TEXT_KEYS(RRS_TEST_ENGINE_KEY)
+#undef RRS_TEST_ENGINE_KEY
+
+    // Engine EN entries are verbatim engine text: the channel-lock canonical string
+    // and the pilot Session.cpp messages must not drift from the engine.
+    CHECK (uiText (TextKey::Engine_ChannelLocked, UiLanguage::En)
+           == juce::String (concertguard::channelLockedMessage));
+    CHECK (uiText (TextKey::Engine_NoOpenSession, UiLanguage::En) == "No open session.");
+    CHECK (uiText (TextKey::Engine_OpenSessionFirst, UiLanguage::En) == "Open a session first.");
+    CHECK (uiText (TextKey::Engine_OpenSessionBeforeAddingTracks, UiLanguage::En)
+           == "Open a session before adding tracks.");
+    CHECK (uiText (TextKey::Engine_NoSuchTrack, UiLanguage::En) == "No such track.");
+    CHECK (uiText (TextKey::Engine_NoSuchRegion, UiLanguage::En) == "No such region.");
+    CHECK (uiText (TextKey::Engine_NoSuchMarker, UiLanguage::En) == "No such marker.");
+    CHECK (uiText (TextKey::Engine_NoSuchPlugin, UiLanguage::En) == "No such plugin.");
+    CHECK (uiText (TextKey::Engine_CannotRemoveLastTrack, UiLanguage::En)
+           == "Cannot remove the last track.");
+    CHECK (uiText (TextKey::Engine_CouldNotCreatePlugin, UiLanguage::En)
+           == "Could not create plugin: {name}");
+    CHECK (uiText (TextKey::Engine_MissingAudio, UiLanguage::En)
+           == "Missing audio: {path}");
+    CHECK (uiText (TextKey::Engine_CouldNotCreateTrackForChannel, UiLanguage::En)
+           == "Could not create a track for channel \"{name}\".");
+    CHECK (uiText (TextKey::Engine_CouldNotArm, UiLanguage::En)
+           == "Could not arm \"{name}\": {reason}");
+}
+
+TEST_CASE ("ui engine text: exact messages localize in RU and unknown fall back to EN")
+{
+    using namespace rrs;
+
+    auto checkExact = [] (TextKey key)
+    {
+        const auto en = uiText (key, UiLanguage::En);
+
+        if (! en.containsChar ('{'))
+            CHECK (localizeEngineMessage (en, UiLanguage::Ru)
+                   == uiText (key, UiLanguage::Ru));
+    };
+
+#define RRS_TEST_ENGINE_KEY(name) checkExact (TextKey::name);
+    RRS_ENGINE_TEXT_KEYS(RRS_TEST_ENGINE_KEY)
+#undef RRS_TEST_ENGINE_KEY
+
+    {
+        const ScopedUiLanguage ru (UiLanguage::Ru);
+        CHECK (localizeEngineMessage ("No such track.") == "Такого трека нет.");
+        CHECK (containsCyrillic (localizeEngineMessage ("Cannot remove the last track.")));
+        CHECK (localizeEngineMessage ("Could not create plugin: Reverb")
+               == "Не удалось создать плагин: Reverb");
+    }
+
+    // Unknown messages fall back to the canonical text in every language.
+    const juce::String unknown = "Some engine failure the catalog has never seen.";
+    CHECK (localizeEngineMessage (unknown, UiLanguage::Ru) == unknown);
+    CHECK (localizeEngineMessage (unknown, UiLanguage::En) == unknown);
+    CHECK (localizeEngineMessage ("", UiLanguage::Ru).isEmpty());
+
+    // "where: reason": the where prefix stays verbatim, a known reason is localised.
+    CHECK (localizeEngineMessage ("region 42: No such region.", UiLanguage::Ru)
+           == juce::String ("region 42: ") + uiText (TextKey::Engine_NoSuchRegion, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("plugins[2].state: No such plugin.", UiLanguage::Ru)
+           == juce::String ("plugins[2].state: ") + uiText (TextKey::Engine_NoSuchPlugin, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("region 42: custom refusal", UiLanguage::Ru)
+           == "region 42: custom refusal");
+}
+
+TEST_CASE ("ui engine text: templates keep names, paths and numbers verbatim")
+{
+    using namespace rrs;
+
+    CHECK (localizeEngineMessage ("Could not create plugin: My {Weird} Plugin 32-bit / v1.2",
+                                  UiLanguage::Ru)
+           == "Не удалось создать плагин: My {Weird} Plugin 32-bit / v1.2");
+
+    const juce::String path = "/Users/me/concert audio/01_kick - copy (2).wav";
+    CHECK (localizeEngineMessage ("Missing audio: " + path, UiLanguage::Ru)
+           == juce::String::fromUTF8 ("Нет аудио: ") + path);
+
+    // Cyrillic argument and spaces in a channel role stay verbatim.
+    const juce::String role = juce::String::fromUTF8 (" Бочка 1 ");
+    const auto roleMessage = juce::String ("Could not create a track for channel \"")
+                                 + role + "\".";
+    CHECK (localizeEngineMessage (roleMessage, UiLanguage::Ru)
+           == juce::String::fromUTF8 ("Не удалось создать трек для канала \" Бочка 1 \"."));
+
+    // `{name}` is never recursively localised, even when it looks like an engine error.
+    CHECK (localizeEngineMessage ("Could not create plugin: No such track.", UiLanguage::Ru)
+           == "Не удалось создать плагин: No such track.");
+
+    // `{reason}` is a nested error and is localised.
+    CHECK (localizeEngineMessage ("Could not arm \"Kick 1\": No such track.", UiLanguage::Ru)
+           == "Не удалось подготовить канал \"Kick 1\" к записи: Такого трека нет.");
+
+    // Two-level nesting resolves both levels.
+    CHECK (localizeEngineMessage ("Could not arm \"Kick 1\": Could not create plugin: Synth",
+                                  UiLanguage::Ru)
+           == "Не удалось подготовить канал \"Kick 1\" к записи: "
+              "Не удалось создать плагин: Synth");
+
+    // An unknown nested reason is kept verbatim.
+    CHECK (localizeEngineMessage ("Could not arm \"Kick 1\": no input device assigned yet.",
+                                  UiLanguage::Ru)
+           == "Не удалось подготовить канал \"Kick 1\" к записи: no input device assigned yet.");
+
+    // Deep nesting stops at the bounded depth instead of recursing forever.
+    const auto localized = localizeEngineMessage (
+        "Could not arm \"L1\": Could not arm \"L2\": Could not arm \"L3\": "
+        "Could not arm \"L4\": No such track.",
+        UiLanguage::Ru);
+    CHECK (localized.contains ("Не удалось подготовить канал \"L1\""));
+    CHECK (localized.contains ("Не удалось подготовить канал \"L3\""));
+    CHECK (localized.contains ("Не удалось подготовить канал \"L4\" к записи: No such track."));
+}
+
+TEST_CASE ("ui engine text: English UI returns canonical messages unchanged")
+{
+    using namespace rrs;
+
+    const ScopedUiLanguage en (UiLanguage::En);
+
+    auto checkKey = [] (TextKey key)
+    {
+        const auto text = uiText (key, UiLanguage::En);
+        INFO (text.toStdString());
+        CHECK (localizeEngineMessage (text, UiLanguage::En) == text);
+
+        if (! text.containsChar ('{'))
+            CHECK (localizeEngineMessage (text) == text);
+    };
+
+#define RRS_TEST_ENGINE_KEY(name) checkKey (TextKey::name);
+    RRS_ENGINE_TEXT_KEYS(RRS_TEST_ENGINE_KEY)
+#undef RRS_TEST_ENGINE_KEY
+
+    CHECK (localizeEngineMessage ("Could not create plugin: Reverb", UiLanguage::En)
+           == "Could not create plugin: Reverb");
+    CHECK (localizeEngineMessage ("Could not create plugin: Reverb")
+           == "Could not create plugin: Reverb");
+    CHECK (localizeEngineMessage ("region 42: No such region.")
+           == "region 42: No such region.");
+    CHECK (localizeEngineMessage ("Could not arm \"Kick 1\": No such track.")
+           == "Could not arm \"Kick 1\": No such track.");
+
+    const juce::String unknown = "Raw engine message.";
+    CHECK (localizeEngineMessage (unknown) == unknown);
+
+    const juce::StringArray warnings { "First engine warning.", "No such track." };
+    CHECK (localizeEngineMessages (warnings) == "First engine warning.  No such track.");
+
+    const juce::StringArray empty;
+    CHECK (localizeEngineMessages (empty, UiLanguage::Ru).isEmpty());
+}
+
+TEST_CASE ("ui engine text: localisation is idempotent and does not re-substitute arguments")
+{
+    using namespace rrs;
+
+    auto checkIdempotent = [] (TextKey key)
+    {
+        const auto en = uiText (key, UiLanguage::En);
+
+        if (! en.containsChar ('{'))
+        {
+            const auto once = localizeEngineMessage (en, UiLanguage::Ru);
+            CHECK (localizeEngineMessage (once, UiLanguage::Ru) == once);
+        }
+    };
+
+#define RRS_TEST_ENGINE_KEY(name) checkIdempotent (TextKey::name);
+    RRS_ENGINE_TEXT_KEYS(RRS_TEST_ENGINE_KEY)
+#undef RRS_TEST_ENGINE_KEY
+
+    // Arguments containing placeholder syntax survive verbatim and are not
+    // substituted again (single-pass substitution).
+    const juce::String trickyName = "Synth {name} {path} {error}";
+    const auto once = localizeEngineMessage ("Could not create plugin: " + trickyName,
+                                             UiLanguage::Ru);
+    CHECK (once == juce::String::fromUTF8 ("Не удалось создать плагин: ") + trickyName);
+    CHECK (localizeEngineMessage (once, UiLanguage::Ru) == once);
+    CHECK (localizeEngineMessage (once, UiLanguage::En) == once);
+
+    const auto nested = localizeEngineMessage (
+        "Could not arm \"ch 1\": Could not arm \"ch 2\": No such track.", UiLanguage::Ru);
+    CHECK (nested == "Не удалось подготовить канал \"ch 1\" к записи: "
+                     "Не удалось подготовить канал \"ch 2\" к записи: Такого трека нет.");
+    CHECK (localizeEngineMessage (nested, UiLanguage::Ru) == nested);
+
+    // Already-RU and unknown text are untouched.
+    const auto ru = localizeEngineMessage ("No such plugin.", UiLanguage::Ru);
+    CHECK (localizeEngineMessage (ru, UiLanguage::Ru) == ru);
+    CHECK (localizeEngineMessage ("Unknown engine text", UiLanguage::Ru) == "Unknown engine text");
+
+    const juce::StringArray messages { "No such track.", "Could not create plugin: Synth {name}" };
+    const auto joined = localizeEngineMessages (messages, UiLanguage::Ru);
+    CHECK (joined == "Такого трека нет.  Не удалось создать плагин: Synth {name}");
+}
+
+TEST_CASE ("ui engine text: SessionStatusText localises the channel-lock refusal")
+{
+    using namespace rrs;
+
+    const juce::String canonical (concertguard::channelLockedMessage);
+    CHECK (uiText (TextKey::Engine_ChannelLocked, UiLanguage::En) == canonical);
+    CHECK (uiText (TextKey::Concert_ChannelLockedStatus, UiLanguage::En) == canonical);
+    CHECK (uiText (TextKey::Engine_ChannelLocked, UiLanguage::Ru)
+           == uiText (TextKey::Concert_ChannelLockedStatus, UiLanguage::Ru));
+
+    // EN: canonical refusal unchanged through the SessionStatusText path.
+    {
+        const ScopedUiLanguage en (UiLanguage::En);
+        CHECK (sessionStatusText (canonical) == canonical);
+        CHECK (localizeEngineMessage (canonical) == canonical);
+    }
+
+    // RU: the refusal maps to the localised engine key (the same text the
+    // sessionRefusalText wrapper returns for a locked Session).
+    {
+        const ScopedUiLanguage ru (UiLanguage::Ru);
+        const auto localized = sessionStatusText (canonical);
+        CHECK (localized == uiText (TextKey::Engine_ChannelLocked, UiLanguage::Ru));
+        CHECK (containsCyrillic (localized));
+        CHECK (onlyAllowedRuChars (localized));
+        CHECK (sessionStatusText (localized) == localized);
+        CHECK (sessionStatusText ("No such track.")
+               == uiText (TextKey::Engine_NoSuchTrack, UiLanguage::Ru));
+    }
+
+    // Explicit language wins over the process current language.
+    {
+        const ScopedUiLanguage en (UiLanguage::En);
+        CHECK (sessionStatusText (canonical, UiLanguage::Ru)
+               == uiText (TextKey::Engine_ChannelLocked, UiLanguage::Ru));
+    }
+}
+
+TEST_CASE ("ui text: applyPlaceholders does not re-substitute an argument")
+{
+    using namespace rrs;
+
+    // A value that looks like another placeholder is emitted verbatim.
+    CHECK (applyPlaceholders ("{a} and {b}", { { "a", juce::String ("{b}") },
+                                              { "b", juce::String ("B") } })
+           == "{b} and B");
+    CHECK (applyPlaceholders ("{a}{a}", { { "a", juce::String ("{a}") } }) == "{a}{a}");
+    CHECK (applyPlaceholders ("value: {name}", { { "name", juce::String ("{name}") } })
+           == "value: {name}");
+
+    // Unknown placeholders and already-substituted text stay literal.
+    CHECK (applyPlaceholders ("{missing}", { { "other", juce::String ("x") } }) == "{missing}");
+    CHECK (applyPlaceholders ("no placeholders", { { "a", juce::String ("x") } })
+           == "no placeholders");
+
+    // Existing catalog use keeps working: tr() substitutes once.
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (tr (TextKey::Fx_AddedStatus, { { "label", "A{label}B" } }) == "Added A{label}B.");
 }
 
 TEST_CASE ("bus model: send levels, labels and strip send-row geometry (A3/P3-1)")
