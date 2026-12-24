@@ -90,7 +90,8 @@ namespace rrs
         float loudnessRangeLu = 0.0f;
         /** FR-MM-17 (P5-3.1, docs/MONO_CHECK.md): the engine meter run on the
             folded mono signal `0.5*(L+R)` (mono file: the signal itself; >2
-            channels: the first two as L/R). Additive fields. */
+            channels: the first two as L/R), duplicated to L/R for the 2-channel
+            BS.1770 meter. Additive fields. */
         float monoSumIntegratedLufs = 0.0f;
         float monoSumTruePeakDb = 0.0f;
         /** `monoSumIntegratedLufs - integratedLufs` in LU; 0.0 for a mono file

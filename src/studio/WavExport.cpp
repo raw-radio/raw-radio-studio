@@ -113,10 +113,14 @@ namespace rrs
             meter.prepare (reader->sampleRate, channels, blockSize);
 
             te::LoudnessMeter monoMeter;
-            juce::AudioBuffer<float> monoBuffer (1, blockSize);
+            // The folded mono is fed DUPLICATED into a 2-channel meter (mono
+            // sample in L and R), so the BS.1770 channel sum matches the stereo
+            // file's meter: correlated stereo (L=R) folds to the same reading
+            // (delta ~ 0), uncorrelated loses ~3 LU, anti-phase collapses.
+            juce::AudioBuffer<float> monoBuffer (2, blockSize);
 
             if (! isMonoFile)
-                monoMeter.prepare (reader->sampleRate, 1, blockSize);
+                monoMeter.prepare (reader->sampleRate, 2, blockSize);
 
             juce::AudioBuffer<float> buffer (channels, blockSize);
 
@@ -168,8 +172,8 @@ namespace rrs
                     auto* mono = monoBuffer.getWritePointer (0);
                     mono_sum::foldStereoToMono (buffer.getReadPointer (0),
                                                 buffer.getReadPointer (1), mono, samples);
-                    const float* monoPtr = mono;
-                    monoMeter.process (&monoPtr, 1, samples);
+                    monoBuffer.copyFrom (1, 0, mono, samples);
+                    monoMeter.process (monoBuffer.getArrayOfReadPointers(), 2, samples);
                 }
 
                 position += samples;

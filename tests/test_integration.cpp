@@ -29139,7 +29139,8 @@ TEST_CASE ("mastering render: measurement failure writes an explicit report erro
 }
 
 // FR-MM-17 (P5-3.1, docs/MONO_CHECK.md): the mono-fold readability contract —
-// the engine's own `te::LoudnessMeter` on `0.5*(L+R)` gives additive
+// the engine's own `te::LoudnessMeter` (2-channel, folded mono duplicated to
+// L/R so BS.1770 sums like the stereo file) gives additive
 // monoSumIntegratedLufs / monoSumTruePeakDb / deltaStereoMonoLu alongside the
 // existing stereo readings (no second pass, no analyser of our own — NG9).
 TEST_CASE ("mono check: engine meter on folded mono and delta contract (FR-MM-17, P5-3.1)")
@@ -29186,9 +29187,9 @@ TEST_CASE ("mono check: engine meter on folded mono and delta contract (FR-MM-17
                                    * frequency * (double) i / sampleRate);
     };
 
-    // --- correlated stereo (L == R): fold is the channel itself; the stereo meter
-    //     sums both BS.1770 channels (+3.01 LU), so the mono sum reads 3.01 LU
-    //     lower; true peak of the fold matches (same amplitude). ---------------
+    // --- correlated stereo (L == R): fold is the channel itself, duplicated to
+    //     L/R it is the same 2-channel signal the stereo meter saw -> delta ~ 0;
+    //     true peak of the fold matches (same amplitude). ----------------------
     const auto correlated = writeSineWav (dir.getChildFile ("correlated.wav"),
                                           sampleRate, seconds, 0.5f, 440.0, 2);
     REQUIRE (correlated.existsAsFile());
@@ -29201,7 +29202,7 @@ TEST_CASE ("mono check: engine meter on folded mono and delta contract (FR-MM-17
     CHECK (corr.monoSumTruePeakDb == doctest::Approx (corr.truePeakDb).epsilon (0.01));
     CHECK (corr.deltaStereoMonoLu
            == doctest::Approx (corr.monoSumIntegratedLufs - corr.integratedLufs).epsilon (0.001));
-    CHECK (corr.deltaStereoMonoLu == doctest::Approx (-3.0103f).epsilon (0.02));
+    CHECK (std::abs (corr.deltaStereoMonoLu) < 0.05f);
 
     // --- anti-phase (L == -R): the fold cancels to silence; the mono meter sits
     //     at its silence floor and the delta is strongly negative -------------
@@ -29226,8 +29227,8 @@ TEST_CASE ("mono check: engine meter on folded mono and delta contract (FR-MM-17
            == doctest::Approx (anti.monoSumIntegratedLufs - anti.integratedLufs).epsilon (0.001));
     CHECK (anti.deltaStereoMonoLu < -20.0f);
 
-    // --- wide/uncorrelated stereo (different tones per channel): fold loses the
-    //     two channels' mutual energy (about -6 LU vs stereo) ----------------
+    // --- wide/uncorrelated stereo (different tones per channel): the folded
+    //     mono loses the two channels' mutual energy (about -3 LU vs stereo) --
     const auto wideFile = writeCustom ("wide.wav", 2,
         [&] (juce::AudioBuffer<float>& buffer, int numSamples)
         {
@@ -29243,9 +29244,8 @@ TEST_CASE ("mono check: engine meter on folded mono and delta contract (FR-MM-17
     REQUIRE (wide.valid);
     CHECK (wide.deltaStereoMonoLu
            == doctest::Approx (wide.monoSumIntegratedLufs - wide.integratedLufs).epsilon (0.001));
-    CHECK (wide.deltaStereoMonoLu < -4.0f);
-    CHECK (wide.deltaStereoMonoLu > -8.0f);
-    CHECK (wide.deltaStereoMonoLu < corr.deltaStereoMonoLu);
+    CHECK (wide.deltaStereoMonoLu == doctest::Approx (-3.0103f).epsilon (0.1));
+    CHECK (wide.deltaStereoMonoLu < corr.deltaStereoMonoLu - 1.0f);
 
     // --- mono file: no fold; the mono-sum fields are exact copies of the existing
     //     readings and the delta is exactly 0 ----------------------------------
@@ -29279,12 +29279,13 @@ TEST_CASE ("mono check: engine meter on folded mono and delta contract (FR-MM-17
     const auto surround = rrs::WavExport::measureFile (surroundFile);
     REQUIRE (surround.valid);
     CHECK (surround.numChannels == 4);
-    // Fold 0.5*(L+R) equals the mono 0.5-amplitude 440 Hz signal: the mono sum is
-    // the same reading as the mono file above, independent of channels 3 and 4.
+    // Fold 0.5*(L+R) equals the mono 0.5-amplitude 440 Hz signal; the mono sum
+    // is measured duplicated to L/R (same as the correlated stereo file), so it
+    // matches `corr`'s readings independent of channels 3 and 4.
     CHECK (surround.monoSumIntegratedLufs
-           == doctest::Approx (mono.integratedLufs).epsilon (0.001));
+           == doctest::Approx (corr.integratedLufs).epsilon (0.001));
     CHECK (surround.monoSumTruePeakDb
-           == doctest::Approx (mono.truePeakDb).epsilon (0.001));
+           == doctest::Approx (corr.truePeakDb).epsilon (0.001));
     CHECK (surround.deltaStereoMonoLu
            == doctest::Approx (surround.monoSumIntegratedLufs - surround.integratedLufs)
                   .epsilon (0.001));
