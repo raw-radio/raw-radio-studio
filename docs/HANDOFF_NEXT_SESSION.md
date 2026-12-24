@@ -2,14 +2,31 @@
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.28, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z9`, `§5.6`);
+§7.7–§7.29, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z9`, `§5.6`);
 план — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §2, §2b, §4, §3, §5); канон
-требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.32.0; P2-1 1a `f95bbd2` — 1d `f52f156`, P2-2a
+требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.33.0; P2-1 1a `f95bbd2` — 1d `f52f156`, P2-2a
 `a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2 dedup `0c91e0c`, P4-1
-`efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c `922a110` delivered;
-FR-CAP-30/31 delivered `5bec73a`).
+`efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c `922a110`, P4-4 `804fac8`
+delivered; FR-CAP-30/31 delivered `5bec73a`).
 
-## 0. Снимок 2026-12-24 — P4-3c reference A/B panel UI доставлено; P4-3 полностью в коде
+## 0. Снимок 2026-12-24 — P4-4 per-session mastering settings и диалог доставлены; P4 (1–4) полностью в коде
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `804fac8`** — `merge: P4-4 per-session mastering settings and dialog (FR-MM-10, FR-MST-2/5/7)` (`--no-ff --signoff`; ветка `feat/p4-4-mastering` от `main` `b707f37` (UX-спека `docs/UX_MASTERING_SETTINGS.md`): `40a3902` (`feat(studio): P4-4 per-session mastering settings and dialog (FR-MM-10, FR-MST-2/5/7)`) + фиксы ревью `075f7c4`, `57a6f4d`; 21 файл, +3 459/−121; новые `src/studio/MasteringTargets.h`, `src/ui/MasteringSettingsModel.h`, `src/ui/MasteringSettingsDialog.{h,cpp}`, `src/ui/ActionRowLayout.h`, `assets/icons/sliders-horizontal.svg`) + текущий docs-коммит (локальный, не запушен). В `main`: P4-1 (`efd5a36`), P4-2 (`36f2f9a`), P4-3a (`d94d6c8`), P4-3b (`bf40b03`), P4-3c (`922a110`), **P4-4 (`804fac8`)** — **P4 (P4-1..P4-4) полностью доставлен в части кода** |
+| Ревью P4-4 | 1-й раунд `changes requested` (M1 `--true-peak` на plain-сессии не включал `normaliseByLUFS` — флаг инертен; m1 rollback при ошибке `save()` оставлял failed-транзакцию в redo; m2 callback диалога без `sessionSerial`; m3 тест-гэпы/точность/CLI-бинарник; m4 locale-зависимый `strtod` в `parseNumeric`) → `075f7c4` → дельта `changes requested` (M-new `saveInternal(false)` без лифта monitoring bypass/bus-listen → временное состояние утекало в `.tracktionedit` + bypass оставался; m-a порядок проверок в callback; m-b тест silent-rename-fail; m-c fallback текста ошибки; m-d CLI-парсер `strtod`; m-e ниты) → `57a6f4d` → дельта **`approve with comments`** (блокеров/мажоров нет) |
+| Гейт 2 (P4-4) | **ASan на `57a6f4d` (105, инкрементально): сборка `1 377 s`, `ctest` 12/12, `513.82 s`** (integration `463.77 s`); targeted ASan `mastering settings:*`, `mastering render*`, `WavExport*`, `A/B reference:*` — 40/40 (5 513) |
+| Числа P4-4 | Release (105): unit **271 / 193 303** (Mac 271 / 193 290); `mastering settings:*` **10/10 (454)**; регресс **150/150 (10 131)** (`mastering render*`, `WavExport*`, `region export*`, `stems export*`, `A/B reference*`, `reference A/B UI panel*`, `mix recipe*`, `mix scenes*`, `automation:*`, `markup:*`, `meters:*`, `concert session:*`); Mac fast-set 3/3; `--i18n` OK; `add_test=12` |
+| Что вошло | `MasteringTargets.h` (pure): `WavExportMastering`/`defaultMastering()` перенесены из `WavExport.h`, `MasteringSettings`, `validate/parseNumeric/canonicalize/toJson/fromJson/sameSettings/toWavExportMastering/applyCliOverrides`; диапазоны target −70.0…0.0, ceiling −30.0…0.0, дефолты `{true, −13.5, true, −1.0, false}`; `parseNumeric` — ручной ASCII decimal без locale, `,`/`.`, без экспоненты/ведущей точки; JSON 5 ключей, per-field default, `dither` всегда false; stored-цели квантуются к 0.1 дБ; `--normalise-lufs [target]`, `--true-peak [ceiling]` (включает `normaliseByLUFS=true` + `limitTruePeak=true` + ceiling), `--plain-render` (оба false), конфликт → exit 2. Session: корневое свойство `.tracktionedit` `rrsMasteringTargets` (JSON; не recipe/scene/notes/app-settings; переживает save/open); `getMasteringSettings()`/`setMasteringSettings(settings, error)` (+ алиасы `get/setMasteringTargets`, `masteringForSession`); валидация до мутации; одна undo `"Mastering settings"` + save; no-op равного; A/B guard; тихое сохранение `saveInternalQuietLiftingTransients()` (лифт monitoring bypass/bus-listen до записи, без модалок, подтверждение записи timestamp/probe+clean); откат `undoCurrentTransactionOnly()` + восстановление dirty; fallback `"Could not save the session."`. CLI (`main.cpp`): база = сессия (если Edit открыт) иначе `defaultMastering()`, `applyCliOverrides` поверх, флаги в сессию не пишутся, `parseNumeric`; проверено бинарём на 105 (plain-сессия + `--true-peak -0,5` → `normaliseByLUFS:true, normaliseToLevelDb:-15.0, limitTruePeak:true, truePeakCeilingDb:-0.5, dither:false`; `--plain-render` → оба false; `--normalise-lufs -14,5` → `-14.5`; `.tracktionedit` md5 не изменился). GUI: `exportSession`/`exportRegion`/Markup `Export mix` → `masteringForSession(session)`; `beginWavExport` без `defaultMastering()`; стемы/multitrack/raw — без mastering; отчёт `targets.*` = фактические значения; `dither` false. UI: `MasteringSettingsDialog` 440×330 (native title bar, Esc/Enter/Tab 1..7; `Normalise by LUFS` + `Target (LUFS)` 72×22, hint −70…0; `Limit true peak` + `Ceiling (dBTP)`, hint −30…0; статичная строка `Dither: off (24-bit)` без тумблера; caveat hold-back + CLI-override note; `Reset to defaults`/`Cancel`/`OK`; валидация `,`→`.`, строгий парсинг, диапазон, фокус в проблемное поле, диалог открыт; статусы `Mst_Saved*`/`Mst_SaveFailed{error}`), icon-only `masteringButton` (`sliders-horizontal.svg`) в тулбаре после `stemsButton` + пункт `Mastering settings...` (`Marker_MenuMastering`, id 4) в меню Markup; disabled при `anyExportBusy()` (вкл. A/B-замер) и без сессии; `sessionSerial` + `SafePointer` в callback; `ActionRowLayout.h` gap 8→6 (5-я кнопка не переносится на 1100×820). i18n: **28 новых ключей** EN/RU (`Main_BtnMastering`, `Main_MasteringTip`, `Marker_MenuMastering`, `Mst_*`) |
+| Решения | R6-9 dither — подтверждено **off at 24-bit** (фиксировано, без тумблера/CLI v1; `targets.dither=false`); brickwall/−13.5 LUFS — свой DSP не пишем (NG9/D34), внешний лимитер в мастер-цепи через существующий хост или `cm`/ffmpeg вне студии; per-session targets — свойство Edit `rrsMasteringTargets`; **precedence CLI > session > defaults**; stored-цели квантуются 0.1 дБ, CLI override и отчёт — точные; `PLUGIN_SET.md` (FR-MM-15) — кандидаты **не утверждены** (research `scout` в работе, имена не выдумывать), бинарники не бандлятся |
+| Follow-up'ы P4-4 (не блокеры) | свести лифт bypass/bus-listen в один приватный хелпер (`save()`/`saveAs()`/quiet; `saveVerified()` pre-existing без лифта); в `USAGE` отметить CLI-формат чисел (`,`/`.`, без экспоненты/ведущей точки); убрать мёртвую ветку `editFile == File()` в helper / ранний выход `isWriteSuppressed()` до probe; pre-existing флейка `bypass: autosave lifts and restores the monitoring bypass` (2/8 прогонов на Mac под нагрузкой — не P4-4); реальный запуск диалога/модальность — ручной пункт; silent-fail тест на root/Windows пропускается (`MESSAGE`); Windows-ветка не собиралась; ранее открытые follow-up'ы P4-1..P4-3 — сохраняются |
+| Приёмка | **ручная приёмка P4** (`MANUAL_TEST_P4.md` `[4-1]`–`[4-4]`, вкл. визуал диалога/тулбара/RU) — **pending у владельца**; сборка — из `main` `804fac8`+ или новая dmg (решение владельца). Установленная `f52f156` не менялась (P4-1..P4-4 и P2-2 2a–2d в неё не входят) |
+| Очередь | **next P5** (стерео-спред/ширина + внешние/свои плагины, ADR 0006) → **P0.5b** → пакет **R** → агент; **P2-1e** (добор тестов/приёмка P2); дождаться **приёмки P4**; фикс macOS-раннера — отдельной строкой |
+| Детали | `EPIC9_GAPS.md` §5.6 (R6-2/7/8/9, статус-блок P4-4); `HANDOFF_MIX_MASTERING.md` §7.29, §11; `PLAN_STUDIO_LEVEL.md` §5; `STUDIO_SPEC.md` 1.33.0; `MANUAL_TEST_P4.md` §9 `[4-4]`; `PLUGIN_SET.md`; `UX_MASTERING_SETTINGS.md`; `MIXING_GUIDE.md` §8.4/§8.5; `USAGE_RU.md` §19 / `USAGE.md` §19 |
+
+---
+
+## 0a. Снимок 2026-12-24 — P4-3c reference A/B panel UI доставлено; P4-3 полностью в коде (история)
 
 | Что | Значение |
 |---|---|
@@ -277,6 +294,95 @@ frontend-dev / designer / docs-writer / code-reviewer / devops), гонять г
 вне выданных пакетов без решения владельца.
 **Контекст прошлой сессии исчерпан — ты начинаешь с нуля; опирайся только на этот промпт и файлы
 репозитория, не на историю чата.**
+
+Состояние на 2026-12-24 (новая сборка docs): main HEAD 804fac8 (merge: P4-4 per-session mastering
+settings and dialog (FR-MM-10, FR-MST-2/5/7); ветка feat/p4-4-mastering от main b707f37
+(UX-спека docs/UX_MASTERING_SETTINGS.md): 40a3902 (feat(studio): P4-4 per-session mastering
+settings and dialog (FR-MM-10, FR-MST-2/5/7)) + фиксы ревью 075f7c4 (M1 + m1-m4), 57a6f4d
+(M-new + m-a-m-e) -> merge 804fac8; --no-ff --signoff; 21 файл, +3459/-121; новые
+src/studio/MasteringTargets.h, src/ui/MasteringSettingsModel.h, src/ui/MasteringSettingsDialog.
+{h,cpp}, src/ui/ActionRowLayout.h, assets/icons/sliders-horizontal.svg; ревью code-reviewer:
+1-й раунд changes requested (M1 --true-peak на plain-сессии не включал normaliseByLUFS —
+флаг инертен; m1 rollback при ошибке save() оставлял failed-транзакцию в redo; m2 callback
+диалога без sessionSerial; m3 тест-гэпы/точность/CLI-бинарник; m4 locale-зависимый strtod в
+parseNumeric) -> 075f7c4 -> дельта changes requested (M-new saveInternal(false) без лифта
+monitoring bypass/bus-listen -> временное состояние утекало в .tracktionedit + bypass
+оставался; m-a порядок проверок в callback; m-b тест silent-rename-fail; m-c fallback текста
+ошибки; m-d CLI-парсер strtod; m-e ниты) -> 57a6f4d -> дельта approve with comments (блокеров/
+мажоров нет); ASan на 57a6f4d (105, инкрементально): сборка 1377 s, ctest 12/12, 513.82 s
+(integration 463.77 s); targeted ASan mastering settings:*, mastering render*, WavExport*,
+A/B reference:* 40/40 (5513); Release (105): unit 271 / 193 303 (Mac 271 / 193 290),
+mastering settings:* 10/10 (454), регресс 150/150 (10131), Mac fast-set 3/3, --i18n OK,
+add_test=12) + текущий docs-коммит (P4-4 docs + PLUGIN_SET, локальный, не запушен). P4
+(P4-1..P4-4) ПОЛНОСТЬЮ ДОСТАВЛЕН В ЧАСТИ КОДА. P4-4 доставлено: MasteringTargets.h (pure:
+WavExportMastering/defaultMastering() перенесены из WavExport.h, MasteringSettings,
+validate/parseNumeric/canonicalize/toJson/fromJson/sameSettings/toWavExportMastering/
+applyCliOverrides; диапазоны target -70.0..0.0, ceiling -30.0..0.0, дефолты
+{true,-13.5,true,-1.0,false}; parseNumeric ручной ASCII decimal без locale, ,/., без экспоненты/
+ведущей точки; JSON 5 ключей, per-field default, dither всегда false; stored-цели квантуются к
+0.1 дБ; --normalise-lufs [target] -> normaliseByLUFS=true + target; --true-peak [ceiling] ->
+normaliseByLUFS=true + limitTruePeak=true + ceiling; --plain-render -> оба false; конфликт ->
+exit 2); Session: корневое свойство .tracktionedit rrsMasteringTargets (JSON; не recipe/scene/
+notes/app-settings; переживает save/open); getMasteringSettings()/setMasteringSettings(settings,
+error) (+ алиасы get/setMasteringTargets, masteringForSession); валидация до мутации; одна undo
+"Mastering settings" + save; no-op равного; A/B guard rejectAbMeasurementMutation("change
+mastering targets", &error); тихое сохранение saveInternalQuietLiftingTransients() (лифт
+monitoring bypass/bus-listen до записи, без модалок, подтверждение записи timestamp/probe +
+clean); откат undoCurrentTransactionOnly() (без redo-мусора) + восстановление dirty
+(resetChangedStatus если clean); fallback "Could not save the session."; stored-цели квантуются
+к 0.1 дБ; CLI (main.cpp): база = session.getMasteringSettings() если Edit открыт иначе
+defaultMastering(); applyCliOverrides поверх; флаги в сессию не пишутся; parseNumeric; проверено
+бинарём на 105: plain-сессия (false/-15/false/-2) + --true-peak -0,5 -> отчёт
+normaliseByLUFS:true, normaliseToLevelDb:-15.0, limitTruePeak:true, truePeakCeilingDb:-0.5,
+dither:false; --plain-render -> оба false; --normalise-lufs -14,5 -> -14.5; .tracktionedit md5 не
+изменился; GUI: exportSession/exportRegion/Markup Export mix используют
+masteringForSession(session); beginWavExport больше не подставляет defaultMastering();
+стемы/multitrack/raw — без mastering; отчёт targets.* = фактические значения рендера; dither
+false; UI: MasteringSettingsDialog модальный 440x330 (DialogWindow::LaunchOptions, native title
+bar, Esc=Cancel, Enter=OK, root-focus, explicit Tab 1..7): [x] Normalise by LUFS (слот 190) +
+Target (LUFS) (96) + TextEditor 72x22 + hint -70..0; [x] Limit true peak + Ceiling (dBTP) +
+TextEditor + hint -30..0; статичная строка Dither: off (24-bit) без тумблера + тултип; caveat
+hold-back + CLI-override note; строка сообщения; Reset to defaults | Cancel | OK; состояния
+default/dirty/plain/invalid/saving-failed/no-change; валидация (, -> ., строгий парсинг,
+диапазон, фокус в проблемное поле, диалог открыт); OK -> setMasteringSettings -> Close +
+статусы (Mst_SavedStatus/Mst_SavedNoCeilingStatus/Mst_SavedPlainStatus/Mst_SaveFailed{error} —
+диалог открыт); Reset — только поля; Cancel/Esc — ничего; stored канонизируется в ctor; точки
+входа: icon-only masteringButton (sliders-horizontal.svg) в тулбаре MainComponent после
+stemsButton, тултип Main_MasteringTip; пункт Mastering settings... (Marker_MenuMastering, id 4)
+в MarkerListPanel::showExportMenu через onOpenMasteringSettings; disabled при anyExportBusy()
+(вкл. A/B-замер) и без сессии; openMasteringSettings() захватывает sessionSerial + SafePointer
+в callback (serial проверяется первым -> тихий отказ при смене/закрытии сессии, затем
+Common_NoOpenSession); ActionRowLayout.h адаптивный gap (8->6), чтобы 5-я кнопка не давала
+второй ряд на 1100x820 (EN/RU); i18n: 28 новых ключей EN/RU (Main_BtnMastering,
+Main_MasteringTip, Marker_MenuMastering, Mst_*), Common_Ok/Common_Cancel переиспользованы;
+--i18n OK; тесты: unit 271 / 193 303 (+4 cases), integration mastering settings:* 10/10 (454)
+(per-session targets save/open и не в recipe/scene/notes, GUI-рендер/отчёт, CLI override вкл.
+plain+--true-peak, invalid без мутации, undo/no-op, A/B guard, save-failure rollback вкл. silent
+rename fail, bypass/bus-listen lift before quiet save, dialog phase/precision/no-change), регресс
+150/150 (10131). Решения: R6-9 dither — подтверждено off at 24-bit (фиксировано, без тумблера/
+CLI v1; targets.dither=false); brickwall/-13.5 LUFS — свой DSP не пишем (NG9/D34), внешний
+лимитер в мастер-цепи через существующий хост или cm/ffmpeg вне студии; per-session targets — в
+свойстве Edit rrsMasteringTargets; precedence CLI > session > defaults; stored-цели квантуются
+0.1 дБ, CLI override и отчёт рендера точные; PLUGIN_SET (FR-MM-15): конкретные VST-кандидаты
+не утверждены (research scout в работе; имена не выдумывать), docs/PLUGIN_SET.md создан (цели,
+критерии допуска, процедура проверки, кандидаты TBD, установка/скан, путь без плагина cm/ffmpeg;
+бинарники не бандлятся). Follow-up'ы P4-4 (не блокеры): свести лифт bypass/bus-listen в один
+приватный хелпер (save()/saveAs()/quiet; saveVerified() pre-existing без лифта); в USAGE
+отметить CLI-формат чисел (,/., без экспоненты/ведущей точки); убрать мёртвую ветку editFile ==
+File() в helper / ранний выход isWriteSuppressed() до probe; pre-existing флейка bypass: autosave
+lifts and restores the monitoring bypass (2/8 прогонов на Mac под нагрузкой — не P4-4); реальный
+запуск диалога/модальность — ручной пункт; silent-fail тест на root/Windows пропускается
+(MESSAGE); Windows-ветка не собиралась. Ручная приёмка P4 ([4-1]-[4-4], вкл. визуал диалога/
+тулбара/RU) — pending у владельца; сборка — из main 804fac8+ или новая dmg (решение владельца).
+Установленная f52f156 не менялась. Спека 1.33.0. Детали: EPIC9_GAPS §5.6; HANDOFF_MIX_MASTERING
+§7.29, §11; MANUAL_TEST_P4.md §9 [4-4]; PLUGIN_SET.md; MIXING_GUIDE §8.4/§8.5; USAGE_RU §19.
+Next: P5 (стерео-спред/ширина + внешние/свои плагины, ADR 0006) -> P0.5b -> пакет R -> агент;
+P2-1e; фикс macOS-раннера отдельной строкой. Приёмка P4 — дождаться владельца (MANUAL_TEST_P4.md
+[4-1]-[4-4]); приёмка P2 — MANUAL_TEST_P2.md ([1a]-[1d]/§4a + [2-2a]/[2-2c]/[2-2b]; [2-2d] §4e),
+MANUAL_TEST_CONCERT_PREP.md, MANUAL_TEST_C4.md §3a, MANUAL_TEST_P1.md/MANUAL_TEST_C3.md,
+MANUAL_TEST_I18N.md, MANUAL_TEST_FX_WINDOWS.md.
+
+Ранее (P4-3c, 2026-12-24):
 
 Состояние на 2026-12-24: main HEAD 922a110 (merge: P4-3c reference A/B panel UI, model and i18n
 (FR-AB-1..5); ветка feat/p4-3c-ab-ui от main cd0da4f (UX-спека docs/UX_AB_REFERENCE.md): 6de5706

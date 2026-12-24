@@ -15,6 +15,10 @@
 > **Статусы «есть / нет»:** живой LUFS-метр на мастере — есть (`LoudnessMeterPlugin`, P3); A/B
 против `cm` — доставлен в коде (P4-3a `d94d6c8` + P4-3b `bf40b03` + P4-3c `922a110`; панель
 `ReferenceAbPanel`, §8.5; ручная приёмка `[4-3c]` pending; в установленную `f52f156` не входит);
+**mastering settings (P4-4, `804fac8`) — per-session цели и диалог `Mastering settings`**
+(`MasteringTargets.h`, свойство Edit `rrsMasteringTargets`, precedence CLI > session > defaults;
+**P4 (P4-1..P4-4) полностью доставлен в коде**, ручная приёмка P4 pending; в `f52f156` не
+входит; §8.4, `USAGE_RU.md` §19);
 GUI
 мастер-цепи и GUI посылов/шин — есть (P3); **автоматизация громкости и
 панорамы (P2-1, 1a–1d) доставлена и установлена в `f52f156` (devops 2026-12-21; dmg `3335bcd6…`
@@ -89,7 +93,7 @@ Inter-sample over (`TP > 0` при `SP = 0`) лечится только фин�
 
 | Параметр | Цель | Где задано |
 |---|---|---|
-| Integrated loudness | **−13.5 LUFS** (допуск ±0.3 LU) | `FR-MST-2` / `FR-MM-10`: `normaliseToLevelDb = −13.5` (дефолт mastering-рендера) |
+| Integrated loudness | **−13.5 LUFS** (допуск ±0.3 LU) | `FR-MST-2` / `FR-MM-10`: `normaliseToLevelDb = −13.5` (дефолт mastering-рендера; цель per-session — диалог `Mastering settings`, P4-4) |
 | True peak | **≤ −1.0 dBTP** на WAV **и на MP3** (лучше −1.2…−1.5) | `truePeakCeilingDb = −1.0`; на MP3 — проверить замером |
 | LRA | ориентир 6–10 LU для живого рока/полуакустики `[ОРИЕНТИР]` | не догма: много меньше — пережато, много больше — «провалы» |
 | Формат доставки | WAV **24 бит / 48 кГц** из студии; MP3 320 + ID3 + checksums — **вне студии** (`cm`/ffmpeg) | `FR-MST-7` / `FR-MM-13` |
@@ -545,18 +549,41 @@ sample peak выхода −0.00195 dBFS, **TP +0.057 dBTP**).
 на плотных ярких миксах, inter-sample overs. Контроль: level-matched A/B с bypass, GR-метр,
 LUFS/TP/LRA, прослушивание на телефоне/в моно.
 
-### 8.4 Mastering-этап рендера (R6)
+### 8.4 Mastering-этап рендера (R6; P4-4 — per-session settings, `804fac8`)
 
 - Дефолты mastering-рендера (`WavExport::defaultMastering()` → `Renderer::Parameters`):
   `shouldNormaliseByLUFS = true`, `normaliseToLevelDb = −13.5`, `limitTruePeak = true`,
-  `truePeakCeilingDb = −1.0`, `ditheringEnabled = false` `[ФАКТ]`.
-- CLI: `--export-session <wav>` (и `--export-regions`) идут с этими дефолтами; переопределения —
-  `--normalise-lufs <x>`, `--true-peak <x>`; `--plain-render` — старый рендер без нормализации
-  (follow-up: `--normalise-lufs`/`--true-peak` без рендер-флага игнорируются). `--export-stems` —
-  pre-master.
+  `truePeakCeilingDb = −1.0`, `ditheringEnabled = false` `[ФАКТ]`. **Dither — off at 24-bit**
+  (подтверждено владельцем, R6-9 resolved; фиксировано, без тумблера/CLI v1;
+  `targets.dither = false`).
+- **Per-session цели (P4-4 `804fac8`):** кнопка `Mastering` в тулбаре после `Stems` или
+  `Mastering settings...` в меню Markup → диалог 440×330: `Normalise by LUFS` + `Target (LUFS)`
+  (−70.0…0.0), `Limit true peak` + `Ceiling (dBTP)` (−30.0…0.0), статичная строка
+  `Dither: off (24-bit)`, caveat hold-back, `Reset to defaults`/`Cancel`/`OK`. Хранятся в
+  свойстве Edit `rrsMasteringTargets` (JSON, переживает save/open, одна undo-транзакция,
+  хранимые значения квантуются к 0.1 дБ). **Precedence CLI > session > defaults**; GUI-экспорт
+  сессии/региона и `Export mix` из Markup пишут в отчёт фактические цели (`targets.*`), стемы/
+  raw — без mastering. Подробно — `USAGE_RU.md` §19, `UX_MASTERING_SETTINGS.md`.
+- **CLI:** `--export-session <wav>` (и `--export-regions`) идут с целями сессии (если открыта
+  через `--open-project`), иначе с дефолтами; переопределения (в сессию не пишутся) —
+  `--normalise-lufs <x>` (цель), `--true-peak <x>` (**включает нормализацию по LUFS** +
+  `limitTruePeak` + потолок), `--plain-render` (оба этапа выкл.); `--plain-render` + mastering-
+  флаги или mastering-флаги без рендер-флага → exit 2. Числа: `,` или `.` без экспоненты.
+  `--export-stems` — pre-master.
 - **`limitTruePeak` = hold-back усиления**, а не лимитер → без лимитера в мастер-цепи цель −13.5
-  не дожать (§2). Рабочая связка: `masterPlugins` (glue + `AUPeakLimiter`) → `masterGainDb` →
-  R6-этап (`−13.5` / `−1.0`) → проверить `.report.json` + `ffmpeg` на WAV и MP3.
+  не дожать (§2) `[ФАКТ]`. **Путь к −13.5:** (1) внешний лимитер в мастер-цепи через
+  существующий хост (VST3/AU/LV2; кандидаты и критерии — `PLUGIN_SET.md`, **пока не
+  утверждены**), либо (2) **вне студии** — `cm`/ffmpeg (`loudnorm`/`alimiter`) на этапе
+  доставки: студия отдаёт WAV 24/48, финальная громкость и MP3 320 — вне студии. Свой лимитер
+  не пишем (NG9/D34). Рабочая связка: `masterPlugins` (glue + `AUPeakLimiter`) → `masterGainDb`
+  → R6-этап (`−13.5` / `−1.0`) → проверить `.report.json` + `ffmpeg` на WAV и MP3. Ceiling
+  важнее цели: лучше −15 LUFS и TP −1.0, чем −13.5 и перегруз.
+- **Статус:** **P4 (P4-1..P4-4) полностью доставлен в коде**; P4-4 — merge `804fac8`
+  (`feat/p4-4-mastering` от `main` `b707f37`, UX-спека `docs/UX_MASTERING_SETTINGS.md`:
+  `40a3902` + `075f7c4` + `57a6f4d`; ASan на `57a6f4d` 12/12 `513.82 s` (105); unit 271 /
+  193 303; `mastering settings:*` 10/10 (454); регресс 150/150 (10 131)). Ручная приёмка P4
+  (`MANUAL_TEST_P4.md` `[4-1]`–`[4-4]`) — pending у владельца; в установленную `f52f156` не
+  входит (сборка из `main` `804fac8`+ или новая dmg).
 
 ### 8.5 A/B против эталона (FR-AB-1…5; P4-3a/3b/3c — доставлено в коде `d94d6c8`/`bf40b03`/`922a110`, ручная приёмка `[4-3c]` pending)
 

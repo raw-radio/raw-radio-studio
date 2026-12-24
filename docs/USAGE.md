@@ -589,9 +589,10 @@ The concert is recorded and imported **in `concert-master`**; the studio only mi
 5. **Mix.** Processing is third-party plugins only (VST3, LV2 when built with the opt-in, AU on
    macOS): EQ, compressor, gate, reverb — no DSP of our own. Automation covers fader and pan
    with write-on-move. Meters are stereo (separate L/R).
-6. **Master (planned).** Master plugin chain, then a render normalised by LUFS (default
-   **−13.5 LUFS**) with a true-peak ceiling (**−1.0 dBTP**). A/B against the finished `cm`
-   reference master (measured −13.6 LUFS / −1.9 dBTP on the reference session).
+6. **Master.** Master plugin chain, then a render normalised by LUFS (default **−13.5 LUFS**)
+   with a true-peak ceiling (**−1.0 dBTP**); targets are per-session (`Mastering settings`
+   dialog, §19). A/B against the finished `cm` reference master (measured −13.6 LUFS / −1.9
+   dBTP on the reference session, §18).
 7. **Deliver.** The studio produces **24-bit WAV at 48 kHz**: session, region, selected-track
    stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the `cm`/ffmpeg CLI.
 
@@ -691,7 +692,8 @@ no plugin list; native track `<EFFECTS>/<EFFECT>` are untouched.
 - **Limitations:** the clip-plugin GUI is the FX window (C3, §15: Track/Clip, limit 5, embedded
   editor and picker; `showClipPluginEditor` in the API opens a separate window and is covered by C3
   integration through the editor slot); a scene grows by the base64 state (up to 2 MiB per plugin);
-  C1 limitations remain; the brickwall limiter / −13.5 LUFS is a separate package; there is no GUI
+  C1 limitations remain; the brickwall limiter / −13.5 LUFS is outside the studio (external
+  limiter in the master chain or `cm`/ffmpeg, §19; no own DSP — NG9/D34); there is no GUI
   for the external master chain. A structural clip-plugin insert/remove from a `persist=false` scene
   no longer writes the project — **P1** (`ScopedWriteSuppression`); split/duplicate copy the clip
   plugin list with a new `clipId`.
@@ -1353,6 +1355,92 @@ not restored); `getAbReferenceInfo().measured` is not filled (the UI takes
 disabled (`Offline render in progress - editing locked`); with the bar hidden (concert recording /
 no tracks / low window) A/B is unavailable; manual audio / click-free check — on a real device;
 clip plugins/instruments are out of v1; the Windows branch is not built.
+
+---
+
+## 19. Mastering settings (`Mastering settings`, P4-4, delivered `804fac8`)
+
+> Not part of the installed build `f52f156`. Manual acceptance is pending with the owner;
+> checklist — [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) §9 (`[4-4]`). UX spec —
+> [`UX_MASTERING_SETTINGS.md`](UX_MASTERING_SETTINGS.md). Curated plugin set (FR-MM-15) —
+> [`PLUGIN_SET.md`](PLUGIN_SET.md) (candidates not approved; binaries never bundled).
+
+**What it is:** the mastering render targets (FR-MM-10, FR-MST-2/5/7) are stored **in the
+session** and edited from the GUI or the CLI, instead of only the hard defaults of
+`defaultMastering()` (`normaliseByLUFS=true`, `normaliseToLevelDb=−13.5`, `limitTruePeak=true`,
+`truePeakCeilingDb=−1.0`, `dither=false`).
+
+**Entry points:**
+- an icon-only **`Mastering`** button in the `MainComponent` toolbar after `Stems` (tooltip
+  `Mastering settings: LUFS target and true-peak ceiling`);
+- **`Mastering settings...`** (`Marker_MenuMastering`) in the region export menu (`Markup`).
+
+Without an open session and during any export / A/B measurement (`anyExportBusy()`) both are
+**disabled**.
+
+**`Mastering settings` dialog** (modal, 440×330, native title bar; `Esc` = Cancel, `Enter` = OK):
+- `[x] Normalise by LUFS` + `Target (LUFS)` field (range **−70.0…0.0**, default `−13.5`);
+- `[x] Limit true peak` + `Ceiling (dBTP)` field (range **−30.0…0.0**, default `−1.0`);
+- a static line `Dither: off (24-bit)` — **no toggle** (see "Dither" below);
+- a caveat that `limitTruePeak` is a **gain hold-back, not a brickwall limiter**, and that CLI
+  flags override the session settings;
+- `Reset to defaults` | `Cancel` | `OK` (primary). `Reset` changes the fields only (nothing is
+  written until `OK`); `Cancel`/`Esc` change nothing.
+- **Validation:** `,` in a number is replaced by `.`, parsing is strict (no exponent/leading
+  dot), the range is checked; on error a red message (e.g. `Enter a target from -70.0 to 0.0
+  LUFS.`), focus in the offending field, the dialog stays open; nothing is saved, no undo step.
+  `-70`, `0`, `-14,5` are accepted.
+- **Plain render:** untick `Normalise by LUFS` → target/ceiling fields grey out, message
+  `Normalise is off: plain render (no loudness or true-peak processing).`; `Limit true peak`
+  stays visible (dim). `OK` → status `Mastering: plain render (normalise off)`.
+- **OK:** one undo transaction `"Mastering settings"` + session save; statuses `Mastering:
+  normalise <t> LUFS, ceiling <c> dBTP` / `Mastering: normalise <t> LUFS, no true-peak ceiling`
+  / `Mastering: plain render (normalise off)`; on a save error — error status (fallback `Could
+  not save the session.`), the dialog stays open and the change is rolled back (no redo debris).
+  Equal values are a no-op (no undo, no save).
+
+**Storage:** the root property **`rrsMasteringTargets`** of `.tracktionedit` (JSON, 5 keys:
+`normaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `dither`). Not
+written to recipe/region scenes/`notes.json`/`raw-radio-studio.settings`. Survives save/open; a
+`New` session gets the defaults. Stored targets are quantised to **0.1 dB**; the CLI override
+and the render report are exact. A broken/partial property or a missing key falls back to the
+default for that field; `dither` always reads `false`; the session opens and export does not
+fail. `Cmd+Z` after `OK` restores the previous targets, `Cmd+Shift+Z` re-applies them (one undo
+transaction).
+
+**Precedence and report:** **CLI > session > defaults**. GUI export of the session (`Export
+WAV`), a region and `Export mix` from `Markup` use the session targets
+(`masteringForSession(session)`); stems and `--export-multitrack`/raw stay without mastering (as
+before). The report `targets` block always states the **actual** render values; `targets.dither`
+is always `false`.
+
+**CLI (`main.cpp`):** the base is the session targets (if an Edit is open via `--open-project`),
+else the defaults; flags override the base and are **not written into the session**:
+- `--normalise-lufs [target]` — enable normalisation and set the target;
+- `--true-peak [ceiling]` — **enables LUFS normalisation** (`normaliseByLUFS=true`) +
+  `limitTruePeak=true` + the ceiling (even on a plain session);
+- `--plain-render` — both stages off (a plain render);
+- `--plain-render` + mastering flags — conflict, exit 2; mastering flags without a render flag
+  (`--export-session`/`--export-regions`) → exit 2.
+
+**CLI number format:** `,` or `.` (e.g. `-14,5` = `-14.5`); **no exponent and no leading
+dot**; numbers are parsed without locale. Ranges and error texts stay as before (`-70…0`
+target, `-30…0` ceiling).
+
+**Dither:** confirmed by the owner (R6-9 resolved) — **off at 24-bit**, fixed: no dialog toggle
+and no CLI flag in v1; `targets.dither` in the report is always `false`.
+
+**Path to −13.5 LUFS:** the engine's `limitTruePeak` is a **gain hold-back, not a brickwall
+limiter**, so without a limiter the −13.5 target is often not reached (`measured.integratedLufs`
+may be quieter than the target — not a bug). No own limiter (NG9/D34): loudness is gained either
+by an external limiter in the master chain through the existing host, or **outside the studio**
+via `cm`/ffmpeg (`loudnorm`/`alimiter`) at the delivery stage. Plugin candidates and the
+verification procedure — [`PLUGIN_SET.md`](PLUGIN_SET.md) (**not approved** yet; binaries never
+bundled). The studio delivers **24-bit WAV at 48 kHz**.
+
+**v1 limitations:** stored targets are quantised to 0.1 dB (stored); report/CLI are exact; the
+real dialog launch/modality is a manual item; engine errors stay EN; the Windows branch was not
+built.
 
 ---
 

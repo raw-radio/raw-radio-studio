@@ -5,8 +5,62 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.32.0
-> **Last updated:** 2026-12-24 (Epic 9 — **delivery note: P4-3c reference A/B panel UI is
+> **Document version:** 1.33.0
+> **Last updated:** 2026-12-24 (Epic 9 — **delivery note: P4-4 per-session mastering settings and
+> dialog is delivered** in `main` — merge `804fac8` (`merge: P4-4 per-session mastering settings
+> and dialog (FR-MM-10, FR-MST-2/5/7)`; `--no-ff --signoff`; branch `feat/p4-4-mastering` from
+> `main` `b707f37` (UX spec `docs/UX_MASTERING_SETTINGS.md`): `40a3902`
+> (`feat(studio): P4-4 per-session mastering settings and dialog (FR-MM-10, FR-MST-2/5/7)`) +
+> review fixes `075f7c4` (M1 + m1–m4), `57a6f4d` (M-new + m-a–m-e); **21 files, +3 459/−121**;
+> new `src/studio/MasteringTargets.h`, `src/ui/MasteringSettingsModel.h`,
+> `src/ui/MasteringSettingsDialog.{h,cpp}`, `src/ui/ActionRowLayout.h`,
+> `assets/icons/sliders-horizontal.svg`). Review `code-reviewer`: round 1 **`changes requested`**
+> (M1 — `--true-peak` on a plain session did not enable `normaliseByLUFS`, the flag was inert;
+> m1 — rollback on a `save()` error left a failed transaction in redo; m2 — dialog callback
+> without `sessionSerial`; m3 — test gaps/precision/CLI binary; m4 — locale-dependent `strtod` in
+> `parseNumeric`) → `075f7c4` → delta `changes requested` (M-new — `saveInternal(false)` without
+> lifting monitoring bypass/bus-listen leaked the temporary state into `.tracktionedit` and the
+> bypass stayed; m-a — callback check order; m-b — silent-rename-fail test; m-c — error text
+> fallback; m-d — CLI parser `strtod`; m-e — nits) → `57a6f4d` → delta **`approve with
+> comments`** (no blockers/majors). Gate: ASan on `57a6f4d` (105, incremental build `1 377 s`)
+> **12/12 `513.82 s`** (integration `463.77 s`); targeted ASan `mastering settings:*`,
+> `mastering render*`, `WavExport*`, `A/B reference:*` — 40/40 (5 513). Numbers (Release, 105):
+> unit **271 / 193 303** (Mac 271 / 193 290); `mastering settings:*` **10/10 (454)**; regress
+> **150/150 (10 131)**; Mac fast-set 3/3; `--i18n` OK; `add_test=12`. **Delivered (FR-MM-10,
+> FR-MST-2/5/7, R6-9):** `MasteringTargets.h` (pure: `WavExportMastering`/`defaultMastering()`
+> moved from `WavExport.h`, `MasteringSettings`, `validate`/`parseNumeric`/`canonicalize`/
+> `toJson`/`fromJson`/`sameSettings`/`toWavExportMastering`/`applyCliOverrides`; target
+> −70.0…0.0, ceiling −30.0…0.0, defaults `{true, −13.5, true, −1.0, false}`; locale-independent
+> `parseNumeric` accepts `,`/`.`, rejects exponent/leading dot; JSON 5 keys, per-field default,
+> `dither` always false; stored targets quantised to 0.1 dB; `--true-peak [ceiling]` enables
+> `normaliseByLUFS` + `limitTruePeak`; `--plain-render` turns both off; conflict → exit 2);
+> per-session targets in the Edit property `rrsMasteringTargets`
+> (`getMasteringSettings()`/`setMasteringSettings(settings, error)`, aliases, one undo
+> `"Mastering settings"` + save, equal value no-op, A/B guard, quiet save lifting monitoring
+> bypass/bus-listen, rollback via `undoCurrentTransactionOnly()` without redo debris, stored
+> targets quantised to 0.1 dB); precedence **CLI > session > defaults**; GUI
+> `exportSession`/`exportRegion`/Markup `Export mix` use `masteringForSession(session)` and the
+> report `targets.*` states the actual render values; `MasteringSettingsDialog` (modal 440×330,
+> Esc=Cancel/Enter=OK/Tab 1..7, `Normalise by LUFS` + `Target (LUFS)` −70…0, `Limit true peak` +
+> `Ceiling (dBTP)` −30…0, validation `,`→`.`, static `Dither: off (24-bit)` without a toggle,
+> hold-back caveat + CLI-override note, `Reset to defaults`/`Cancel`/`OK`, statuses
+> `Mst_Saved*`/`Mst_SaveFailed{error}`); icon-only `masteringButton` in the toolbar after
+> `stemsButton` + `Mastering settings...` (`Marker_MenuMastering`) in the Markup export menu,
+> disabled while `anyExportBusy()` (incl. A/B measurement) and without a session,
+> `sessionSerial` + `SafePointer` in the callback, `ActionRowLayout.h` gap 8→6 (5th button does
+> not wrap at 1100×820); **28 new keys** EN/RU (`Main_BtnMastering`, `Main_MasteringTip`,
+> `Marker_MenuMastering`, `Mst_*`). **Decisions:** **R6-9 dither — off at 24-bit confirmed**
+> (fixed, no toggle/CLI v1; `targets.dither=false`); brickwall/−13.5 LUFS — no own DSP
+> (NG9/D34), external limiter via the existing host or `cm`/ffmpeg outside the studio; docs
+> `docs/PLUGIN_SET.md` (FR-MM-15 framework; concrete VST candidates **not approved** — research
+> in progress, binaries never bundled). **P4 (P4-1..P4-4) fully delivered in code; manual
+> acceptance of P4 (`[4-1]`–`[4-4]`, incl. dialog/toolbar/RU visuals) and new dmg —
+> owner-pending; next P5 → P0.5b → R → agent; P2-1e.** Installed build `f52f156` unchanged.
+> Follow-ups (not blockers): one private bypass/bus-listen lift helper; CLI number format in
+> `USAGE`; dead `editFile == File()` branch / early `isWriteSuppressed()` exit; pre-existing
+> `bypass: autosave lifts and restores the monitoring bypass` flake (2/8 Mac runs under load);
+> real dialog launch/modality manual; silent-fail test skipped on root/Windows; Windows branch
+> not built. Previously — **delivery note: P4-3c reference A/B panel UI is
 > delivered** in `main` — merge `922a110` (`merge: P4-3c reference A/B panel UI, model and i18n
 > (FR-AB-1…5)`; `--no-ff --signoff`; branch `feat/p4-3c-ab-ui` from `main` `cd0da4f` (UX spec
 > `docs/UX_AB_REFERENCE.md`): `6de5706` (`feat(studio): P4-3c reference A/B panel UI, model and
@@ -974,12 +1028,12 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-MM-7 | **Stereo metering** per track and master (separate L/R), replacing today's single `max(L,R)` bar; peak hold and clip indication retained. The **per-input** recording meters (32 channels, FR-CAP-23) are a separate, already delivered subsystem — they do not turn the track/master bar into L/R. | [hard] | planned M2 |
 | FR-MM-8 | **Master plugin chain** editable in the UI (insert / reorder / open / remove plugins on the master bus). Today's `PluginBrowser` targets tracks only. | [hard] | **partial (2026-12-15)** — master **built-in** effects via `masterPlugins[]` / `Session::insertMasterBuiltinPlugin` (inserted before the monitor limiter); no GUI master chain, no external master plugins, no reorder/open (EPIC9_GAPS §5.4k) |
 | FR-MM-9 | **Loudness metering** on the master: EBU R128 integrated + short-term + true peak, via the engine's `te::LoudnessMeter`. | [target] | **partial (2026-12-15)** — offline measure of a rendered file with the engine's `te::LoudnessMeter` (`WavExport::measureFile`, `--measure <file.wav>`, `.report.json` `measured`); no live meter on the master strip (EPIC9_GAPS §5.4k) |
-| FR-MM-10 | **Mastering render** uses the engine's `Renderer::Parameters`: `shouldNormaliseByLUFS = true`, `normaliseToLevelDb` (default **−13.5**), `limitTruePeak = true`, `truePeakCeilingDb` (default **−1.0 dBTP**); all three overridable per session and per render. | [hard] | **delivered (2026-12-15)** — `WavExport::Mastering` → `Renderer::Parameters` (`shouldNormaliseByLUFS`, `normaliseToLevelDb` −13.5, `limitTruePeak`, `truePeakCeilingDb` −1.0, `ditheringEnabled`); per-render override via CLI (`--normalise-lufs`, `--true-peak`, `--plain-render`), GUI export uses `defaultMastering()`; no per-session UI override |
+| FR-MM-10 | **Mastering render** uses the engine's `Renderer::Parameters`: `shouldNormaliseByLUFS = true`, `normaliseToLevelDb` (default **−13.5**), `limitTruePeak = true`, `truePeakCeilingDb` (default **−1.0 dBTP**); all three overridable per session and per render. | [hard] | **delivered (2026-12-15; per-session targets + UI 2026-12-24, P4-4 `804fac8`)** — `WavExport::Mastering` → `Renderer::Parameters` (`shouldNormaliseByLUFS`, `normaliseToLevelDb` −13.5, `limitTruePeak`, `truePeakCeilingDb` −1.0, `ditheringEnabled`); per-session targets in the Edit property `rrsMasteringTargets` (`MasteringTargets.h`, `getMasteringSettings()`/`setMasteringSettings(settings, error)`, stored targets quantised to 0.1 dB), per-render override via CLI (`--normalise-lufs`, `--true-peak`, `--plain-render`; `--true-peak` enables LUFS normalisation), precedence CLI > session > defaults; `MasteringSettingsDialog` + toolbar button / Markup menu; report `targets.*` = actual render values (EPIC9_GAPS §5.6) |
 | FR-MM-11 | **Reference A/B**: load the finished `cm` master (or any WAV) as a reference track and switch between mix and reference at matched loudness. | [target] | planned M4 |
 | FR-MM-12 | **Export scope** — full session, named region, or **selected tracks only** (stems) via `Renderer::Parameters::tracksToDo`; the export UI shows **progress** (`Handle::getProgress()`) and a working **Cancel** (`Handle::cancel()`). Neither is surfaced today. | [hard] | planned M2 |
 | FR-MM-13 | **Delivery format**: **24-bit WAV at the session rate (48 kHz)** only — session mix, region mix, per-track stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the existing `cm`/ffmpeg CLI; no encoder or distribution path ships in the app (NG11). | [hard] | planned M2 |
 | FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. | [hard] | **partial (R3, 2026-12-08)** — user zoom/pan/fit and follow are delivered and persisted (`src/ui/TimelineViewState.h`, `zoomToRange` exists); the window is expressed as `originSeconds` + `spanSeconds` rather than pixels-per-second, zoom-to-region is not wired to a UI action, and snap/grid (`EPIC8_GAPS.md` phase 4) remains open |
-| FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | planned M3 |
+| FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | **partial (2026-12-24, P4-4)** — framework `docs/PLUGIN_SET.md` (goals, admission criteria, verification procedure, install/scan, plugin-free path via `cm`/ffmpeg); **concrete candidates not approved** (research `scout` in progress) — the table is TBD until verified |
 | FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | planned M4 |
 | FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 planned. | [target] | planned (P5) |
 
@@ -1715,11 +1769,13 @@ curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and th
 
 ### 3.13 Mastering, delivery and reference A/B (stage R6, planned)
 
-> **Status (2026-12-24): delivered in code — P4-1/P4-2 (FR-MST-1…7) and P4-3a/3b/3c
+> **Status (2026-12-24): delivered in code — P4-1..P4-4 (FR-MST-1…7) and P4-3a/3b/3c
 > (FR-AB-1…5); manual acceptance open.** The per-requirement delivery columns below are
-> authoritative; the contract text stays as frozen. Remaining: **R6-9** dither owner decision
-> (FR-MST-5), manual acceptance (`MANUAL_TEST_P4.md` `[4-1]`/`[4-2]`/`[4-3b]`/`[4-3c]`), and
-> **P4-4** (path to −13.5 LUFS, mastering UI, FR-MM-15 VST set). Contract of stage **R6**
+> authoritative; the contract text stays as frozen. **P4 (P4-1..P4-4) fully delivered in code**
+> (P4-4 `804fac8`: per-session mastering targets, dialog, CLI precedence, R6-9 resolved —
+> dither off at 24-bit). Remaining: manual acceptance (`MANUAL_TEST_P4.md`
+> `[4-1]`/`[4-2]`/`[4-3b]`/`[4-3c]`/`[4-4]`) and the FR-MM-15 candidate research (framework —
+> `docs/PLUGIN_SET.md`; candidates TBD). Contract of stage **R6**
 > ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R6»), implementing **FR-MM-9**,
 > **FR-MM-10**, **FR-MM-11** and the mastering half of **FR-MM-13**; accuracy limits are
 > **NFR-MST-1…2** in [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned).
@@ -1734,12 +1790,12 @@ curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and th
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
 | FR-MST-1 | **EBU R128 meter on the master.** Integrated (gated) loudness, short-term and momentary loudness and **true peak**, measured with the engine's `te::LoudnessMeter` (EBU R128 / ITU-R BS.1770-4: 400 ms momentary, 3 s short-term, gated integrated, 4× oversampled TP) — no analyser of our own (FR-MM-2). Readings are pulled on the message thread from `getReadings()` (a lock-free, internally consistent seqlock snapshot), and the reset is the meter's own `requestReset()` — applied at the start of the next block, so a reset never blocks or clicks, and the meter never mixes two passes. The read-out is shown on the master strip next to the limiter GR (FR-LIM-3). Accuracy is bounded by NFR-MST-1. | [target] | **delivered — live meter P3-2 + P4-1** — the live `LoudnessMeterPlugin` on the master strip reads I/S/**M**/TP/LRA from the engine's `te::LoudnessMeter` (EPIC9_GAPS §5.4u); **P4-1** adds the momentary **LUFS-M** 5th row (`Master_MeterMomentary`, `formatMomentaryLufs`, 45 px block in `MixerLayout`); rendered-file measurement (`WavExport::measureFile`, `--measure`, report `measured`) — §5.4k; accuracy acceptance (NFR-MST-1) not yet recorded |
-| FR-MST-2 | **Mastering render settings** (contract for FR-MM-10). The mastering render is the engine's `Renderer::Parameters` with **`shouldNormaliseByLUFS = true`**, **`normaliseToLevelDb = −13.5`** (LUFS), **`limitTruePeak = true`**, **`truePeakCeilingDb = −1.0`** (dBTP), and `usePlugins` / `useMasterPlugins = true`. All three targets are overridable **per session and per render**, and the values actually used are what the report states (FR-MST-6) — a default that silently differs from the report is a bug. | [hard] | **delivered (2026-12-15)** — `WavExport::Mastering` maps 1:1 onto `Renderer::Parameters`; defaults −13.5 LUFS / −1.0 dBTP, no dither; overridable per render via CLI; `limitTruePeak` is the engine's gain hold-back (EPIC9_GAPS §5.4k) |
+| FR-MST-2 | **Mastering render settings** (contract for FR-MM-10). The mastering render is the engine's `Renderer::Parameters` with **`shouldNormaliseByLUFS = true`**, **`normaliseToLevelDb = −13.5`** (LUFS), **`limitTruePeak = true`**, **`truePeakCeilingDb = −1.0`** (dBTP), and `usePlugins` / `useMasterPlugins = true`. All three targets are overridable **per session and per render**, and the values actually used are what the report states (FR-MST-6) — a default that silently differs from the report is a bug. | [hard] | **delivered (2026-12-15; per-session targets and UI 2026-12-24, P4-4 `804fac8`)** — `WavExport::Mastering` maps 1:1 onto `Renderer::Parameters`; defaults −13.5 LUFS / −1.0 dBTP, no dither; **P4-4:** `MasteringTargets.h` (`MasteringSettings`, ranges target −70.0…0.0 / ceiling −30.0…0.0, JSON 5 keys, per-field default, stored targets quantised to 0.1 dB, locale-independent `parseNumeric` `,`/`.` without exponent); per-session targets in the Edit property `rrsMasteringTargets` (`getMasteringSettings()`/`setMasteringSettings(settings, error)`, one undo `"Mastering settings"` + save, equal value no-op, A/B guard, quiet save lifting monitoring bypass/bus-listen, rollback without redo debris); **precedence CLI > session > defaults** — GUI `exportSession`/`exportRegion`/Markup `Export mix` use `masteringForSession(session)`, `--normalise-lufs [target]`, `--true-peak [ceiling]` (enables `normaliseByLUFS` + `limitTruePeak`), `--plain-render` (both off), conflict → exit 2; report `targets.*` = actual render values (CLI override and report exact, stored quantised); `limitTruePeak` is the engine's gain hold-back, not a brickwall limiter (EPIC9_GAPS §5.4k, §5.6); dialog `MasteringSettingsDialog` (28 keys EN/RU, toolbar `masteringButton` + Markup item `Marker_MenuMastering`, disabled while `anyExportBusy()`/no session) |
 | FR-MST-3 | **Render scope.** The same render path serves: **full session**, **the active named region**, **selected tracks only** (`tracksToDo` / `allowedClips`), and **stems** (existing `StemsExport`, pre-master). A region render's duration matches the region to **±1 ms** against `record.json` frames; file names come from the region `label` in **NFC** and survive Cyrillic on both macOS and Linux. | [hard] | **delivered (2026-12-23, P4-2; render path 2026-12-15)** — full session (`--export-session`), region (`RegionExport`), range/stems/multitrack (`--export-stems --tracks`, `--export-multitrack`); **P4-2:** `--tracks` also applies to `--export-session`/`--export-regions` (`ExportSelection.h` `mapTrackSelection` 1-based → 0-based + return-closure, `WavExportRange::{trackIndices, selectionTrackNumbers}` → `params.tracksToDo`; stale/out-of-range non-empty list fails with `The selected tracks do not exist in this session.` before `createDirectory()`; out-of-range CLI → exit 2); report `selection: { kind: "tracks", trackNumbers }` only when selected; NFC normalisation (`UnicodeNfc.h` `nfc::normalize`, CCC table verified against `unicodedata` 13.0) in `RegionExportNaming::sanitizeLabel`/`baseFileName`/`uniqueFileName` and in report `region.label`/`scene.label`; ±1 ms test recorded (frames ≤48 at 48 kHz) (EPIC9_GAPS §5.6) |
 | FR-MST-4 | **Progress and cancel.** The render surfaces `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`, FR-MX-8); cancel takes effect in ≤ 1 s, removes the temporary output and leaves `studio/Renders/` without partial files. The metronome is suppressed for the duration of the render and restored on every exit path (already the delivered `WavExport` behaviour). | [hard] | **delivered (2026-12-23, P4-2; base 2026-12-15, P4-1)** — one render owns the Edit (locks, serialisation), a timed-out region render fails alone, the stems batch reports progress; **P4-1:** measurement + report run on a worker thread (`Handle::getStage()` — `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`), cancel during measuring/rendering removes the temp and leaves the previous destination/report untouched, the metronome is restored on every exit path; **P4-2:** modal progress/Cancel dialog for the single session export (`MainComponent::beginWavExport`: stages `rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel → `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel) and for a region (`MarkerListPanel::exportRegion`); `RegionExport::ExportControl {shouldCancel, onProgress}` cancels the batch and removes temps while leaving the old destination/report; `WavRenderStage.h` decides the post-join cancel race (`failed` wins → real error, `done` → success, else cancelled); `RegionExportOutcomeUi.h` classifies the outcome from the actual result (not the cancel flag); keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`; dialog gated by `getPeer()!=nullptr` (headless); the ≤ 1 s cancel timing is a manual check (`MANUAL_TEST_P4.md` `[4-2]`) (EPIC9_GAPS §5.6) |
-| FR-MST-5 | **Dither — engine only, explicit, recorded.** The delivery target is **24-bit** (`WavExport::bitDepth`), where the quantisation floor is far below the analogue floor, so dithering is **off by default** (`Renderer::Parameters::ditheringEnabled = false`). If it is exposed as an option it is the **engine's** dither (no own noise-shaping code, FR-MM-2), it is **recorded in the report** (the `dither` flag, `on` / `off`) and it never changes silently between two renders of the same settings. *(Owner confirmation of the 24-bit default is an open item — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6.)* | [hard] | **partial (2026-12-15; unchanged by P4-1/P4-2)** — `ditheringEnabled` is wired to `Renderer::Parameters` (off by default at 24-bit) and recorded as `targets.dither` in the report; owner confirmation of the default still open (EPIC9_GAPS §5.6 R6-9) |
+| FR-MST-5 | **Dither — engine only, explicit, recorded.** The delivery target is **24-bit** (`WavExport::bitDepth`), where the quantisation floor is far below the analogue floor, so dithering is **off by default** (`Renderer::Parameters::ditheringEnabled = false`). If it is exposed as an option it is the **engine's** dither (no own noise-shaping code, FR-MM-2), it is **recorded in the report** (the `dither` flag, `on` / `off`) and it never changes silently between two renders of the same settings. *(Owner confirmation of the 24-bit default is an open item — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6.)* | [hard] | **delivered — R6-9 resolved (2026-12-24, owner decision, P4-4 `804fac8`)** — dither is **off at 24-bit**, fixed (no toggle in the dialog, no dither CLI flag in v1); `targets.dither` is reported and always `false`; the dialog shows a static line `Dither: off (24-bit)` |
 | FR-MST-6 | **Render report.** Every mastering render writes a sidecar JSON next to the WAV: measured **integrated LUFS and true peak**, sample peak, duration, the render scope and targets (`shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `ditheringEnabled`), the master chain (plugin names + versions), the studio version and the UTC date, plus — when an A/B was made — the reference's measured values and the deltas (FR-AB-3). The numbers are measured by the same meter the UI shows (FR-MST-1), and must agree with an independent measurement within NFR-MST-1. | [hard] | **partial (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — `<name>.report.json` next to every successful render: `scope`, `region`, `scene`, `measured`, `targets`, `masterChain` (without the monitor-only plugins; **`version`** per entry — external `desc.version`, builtin studio version, fallback `"unknown"`), `studioVersion`, `utcDate`, **`ok`** (additive; `true` on a good measurement), **`selection: { kind: "tracks", trackNumbers }`** only when tracks were selected (P4-2), NFC `region`/`scene` labels (P4-2); **measurement failure is explicit** — the WAV is valid and the report carries `ok:false`, `measured:null`, `measureError:<text>` (never silently skipped); measurement/report run off the message thread and the WAV+report pair is installed transactionally (`installPairAtomically`: preflight, `*.bak-<uuid>` backup, rollback; a crash between the two renames leaves `.bak-*` — known limitation); an **`ab` block is written only when an explicit valid A/B snapshot is passed** (P4-3b: reference measured values and deltas; otherwise the field is absent — never from global state); P4-1 follow-ups m2/m4/m6 closed in P4-2 (crash documented in `RenderReport.h`) (EPIC9_GAPS §5.6) |
-| FR-MST-7 | **Delivery is WAV only** (contract for FR-MM-13 / NG11). The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/` and nothing else. **MP3 320 + ID3, checksums and any packaging stay outside** the application, in the existing `cm`/ffmpeg CLI; no encoder, no ID3 writer, no upload path ships here. | [hard] | **delivered (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — 24-bit WAV at the session rate into `studio/Renders/`, nothing else; the exporter creates the folder; MP3/ID3 stay outside; the WAV replaces the destination atomically only after the report is ready, and a measurement error still delivers the valid WAV with an `ok:false` report; CLI: `--normalise-lufs`/`--true-peak`/`--plain-render` require `--export-session` or `--export-regions` (exit 2 otherwise, checked before `--version`/`--measure`/`--list-plugins`/selftests); `--plain-render` + mastering flags conflict kept (P4-2) |
+| FR-MST-7 | **Delivery is WAV only** (contract for FR-MM-13 / NG11). The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/` and nothing else. **MP3 320 + ID3, checksums and any packaging stay outside** the application, in the existing `cm`/ffmpeg CLI; no encoder, no ID3 writer, no upload path ships here. | [hard] | **delivered (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — 24-bit WAV at the session rate into `studio/Renders/`, nothing else; the exporter creates the folder; MP3/ID3 stay outside; the WAV replaces the destination atomically only after the report is ready, and a measurement error still delivers the valid WAV with an `ok:false` report; CLI: `--normalise-lufs`/`--true-peak`/`--plain-render` require `--export-session` or `--export-regions` (exit 2 otherwise, checked before `--version`/`--measure`/`--list-plugins`/selftests); `--plain-render` + mastering flags conflict kept (P4-2); `--true-peak` enables LUFS normalisation, precedence CLI > session > defaults, report `targets.*` = actual render values, `dither` always false (P4-4 `804fac8`) |
 
 #### 3.13.2 Reference A/B against the `cm` master (FR-AB-1…5)
 
@@ -3245,6 +3301,94 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.33.0] — 2026-12-24 — Epic 9: P4-4 per-session mastering settings, mastering dialog and P4 completion
+
+- **Delivered (FR-MM-10, FR-MST-2/5/7, R6-9 resolved; statuses advanced — P4 (P4-1..P4-4) fully
+  delivered in code; no requirement text amended, no ID added).** Branch `feat/p4-4-mastering` from
+  `main` `b707f37` (UX spec `docs/UX_MASTERING_SETTINGS.md`): `40a3902`
+  (`feat(studio): P4-4 per-session mastering settings and dialog (FR-MM-10, FR-MST-2/5/7)`) +
+  review fixes `075f7c4` (M1 + m1–m4), `57a6f4d` (M-new + m-a–m-e) → **merged `804fac8`**
+  (`merge: P4-4 per-session mastering settings and dialog (FR-MM-10, FR-MST-2/5/7)`; `--no-ff
+  --signoff`; **21 files, +3 459/−121**; new `src/studio/MasteringTargets.h`,
+  `src/ui/MasteringSettingsModel.h`, `src/ui/MasteringSettingsDialog.{h,cpp}`,
+  `src/ui/ActionRowLayout.h`, `assets/icons/sliders-horizontal.svg`). Review `code-reviewer`:
+  round 1 **`changes requested`** (M1 — `--true-peak` on a plain session did not enable
+  `normaliseByLUFS`, the flag was inert; m1 — rollback on a `save()` error left a failed
+  transaction in redo; m2 — dialog callback without `sessionSerial`; m3 — test gaps/precision/CLI
+  binary; m4 — locale-dependent `strtod` in `parseNumeric`) → `075f7c4` → delta **`changes
+  requested`** (M-new — `saveInternal(false)` without lifting monitoring bypass/bus-listen leaked
+  the temporary state into `.tracktionedit` and the bypass stayed; m-a — callback check order;
+  m-b — silent-rename-fail test; m-c — error text fallback; m-d — CLI parser `strtod`; m-e —
+  nits) → `57a6f4d` → delta **`approve with comments`** (no blockers/majors). Gate: ASan on
+  `57a6f4d` (105, incremental build `1 377 s`) **12/12 `513.82 s`** (integration `463.77 s`);
+  targeted ASan `mastering settings:*`, `mastering render*`, `WavExport*`, `A/B reference:*` —
+  40/40 (5 513). Numbers (Release, 105): unit **271 / 193 303** (Mac 271 / 193 290);
+  `mastering settings:*` **10/10 (454)**; regress **150/150 (10 131)**; Mac fast-set 3/3;
+  `--i18n` OK; `add_test=12`.
+- **Delivered:**
+  - **`MasteringTargets.h` (pure)** — `WavExportMastering`/`defaultMastering()` moved from
+    `WavExport.h` (names kept); `MasteringSettings`;
+    `masteringtargets::{validate, parseNumeric, canonicalize, toJson, fromJson, sameSettings,
+    toWavExportMastering, applyCliOverrides, CliOverrides}`; ranges target **−70.0…0.0**, ceiling
+    **−30.0…0.0**; defaults `{true, −13.5, true, −1.0, false}`; `parseNumeric` — manual ASCII
+    decimal parser without locale (`strtod`), accepts `,`/`.`, rejects exponent/leading
+    dot/garbage; JSON 5 keys (`normaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`,
+    `truePeakCeilingDb`, `dither`), per-field default when absent/broken, `dither` always false;
+    **canonicalize** quantises stored targets to **0.1 dB**; `applyCliOverrides`:
+    `--normalise-lufs [target]` → `normaliseByLUFS=true` + target; **`--true-peak [ceiling]` →
+    `normaliseByLUFS=true` + `limitTruePeak=true` + ceiling**; `--plain-render` → both false;
+    `--plain-render` + mastering flags conflict — exit 2.
+  - **Session** — root property of `.tracktionedit` **`rrsMasteringTargets`** (JSON; not
+    recipe/scene/notes/app-settings; per-field default/dither false on read; survives save/open);
+    `getMasteringSettings()` / `setMasteringSettings(settings, error)` (+ aliases
+    `get/setMasteringTargets`, `masteringForSession`); validation before mutation; one undo
+    transaction `"Mastering settings"` + save; equal value — no-op; A/B guard
+    (`rejectAbMeasurementMutation("change mastering targets", &error)`); **quiet save**
+    `saveInternalQuietLiftingTransients()` lifts monitoring bypass and bus-listen before writing
+    without modal dialogs, confirms the actual write (timestamp/probe + clean); rollback on error
+    via `undoCurrentTransactionOnly()` (no redo debris) + dirty restore (`resetChangedStatus` if
+    it was clean); fallback error `"Could not save the session."`; stored targets quantised to
+    0.1 dB.
+  - **CLI (`main.cpp`)** — base = `session.getMasteringSettings()` if an Edit is open, else
+    `defaultMastering()`; `applyCliOverrides` on top; flags are not written into the session;
+    values via `parseNumeric` (`,`/`.`; no exponent); previous ranges/error texts/exit 2 kept.
+    Verified with the binary on 105: plain session (`false/-15/false/-2`) + `--true-peak -0,5` →
+    report `normaliseByLUFS:true, normaliseToLevelDb:-15.0, limitTruePeak:true,
+    truePeakCeilingDb:-0.5, dither:false`; `--plain-render` → both false; `--normalise-lufs
+    -14,5` → `-14.5`; `.tracktionedit` md5 unchanged.
+  - **GUI** — `MainComponent::exportSession`/`exportRegion`/Markup `Export mix` use
+    `masteringForSession(session)`; `beginWavExport` no longer substitutes `defaultMastering()`;
+    stems/multitrack/raw — no mastering (as before); report `targets.*` = actual render values;
+    `dither` always false.
+  - **UI** — `MasteringSettingsDialog` modal 440×330 (`DialogWindow::LaunchOptions`, native title
+    bar, Esc=Cancel, Enter=OK, root-focus, explicit Tab 1..7): `[x] Normalise by LUFS` (slot 190)
+    + `Target (LUFS)` (96) + TextEditor 72×22 + hint −70…0; `[x] Limit true peak` +
+    `Ceiling (dBTP)` + TextEditor + hint −30…0; static line `Dither: off (24-bit)` without a
+    toggle + tooltip; hold-back caveat + CLI-override note; `Reset to defaults` | `Cancel` | `OK`;
+    states default/dirty/plain/invalid/saving-failed/no-change; validation (`,`→`.`, strict
+    parsing, range, focus on the offending field); OK → `setMasteringSettings` → Close + statuses
+    (`Mst_SavedStatus`/`Mst_SavedNoCeilingStatus`/`Mst_SavedPlainStatus`/`Mst_SaveFailed{error}`);
+    Reset — fields only; Cancel/Esc — nothing. Entry points: icon-only `masteringButton`
+    (`sliders-horizontal.svg`) after `stemsButton`, tooltip `Main_MasteringTip`; item
+    `Mastering settings...` (`Marker_MenuMastering`, id 4) in `MarkerListPanel::showExportMenu`;
+    disabled while `anyExportBusy()` (incl. A/B measurement) and without a session; session
+    serial + `SafePointer` guard; `ActionRowLayout.h` adaptive gap 8→6 (5th button does not wrap
+    at 1100×820).
+  - **i18n** — 28 new keys EN/RU (`Main_BtnMastering`, `Main_MasteringTip`,
+    `Marker_MenuMastering`, `Mst_*`); `Common_Ok`/`Common_Cancel` reused.
+  - **Tests** — unit 271 / 193 303 (+4 cases: model, UI model, 28-key budgets, action-row
+    1100×820); integration `mastering settings:*` 10/10 (454); regress 150/150 (10 131).
+  - **Decisions** — **R6-9 resolved: dither off at 24-bit** (fixed, no toggle/CLI v1;
+    `targets.dither=false`); brickwall/−13.5 LUFS — no own DSP (NG9/D34), external limiter via
+    the existing host or `cm`/ffmpeg outside the studio; per-session targets in the Edit property
+    `rrsMasteringTargets`; precedence **CLI > session > defaults**.
+  - **FR-MM-15 framework** — `docs/PLUGIN_SET.md` (goals, admission criteria, verification
+    procedure, «verified candidates — TBD», install/scan, plugin-free path via `cm`/ffmpeg;
+    binaries never bundled). Concrete VST candidates are **not approved** (research in progress).
+- **P4 (P4-1..P4-4) fully delivered in code**; manual acceptance of P4 (`MANUAL_TEST_P4.md`
+  `[4-1]`–`[4-4]`, incl. dialog/toolbar/RU visuals) — owner-pending; new dmg — owner decision;
+  installed build `f52f156` unchanged.
 
 ### [1.32.0] — 2026-12-24 — Epic 9: P4-3c reference A/B panel UI
 

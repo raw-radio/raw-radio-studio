@@ -15,6 +15,10 @@ snapshot.
 `Cancel`, deltas/meta, ошибки/отказы; попутно — фикс LevelMeasurer UAF в `Session`
 (`detachMeters()` перед удалением/пересборкой треков). **P4-3 полностью доставлен в части
 кода; ручная приёмка `[4-3c]` — за владельцем.**
+**P4-4:** per-session mastering settings и диалог (`MasteringTargets.h`,
+`MasteringSettingsModel.h`, `MasteringSettingsDialog.{h,cpp}`, `ActionRowLayout.h`, свойство
+`rrsMasteringTargets`, 28 ключей EN/RU, CLI/precedence) — **P4 (P4-1..P4-4) полностью
+доставлен в коде; ручная приёмка `[4-4]` — за владельцем.**
 
 Основа: `src/studio/RenderReport.{h,cpp}`, `src/studio/WavExport.{h,cpp}`,
 `src/studio/ExportCli.h`, `src/studio/ExportSelection.h`, `src/studio/UnicodeNfc.h`,
@@ -33,12 +37,13 @@ snapshot.
 | **P4-3a** | модель A/B эталона: discovery/metadata, attenuation-only loudness matching, JSON snapshot | **доставлено merge `d94d6c8`** (ветка `feat/p4-3a-ab-model` от `main` `71bbe68`: `4af07a3` + `8888fd8`) |
 | **P4-3b** | reference A/B core: `AbReferencePlugin` (read-only streaming sync/equal-gain crossfade), `AbCrossfade.h`, `Session` API/`ensureMasterAbPlugin`/transient A/B, фоновый замер с offline isolation/restore и post-master transform, Edit lock, `"ab"` в отчёте только по явному snapshot (FR-AB-1…5 core) | **доставлено merge `bf40b03`** (ветка `feat/p4-3b-ab-plugin` от `main` `d94d6c8`: `a56a8c5` + фиксы ревью `a755850`, `858b600`, `b3642ec`; ревью `changes requested` ×3 → `approve with comments` на `b3642ec`; гейт ASan на `b3642ec` 12/12 `492.68 s` (105; сборка 1140 s); unit 258 / 185 834, `A/B reference:*` 16/4 753; регресс зелёный; Mac fast-set 3/3, `--i18n` OK, `add_test=12`) |
 | **P4-3c** | UI A/B: `ReferenceAbPanel` (бар 56 px, provenance, span Session/Selection, `MIX↔REF`+`T`, `Measure`/прогресс/`Cancel`, deltas/meta), `AbReferenceUiModel.h` (pure), 38 ключей `Ab_*` EN/RU, `last directory: reference`; попутно — LevelMeasurer UAF фикс в `Session` (`detachMeters()` перед удалением/пересборкой треков) | **доставлено merge `922a110`** (ветка `feat/p4-3c-ab-ui` от `main` `cd0da4f` (UX-спека `docs/UX_AB_REFERENCE.md`): `6de5706` + фиксы ревью `c4384e9`, `9996aad`, `c5bd920`; 16 файлов, +4 053/−6; новые `src/ui/AbReferenceUiModel.h`, `src/ui/ReferenceAbPanel.{h,cpp}`; ревью `changes requested` ×3 → `approve with comments` на `c5bd920`; гейт ASan на `c5bd920` 12/12 `503.35 s` (105; сборка 1276 s); unit 267 / 189 349; targeted 104 / 8 740; B1 2 / 43; Mac fast-set 3/3, `--i18n` OK, `add_test=12`). **P4-3 полностью доставлен в части кода; ручная приёмка `[4-3c]` — за владельцем** |
-| **P4-4** | путь к −13.5 LUFS (brickwall-лимитер), mastering UI, FR-MM-15 VST-набор, docs | **pending** (next) |
+| **P4-4** | per-session mastering settings (`MasteringTargets.h`, свойство Edit `rrsMasteringTargets`, precedence CLI > session > defaults), `MasteringSettingsDialog` + тулбар/меню, 28 ключей EN/RU, путь к −13.5 LUFS (hold-back caveat; внешний лимитер/`cm`/ffmpeg), R6-9 dither off at 24-bit, `PLUGIN_SET.md` (FR-MM-15 — каркас, кандидаты TBD), docs | **доставлено merge `804fac8`** (ветка `feat/p4-4-mastering` от `main` `b707f37` (UX-спека `docs/UX_MASTERING_SETTINGS.md`): `40a3902` + фиксы ревью `075f7c4`, `57a6f4d`; 21 файл, +3 459/−121; новые `src/studio/MasteringTargets.h`, `src/ui/MasteringSettingsModel.h`, `src/ui/MasteringSettingsDialog.{h,cpp}`, `src/ui/ActionRowLayout.h`, `assets/icons/sliders-horizontal.svg`; ревью `changes requested` → `changes requested` → `approve with comments` на `57a6f4d`; гейт ASan на `57a6f4d` 12/12 `513.82 s` (105; сборка 1 377 s); unit 271 / 193 303; `mastering settings:*` 10/10 (454); регресс 150/150 (10 131); Mac fast-set 3/3, `--i18n` OK, `add_test=12`). **P4 (P4-1..P4-4) полностью доставлен в коде; ручная приёмка P4 — за владельцем** |
 
-**Сборка:** установленная сборка `f52f156` (devops, 2026-12-21) **P4-1, P4-2 и P4-3a/3b/3c не
-содержит** — приёмка P4 идёт на сборке из `main` `922a110`+ или новой dmg (по решению
-владельца, после P4); приёмка A/B — по `[4-3b]` (API/автотесты) и `[4-3c]` (UI, вручную).
-Факты — `HANDOFF_MIX_MASTERING.md` §1, §7.25, §7.26, §7.27, §7.28.
+**Сборка:** установленная сборка `f52f156` (devops, 2026-12-21) **P4-1, P4-2, P4-3a/3b/3c и P4-4
+не содержит** — приёмка P4 идёт на сборке из `main` `804fac8`+ или новой dmg (по решению
+владельца, после P4); приёмка A/B — по `[4-3b]` (API/автотесты) и `[4-3c]` (UI, вручную);
+приёмка mastering settings — по §9 (`[4-4]`).
+Факты — `HANDOFF_MIX_MASTERING.md` §1, §7.25, §7.26, §7.27, §7.28, §7.29.
 
 **Безопасность:** всё делать на **копиях** в `$TMPDIR/raw-radio-p4/`; оригиналы `~/concerts/*`
 и релиз не трогать; существующий файл в `studio/Renders/` — только копия.
@@ -319,7 +324,7 @@ targeted ASan `meters:*`, `concert session:*`, `A/B reference:*`, `reference A/B
 267 / 189 336); targeted **104 / 8 740**; B1-тесты **2 / 43** (`meters: track deletion paths…`
 1/10, `concert session: build failure…`); `concert session:*` 10/181; Mac fast-set 3/3; `--i18n`
 OK; `add_test=12`. Unit `A/B UI model:*` — 8 `TEST_CASE`; integration `reference A/B UI panel:*` —
-3 `TEST_CASE`. Follow-up'ы — §9 «Ограничения P4-3c».
+3 `TEST_CASE`. Follow-up'ы — §10 «Ограничения P4-3c».
 
 **Ограничения P4-3c (не баг приёмки):**
 
@@ -339,7 +344,136 @@ OK; `add_test=12`. Unit `A/B UI model:*` — 8 `TEST_CASE`; integration `referen
   опциональный M2-кейс, transport-мутаторы fail-closed учитываются UI, Windows-ветка,
   `stopAbForRender()`→Mix.
 
-## 9. Ограничения P4-1 (ожидаемое поведение, не баг приёмки)
+## 9. Mastering settings: диалог, per-session targets, CLI (`[4-4]`, FR-MM-10, FR-MST-2/5/7, R6-9)
+
+> Сборка — из `main` `804fac8`+ (в установленную `f52f156` P4-4 не входит). Работать на
+> **копиях** в `$TMPDIR/raw-radio-p4/` (см. §«Безопасность» выше); оригиналы `~/concerts/*` не
+> трогать; перед проверкой сохранить копию `raw-radio-studio.settings`. Источник — UX-спека
+> [`UX_MASTERING_SETTINGS.md`](UX_MASTERING_SETTINGS.md) §9.
+
+- [ ] `[4-4]` **Точки входа:** открыть сессию — в тулбаре после `Stems` кнопка `Mastering`
+      (icon-only, тултип `Mastering settings: LUFS target and true-peak ceiling`); в меню
+      экспорта региона (`Markup`) — пункт `Mastering settings...`. Без сессии кнопка/пункт
+      серые. На 1100×820 тулбар не разъехался (столько же рядов, ничего не обрезано).
+- [ ] `[4-4]` **Диалог по умолчанию:** клик → модальное окно `Mastering settings` 440×330 с
+      нативной title bar; `[x] Normalise by LUFS`, `Target (LUFS) = -13.5`, `[x] Limit true
+      peak`, `Ceiling (dBTP) = -1.0`, строка `Dither: off (24-bit)` **без галки/тумблера**,
+      caveat про «hold-back, not a brickwall limiter» и «CLI flags override», кнопки
+      `Reset to defaults` / `Cancel` / `OK`. Пока диалог открыт, экспорт/транспорт в главном
+      окне не нажимаются; `Esc` закрывает как `Cancel` (ничего не изменилось).
+- [ ] `[4-4]` **Изменение цели → экспорт → отчёт:** поставить target `-14.0`, ceiling `-1.5`,
+      `OK` → статус `Mastering: normalise -14.0 LUFS, ceiling -1.5 dBTP`; `Export WAV` (сессия)
+      и `Export region` (выделение) → в `<name>.report.json` блок `targets`:
+      `shouldNormaliseByLUFS: true`, `normaliseToLevelDb: -14`, `limitTruePeak: true`,
+      `truePeakCeilingDb: -1.5`, `dither: false`; `measured.integratedLufs` — фактическое
+      (может быть тише цели — это hold-back, не баг); проверить, что прогресс/Cancel-диалог
+      P4-2 работает как раньше, Cancel на рендере не оставляет файлов/не меняет старые.
+- [ ] `[4-4]` **Микс региона из Markup:** тот же target применить и экспортировать регион из
+      `Markup` (`Export mix`) → `targets` в отчёте региона те же; стемы/raw-multitrack региона
+      — цели не меняют поведение (pre-master/raw), отчётов `targets` с новыми значениями не
+      приобретают сверх прежнего контракта.
+- [ ] `[4-4]` **Plain render:** снять `Normalise by LUFS` → поля target/ceiling серые, под
+      сообщением `Normalise is off: plain render (no loudness or true-peak processing).`,
+      галка `Limit true peak` видна (dim); `OK` → статус `Mastering: plain render (normalise
+      off)`; экспорт → `targets.shouldNormaliseByLUFS: false`, `dither: false`, файл — обычный
+      рендер (сравнить на слух/метром: без LUFS-нормализации). Включить `Normalise` обратно —
+      `-14.0`/`-1.5` на месте, контролы активны. Снять также `Limit true peak` при
+      включённой нормализации → `OK` → статус `Mastering: normalise -14.0 LUFS, no true-peak
+      ceiling`; отчёт `limitTruePeak: false`.
+- [ ] `[4-4]` **Валидация:** ввести `-75`, `0.5`, `abc`, пусто, `-14,` (или `nan`) в `Target`
+      → `OK`/`Enter` → `Enter a target from -70.0 to 0.0 LUFS.` (красным), фокус в поле,
+      диалог открыт; `-70`, `0`, `-14,5` (запятая) — принимаются (`-70.0`, `0.0`, `-14.5`).
+      В `Ceiling`: `-31`, `1`, `abc` → `Enter a ceiling from -30.0 to 0.0 dBTP.` Ни один
+      невалидный ввод не сохранился: закрыть/открыть диалог — прежние значения; undo-шагов
+      и `save()` нет.
+- [ ] `[4-4]` **Reset to defaults:** изменить значения, нажать `Reset to defaults` → поля
+      `-13.5`/`-1.0`, обе галки on, ошибка очищена; `Cancel` → сессия не изменилась; снова
+      `Reset` + `OK` → статус с дефолтами, отчёт с `-13.5`/`-1.0`; повторный `OK` без правок
+      — no-op (нет лишнего undo-шага/статуса).
+- [ ] `[4-4]` **Save/reopen и undo:** задать `-15.0`/`-2.0`, `OK`, `Save`; закрыть и открыть
+      сессию — диалог показывает `-15.0`/`-2.0`, экспорт пишет их в `targets`. В файле
+      `.tracktionedit` есть корневое свойство `rrsMasteringTargets` с JSON (5 ключей,
+      `dither:false`); в `studio/notes.json`, recipe/сцене региона, `studio/`-sidecar и
+      `raw-radio-studio.settings` его нет. `Cmd+Z` после `OK` — возвращает прежние targets
+      (следующий экспорт пишет прежние); `Cmd+Shift+Z` — снова новые. `New` сессия — дефолт.
+- [ ] `[4-4]` **Битое/частичное свойство:** в копии сессии испортить `rrsMasteringTargets`
+      (обрезать JSON; поставить `"dither": true`, `"normaliseToLevelDb": 50`, убрать ключ) →
+      сессия открывается; диалог показывает дефолт для битого/вне диапазона поля (остальные —
+      как валидны); `dither` в отчёте всегда `false`; экспорт не падает.
+- [ ] `[4-4]` **Disabled во время экспорта/замера:** запустить длинный `Export WAV`/регион/
+      стемы — кнопка `Mastering` серая весь рендер, пункт меню `Mastering settings...` серый
+      при `renderingRegion`; после завершения снова активна, цели не потеряны. Запустить
+      замер A/B (`Measure`) — кнопка серая на время замера; `T`/транспорт не трогают targets.
+      Если удалось вызвать `setMasteringTargets` во время замера (программно/через API) —
+      отказ с EN-текстом, сессия и undo не тронуты.
+- [ ] `[4-4]` **CLI override:** на копии сессии с `-15.0`/`-2.0`:
+      `--open-project <session> --export-session out.wav` → `targets` = `-15`/`-2`;
+      `--open-project <session> --export-session out.wav --normalise-lufs -12 --true-peak -0.5`
+      → `-12`/`-0.5` (сессия не изменилась — повторно открыть диалог: `-15.0`/`-2.0`);
+      `--plain-render` → `shouldNormaliseByLUFS:false`; `--export-session` без `--open-project`
+      (если допускается) → дефолт `-13.5`/`-1.0`; `--plain-render` + `--normalise-lufs` → exit 2;
+      `--normalise-lufs -71` / `--true-peak -31` / `--true-peak abc` → exit 2 (тексты прежние).
+      Сессия после CLI-рендеров не перезаписана (`git`/mtime копии).
+- [ ] `[4-4]` **Отчёт без ломания P4-1/P4-2:** в отчётах (сессия, регион, `--tracks`, ошибка
+      замера) поля `ok`, `measured`, `measureError`, `masterChain[].version`, `studioVersion`,
+      `utcDate`, `scene`, `selection` (при `--tracks`), `ab` (отсутствует из GUI) — как до
+      P4-4; `targets.dither` всегда `false`.
+- [ ] `[4-4]` **RU-интерфейс:** Settings → Язык → Русский, перезапуск: тултип `Настройки
+      мастеринга: цель LUFS и потолок true-peak`, пункт меню `Настройки мастеринга...`, диалог:
+      `Нормализация по LUFS`, `Цель (LUFS)`, `Ограничить true-peak`, `Потолок (dBTP)`,
+      `Дизеринг: выкл (24 бит)`, caveat/`Хранится в сессии…`, кнопки `Сбросить к умолчанию` /
+      `Отмена` / `ОК`, статусы `Мастеринг: …`; в 440×330 ничего не переносится сверх
+      допустимого/не обрезается; ошибки движка в `{error}` остаются EN.
+- [ ] `[4-4]` **Регресс:** экспорт сессии/региона/стемов, Cancel, замер A/B и панель A/B,
+      микшер/мастер-метр, Markup-меню (пункты сцен на месте), Settings (`Common_Settings` не
+      содержит mastering), `--open-project`/`--export-regions`/`--tracks`/`--measure`/`--verify`
+      работают как раньше; хоткеи не конфликтуют (`M`/`T` и т.д. не заняты).
+
+**Факт P4-4 (`57a6f4d`, ветка `feat/p4-4-mastering` от `main` `b707f37` (UX-спека
+`docs/UX_MASTERING_SETTINGS.md`), доставлено `804fac8`; автор/ревьюер `[прогон]`/`[отчёт]`):**
+`40a3902` (`feat(studio): P4-4 per-session mastering settings and dialog (FR-MM-10, FR-MST-2/5/7)`)
++ фиксы ревью `075f7c4` (M1 + m1–m4), `57a6f4d` (M-new + m-a–m-e) → merge `804fac8` (`--no-ff
+--signoff`; 21 файл, +3 459/−121; новые `src/studio/MasteringTargets.h`,
+`src/ui/MasteringSettingsModel.h`, `src/ui/MasteringSettingsDialog.{h,cpp}`,
+`src/ui/ActionRowLayout.h`, `assets/icons/sliders-horizontal.svg`). Ревью `code-reviewer`:
+1-й раунд `changes requested` (M1 — `--true-peak` на plain-сессии не включал `normaliseByLUFS`,
+флаг инертен; m1 — rollback при ошибке `save()` оставлял failed-транзакцию в redo; m2 — callback
+диалога без `sessionSerial`; m3 — тест-гэпы/точность/CLI-бинарник; m4 — locale-зависимый
+`strtod` в `parseNumeric`) → `075f7c4` → дельта `changes requested` (M-new —
+`saveInternal(false)` без лифта monitoring bypass/bus-listen → временное состояние утекало в
+`.tracktionedit` + bypass оставался; m-a — порядок проверок в callback; m-b — тест
+silent-rename-fail; m-c — fallback текста ошибки; m-d — CLI-парсер `strtod`; m-e — ниты) →
+`57a6f4d` → дельта `approve with comments` (блокеров/мажоров нет). Гейт ASan на `57a6f4d` (105,
+инкрементально): сборка 1 377 s, **12/12 `513.82 s`** (integration `463.77 s`); targeted ASan
+`mastering settings:*`, `mastering render*`, `WavExport*`, `A/B reference:*` — 40/40 (5 513).
+Release (105): unit **271 / 193 303** (Mac 271 / 193 290); `mastering settings:*` **10/10 (454)**;
+регресс **150/150 (10 131)**; Mac fast-set 3/3; `--i18n` OK; `add_test=12`. Проверено бинарём на
+105 (CLI): plain-сессия (`false/-15/false/-2`) + `--true-peak -0,5` → `normaliseByLUFS:true,
+normaliseToLevelDb:-15.0, limitTruePeak:true, truePeakCeilingDb:-0.5, dither:false`;
+`--plain-render` → оба false; `--normalise-lufs -14,5` → `-14.5`; `.tracktionedit` md5 не
+изменился. Follow-up'ы — §10 «Ограничения P4-4».
+
+**Ограничения P4-4 (ожидаемое поведение, не баг приёмки):**
+
+- Dither **всегда off** (24-бит, R6-9 resolved): в диалоге только статичная строка
+  `Dither: off (24-bit)`, тумблера и CLI-флага dither в v1 нет; `targets.dither` всегда `false`.
+- `limitTruePeak` — **hold-back усиления**, не brickwall-лимитер: `measured.integratedLufs`
+  может быть тише цели; цель −13.5 LUFS без лимитера не дожать — внешний лимитер в мастер-цепи
+  или `cm`/ffmpeg вне студии (NG9/D34; `PLUGIN_SET.md`, кандидаты не утверждены).
+- Stored-цели квантуются к **0.1 дБ** (e.g. `-14.25` → `-14.3`); CLI override и отчёт рендера
+  — точные; precedence **CLI > session > defaults**, CLI-флаги в сессию не пишутся.
+- Реальный запуск диалога/модальность (native title bar, Esc/Enter/Tab, блокировка
+  экспорт/транспорт главного окна) — **ручной** пункт: headless-тесты проверяют модель/фазы, не
+  окно.
+- Silent-fail тест сохранения пропускается на root/Windows (`MESSAGE`); Windows-ветка не
+  собиралась.
+- Pre-existing флейка `bypass: autosave lifts and restores the monitoring bypass` (2/8 прогонов
+  на Mac под нагрузкой) — не P4-4.
+- Follow-up'ы (не блокеры): один приватный хелпер лифта bypass/bus-listen
+  (`save()`/`saveAs()`/quiet; `saveVerified()` pre-existing без лифта); CLI-формат чисел в
+  `USAGE`; мёртвая ветка `editFile == File()`/ранний выход `isWriteSuppressed()`.
+
+## 10. Ограничения P4-1 (ожидаемое поведение, не баг приёмки)
 
 - A/B против эталона (`FR-AB-1…5`) ещё нет — **P4-3**; полей A/B в `*.report.json` нет.
 - Dither по умолчанию **выключен** (24-бит) и пишется как `targets.dither`; подтверждение
@@ -363,7 +497,7 @@ OK; `add_test=12`. Unit `A/B UI model:*` — 8 `TEST_CASE`; integration `referen
 - `Main_ExportFailed` при пустом `{error}` показывает пустой текст ошибки (follow-up).
 - Windows-ветка `installAtomically` не собиралась/не тестировалась (POSIX only).
 
-## 10. Автотесты (справочно)
+## 11. Автотесты (справочно)
 
 ```bash
 scripts/local-macos-build.sh --test              # fast-set 3/3
@@ -385,7 +519,7 @@ python3 tools/check_ui_ascii.py src --i18n       # ui-ascii: OK / ui-i18n: OK
 WavExport*` **13/13 (322)**; регресс **95/95 (4 843)** (`mastering render*, master loudness*,
 master chain*, stems export*, region scenes*, live region scenes*, mix scenes*, mix recipe*, clip
 plugins in scenes*, automation:*`); Mac fast-set 3/3, `--i18n` OK, `add_test=12`. Follow-up'ы:
-см. §9 «Ограничения P4-2».
+см. §10 «Ограничения P4-2».
 
 **Факт P4-1 (`bd0a231`, ветка `feat/p4-1-meter-report` от `main` `0c91e0c`, доставлено
 `efd5a36`; автор/ревьюер `[прогон]`):** unit **246 / 183 268**; Release targeted **103/103
