@@ -15,9 +15,9 @@ mentor/opencode/
 ## Install (project-local, opencode v2 layout)
 
 opencode v2 discovers project skills under `.opencode/skills/<id>/SKILL.md` and
-agents under `.opencode/agents/<name>.md` (v1 also reads `skill/` and `agent/`;
-global equivalents are `~/.config/opencode/skills/` and `agents/`). From the
-studio repository root:
+agents under `.opencode/agents/<name>.md` (global equivalents are
+`~/.config/opencode/skills/` and `~/.config/opencode/agents/`). From the studio
+repository root:
 
 ```bash
 mkdir -p .opencode/skills .opencode/agents
@@ -28,8 +28,13 @@ cp mentor/opencode/agents/studio-mentor.md .opencode/agents/
 # ln -s "$PWD/mentor/opencode/agents/studio-mentor.md" .opencode/agents/studio-mentor.md
 ```
 
-Keep `.opencode/` local (do not commit generated copies or local configuration).
-The tracked source of truth for the mentor files is this directory.
+Keep `.opencode/` local: it is listed in the studio `.gitignore` — do not commit
+generated copies or local configuration. The tracked source of truth for the
+mentor files is this directory (`mentor/opencode/`).
+
+The agent's v2 `permissions` deny `edit`, `shell`, Code Mode (`execute`),
+`subagent`, `webfetch`, `websearch` and reads of `.env*` files; only read-only
+discovery tools remain.
 
 ## Use
 

@@ -19404,4 +19404,143 @@ TEST_CASE ("export CLI: --export-context is standalone and needs --open-project"
         CHECK (result.error.contains ("--export-context cannot be combined with"));
         CHECK (result.error.contains (conflicting));
     }
+
+    // m1: early headless modes must not swallow `--export-context` with exit 0
+    // (they run before the `--open-project` handler in main()).
+    for (const auto& early : { "--version", "--list-devices", "--list-plugins", "--measure",
+                               "--selftest-plugin-scan", "--selftest-time-stretch",
+                               "--selftest-midi", "--selftest-record", "--selftest-multitrack",
+                               "--selftest-concert-session", "--selftest-inputs",
+                               "--selftest-playback", "--record-session",
+                               "--rebuild-from-record", "--bench-project" })
+    {
+        const auto result = validateExportContextFromArgs (
+            juce::StringArray { "--open-project", "dir", "--export-context", early });
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--export-context cannot be combined with"));
+        CHECK (result.error.contains (early));
+    }
+}
+
+// R7 review M1/M2/m2/m7: canonical code-point ordering (same as the Python
+// verifier), path scrubbing in warnings, the -100 dB mute detent and the
+// read-only source guard for the context destination.
+TEST_CASE ("mentor context: code-point ordering, path scrub and -100 dB detent")
+{
+    using namespace rrs::mentor;
+
+    // m2: all absolute paths in free text become `<path>`; URLs stay intact.
+    CHECK (scrubAbsolutePaths ("see /Users/me/x.wav and /tmp/y")
+           == "see <path> and <path>");
+    CHECK (scrubAbsolutePaths ("at /Volumes/Disk/a, C:\\Music\\b.wav; "
+                               "keep https://host/tmp/z")
+           == "at <path>, <path>; keep https://host/tmp/z");
+    CHECK (scrubAbsolutePaths ("root /custom/root/studio", juce::File ("/custom/root"))
+           == "root <path>/studio");
+    CHECK (scrubAbsolutePaths ("no paths 10 dB") == "no paths 10 dB");
+    CHECK (scrubAbsolutePaths ("windows D:/audio/x.wav") == "windows <path>");
+
+    // m7: the context may not be written into the read-only session source.
+    CHECK (isSessionSourcePath (juce::File ("/p"), juce::File ("/p/raw/recording.json")));
+    CHECK (isSessionSourcePath (juce::File ("/p"), juce::File ("/p/raw/ctx.json")));
+    CHECK (isSessionSourcePath (juce::File ("/p"), juce::File ("/p/audiofiles/01_mic_1.wav")));
+    CHECK (isSessionSourcePath (juce::File ("/p"), juce::File ("/p/record.json")));
+    CHECK (isSessionSourcePath (juce::File ("/p"), juce::File ("/p/journal.jsonl")));
+    CHECK (isSessionSourcePath (juce::File ("/p"), juce::File ("/p/report/master.json")));
+    CHECK_FALSE (isSessionSourcePath (juce::File ("/p"),
+                                      juce::File ("/p/studio/mentor/context.json")));
+    CHECK_FALSE (isSessionSourcePath (juce::File ("/p"), juce::File ("/other/raw/x")));
+
+    // M1: plain code-point order (Bus 10 < Bus 2, Song 10 < Song 2, "A" < "a").
+    Context context;
+    context.generatedAt = "2026-12-24T12:00:00Z";
+    context.toolVersion = "0.1.3-test";
+    context.guide.sha256 = "840f92b4bd7da6944abbb346353d0ef40ba913370bdc5918bfc81500451bc0c9";
+
+    context.buses.push_back ({ "Bus 2", -6.0, {} });
+    context.buses.push_back ({ "Bus 10", -100.0, {} });
+
+    context.sends.push_back ({ 1, "Bus 2", -10.0, true });
+    context.sends.push_back ({ 2, "Bus 10", -20.0, false });
+    context.sends.push_back ({ 1, "Bus 10", -10.0, true });
+
+    TrackEntry track;
+    track.index = 1;
+    track.name = "mic_1";
+    track.gainDb = -100.0; // M2: fader mute detent
+    track.muted = true;
+    track.clipsCount = 1;
+    context.tracks.push_back (track);
+    context.masterGainDb = -100.0;
+
+    for (const auto* name : { "Song 2.wav", "Song 10.wav" })
+    {
+        MetricEntry metric;
+        metric.file = name;
+        metric.integratedLufs = -13.5;
+        metric.truePeakDb = -1.0;
+        metric.samplePeakDb = -1.2;
+        context.metrics.push_back (metric);
+    }
+
+    context.regions.push_back ({ "Song 2", 1.0, 2.0, 2, false });
+    context.regions.push_back ({ "Song 10", 1.0, 2.0, 1, false });
+
+    context.markers.push_back ({ "b", 0.5, 3 });
+    context.markers.push_back ({ "A", 0.5, 1 });
+    context.markers.push_back ({ "a", 0.5, 2 });
+
+    context.warnings.add ("b note");
+    context.warnings.add ("A note");
+    context.warnings.add ("a note");
+    context.warnings.add ("A note"); // exact duplicate only
+
+    const auto json = toJson (context, true);
+    const auto parsed = juce::JSON::parse (json);
+    auto* root = parsed.getDynamicObject();
+    REQUIRE (root != nullptr);
+
+    auto stringList = [] (const juce::var& owner, const char* property, const char* key)
+    {
+        juce::StringArray values;
+        auto* array = owner.getDynamicObject()->getProperty (property).getArray();
+
+        if (array != nullptr)
+            for (auto& element : *array)
+                if (auto* object = element.getDynamicObject())
+                    values.add (object->getProperty (key).toString());
+
+        return values;
+    };
+
+    CHECK (stringList (parsed, "buses", "name") == juce::StringArray { "Bus 10", "Bus 2" });
+    // track 1 first; within track 1 code-point "Bus 10" < "Bus 2".
+    CHECK (stringList (parsed, "sends", "bus")
+           == juce::StringArray { "Bus 10", "Bus 2", "Bus 10" });
+    CHECK (stringList (parsed, "metrics", "file")
+           == juce::StringArray { "Song 10.wav", "Song 2.wav" });
+    CHECK (stringList (parsed, "regions", "label")
+           == juce::StringArray { "Song 10", "Song 2" });
+    CHECK (stringList (parsed, "markers", "label")
+           == juce::StringArray { "A", "a", "b" });
+
+    auto* warnings = root->getProperty ("warnings").getArray();
+    REQUIRE (warnings != nullptr);
+    REQUIRE (warnings->size() == 3);
+    CHECK ((*warnings)[0].toString() == "A note");
+    CHECK ((*warnings)[1].toString() == "a note");
+    CHECK ((*warnings)[2].toString() == "b note");
+
+    auto* tracks = root->getProperty ("tracks").getArray();
+    REQUIRE (tracks != nullptr);
+    REQUIRE (tracks->size() == 1);
+    CHECK ((double) (*tracks)[0].getDynamicObject()->getProperty ("gainDb")
+           == doctest::Approx (-100.0));
+    auto* master = root->getProperty ("master").getDynamicObject();
+    REQUIRE (master != nullptr);
+    CHECK ((double) master->getProperty ("gainDb") == doctest::Approx (-100.0));
+    auto* buses = root->getProperty ("buses").getArray();
+    REQUIRE (buses != nullptr);
+    CHECK ((double) (*buses)[0].getDynamicObject()->getProperty ("returnGainDb")
+           == doctest::Approx (-100.0));
 }

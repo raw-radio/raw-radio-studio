@@ -21,8 +21,8 @@ import sys
 SCHEMA_VERSION = 1
 GUIDE_PATH = "docs/MIXING_GUIDE.md"
 SOURCES = {"concert-project", "recording-root"}
-ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+ISO_UTC_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 TOP_KEYS = {
     "schemaVersion", "generatedAt", "tool", "session", "tracks", "buses",
@@ -63,20 +63,25 @@ FORBIDDEN_KEY_RE = re.compile(
 # bearer tokens, absolute host paths and long base64 blobs. A bare word like
 # "token" inside a track name is deliberately NOT matched.
 VALUE_PATTERNS = [
-    ("URL", re.compile(r"https?://", re.IGNORECASE)),
+    ("URL", re.compile(r"\b(?:https?|ftp|ws|wss|s3|file)://", re.IGNORECASE)),
     ("private IPv4 (10/8)", re.compile(r"\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")),
     ("private IPv4 (192.168/16)", re.compile(r"\b192\.168\.\d{1,3}\.\d{1,3}\b")),
     ("private IPv4 (172.16/12)",
      re.compile(r"\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b")),
     ("loopback IPv4", re.compile(r"\b127\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")),
+    ("IPv6 loopback", re.compile(r"(?:^|[^0-9A-Fa-f:])::1(?:[^0-9A-Fa-f:]|$)")),
+    ("IPv6 private", re.compile(r"\b(?:fc|fd)[0-9a-f]{2}:[0-9a-f:]{2,}\b", re.IGNORECASE)),
+    ("IPv6 link-local", re.compile(r"\bfe80:[0-9a-f:]{2,}\b", re.IGNORECASE)),
     ("ollama host", re.compile(r"\bollama[_-]?host\b", re.IGNORECASE)),
     ("secret assignment",
      re.compile(r"\b(?:api[_-]?key|secret|password|passwd|token)\s*[:=]\s*\S+",
                 re.IGNORECASE)),
     ("bearer token", re.compile(r"\bbearer\s+[A-Za-z0-9._\-]{8,}", re.IGNORECASE)),
     ("absolute path",
-     re.compile(r"(?:^|[\s\"'(])/(?:Users|home|root|tmp|private|var|etc|opt)/")),
-    ("windows absolute path", re.compile(r"^[A-Za-z]:[\\/]")),
+     re.compile(r"(?:^|[\s\"'(])/(?:Users|home|root|tmp|private|var|etc|opt|Volumes|"
+                r"mnt|Applications)/")),
+    ("windows absolute path",
+     re.compile(r"(?:^|[^A-Za-z0-9])[A-Za-z]:[\\/]")),
     ("base64 blob", re.compile(r"^[A-Za-z0-9+/]{512,}={0,2}$")),
 ]
 
@@ -239,7 +244,7 @@ class Checker:
                 self.expect_string(track["role"], f"{path}.role")
             if "linkedGroup" in track:
                 self.expect_string(track["linkedGroup"], f"{path}.linkedGroup")
-            self.expect_number(track.get("gainDb"), f"{path}.gainDb", -60.0, 12.0)
+            self.expect_number(track.get("gainDb"), f"{path}.gainDb", -100.0, 12.0)
             self.expect_number(track.get("pan"), f"{path}.pan", -1.0, 1.0)
             self.expect_bool(track.get("muted"), f"{path}.muted")
             self.check_plugins(track.get("plugins"), f"{path}.plugins")
@@ -261,7 +266,7 @@ class Checker:
                 self.fail(f"{path}.name", "buses must be sorted by name")
             if isinstance(name, str):
                 previous = name
-            self.expect_number(bus.get("returnGainDb"), f"{path}.returnGainDb", -60.0, 12.0)
+            self.expect_number(bus.get("returnGainDb"), f"{path}.returnGainDb", -100.0, 12.0)
             self.check_plugins(bus.get("plugins"), f"{path}.plugins")
 
     def check_sends(self, sends):
@@ -287,7 +292,7 @@ class Checker:
     def check_master(self, master):
         if not self.expect_object(master, "master", MASTER_KEYS, exact=True):
             return
-        self.expect_number(master.get("gainDb"), "master.gainDb", -60.0, 12.0)
+        self.expect_number(master.get("gainDb"), "master.gainDb", -100.0, 12.0)
         self.check_plugins(master.get("plugins"), "master.plugins")
         targets = master.get("masteringTargets")
         if self.expect_object(targets, "master.masteringTargets", TARGET_KEYS, exact=True):

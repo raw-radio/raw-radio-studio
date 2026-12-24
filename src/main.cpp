@@ -123,10 +123,11 @@ namespace
     //                                         region failed; never with `--verify`).
     //     `--export-context [<file>]`         with `--open-project`: export the read-only
     //                                         mentor context JSON (R7-1, FR-MM-16) to
-    //                                         <file> (default `<root>/studio/mentor/context.json`);
+    //                                         <file> (default `<root>/studio/mentor/context.json`,
+    //                                         refused inside `raw/`/`audiofiles/`/`record.json`);
     //                                         standalone (refused with --verify/--apply-mix/
-    //                                         authoring/render flags), never mutates the
-    //                                         session or `raw/`.
+    //                                         authoring/render/early headless flags), never
+    //                                         mutates the session or `raw/`.
     //
     // They deliberately reuse `rrs::AudioEngine` (the same Tracktion
     // Engine + DeviceManager path the GUI uses), so a green self-test means the
@@ -1073,6 +1074,16 @@ namespace
             const auto destination = request.contextFile != juce::File()
                                          ? request.contextFile
                                          : rrs::mentor::defaultContextFile (project);
+
+            // m7: the context is an output, never a write into the read-only source.
+            if (rrs::mentor::isSessionSourcePath (project.getRoot(), destination))
+            {
+                std::cerr << "error: --export-context must not write into the read-only "
+                             "session source (raw/, audiofiles/, record.json, journal.jsonl, "
+                             "report/): " << destination.getFullPathName() << std::endl;
+                return 2;
+            }
+
             juce::String contextError;
 
             if (! rrs::mentor::exportContext (session, project, destination, contextError))
@@ -3332,7 +3343,8 @@ int main (int argc, char* argv[])
             "                               --export-regions (cue returns are always kept)\n"
             "  --no-scenes:                 do not apply region mix scenes during export\n"
             "  --export-context [<file>]:   read-only mentor context JSON export (standalone;\n"
-            "                               default <root>/studio/mentor/context.json)\n";
+            "                               default <root>/studio/mentor/context.json; not\n"
+            "                               inside raw/, audiofiles/ or record.json)\n";
 
         // The path must be a value, not the next flag (`--open-project --verify` used to
         // be treated as the path "--verify" and failed deeper with exit 1).

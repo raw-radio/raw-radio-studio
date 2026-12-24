@@ -102,7 +102,15 @@ namespace rrs::exportcli
             "--verify", "--apply-mix", "--add-marker", "--add-region",
             "--export-session", "--export-regions", "--export-multitrack",
             "--export-stems", "--include-master", "--normalise-lufs", "--true-peak",
-            "--plain-render", "--region", "--range", "--tracks", "--no-scenes"
+            "--plain-render", "--region", "--range", "--tracks", "--no-scenes",
+            // Early headless modes (before `--open-project` is reached): without
+            // listing them `--export-context --list-plugins` would exit 0 without
+            // exporting a context. `--version` is included for the same reason.
+            "--version", "--list-devices", "--list-plugins", "--measure",
+            "--selftest-plugin-scan", "--selftest-time-stretch", "--selftest-midi",
+            "--selftest-record", "--selftest-multitrack", "--selftest-concert-session",
+            "--selftest-inputs", "--selftest-playback", "--record-session",
+            "--rebuild-from-record", "--bench-project"
         };
 
         juce::String names;

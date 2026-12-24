@@ -16,8 +16,11 @@
  #define RAW_RADIO_STUDIO_VERSION "0.1.3-dev"
 #endif
 
-#ifndef RAW_RADIO_STUDIO_DOCS_DIR
- #define RAW_RADIO_STUDIO_DOCS_DIR ""
+// R7-1: SHA-256 of docs/MIXING_GUIDE.md, computed by CMake at configure time
+// (`file(SHA256 ...)`), so an installed build has the hash WITHOUT any absolute
+// build-machine path in the binary. Empty + warning when docs were absent.
+#ifndef RAW_RADIO_STUDIO_GUIDE_SHA256
+ #define RAW_RADIO_STUDIO_GUIDE_SHA256 ""
 #endif
 
 namespace rrs::mentor
@@ -104,24 +107,30 @@ namespace rrs::mentor
             return plugins;
         }
 
-        juce::String scrubRoot (juce::String text, const juce::File& root)
-        {
-            const auto absolute = root.getFullPathName();
-
-            if (absolute.isNotEmpty())
-                text = text.replace (absolute, ".");
-
-            return text;
-        }
-
         void collectWarnings (const Session& session, const StudioProject& project,
                               const juce::File& root, juce::StringArray& warnings)
         {
             for (const auto& warning : project.getWarnings())
-                warnings.add (scrubRoot (warning, root));
+                warnings.add (scrubAbsolutePaths (warning, root));
 
             for (const auto& warning : session.getStudioWarnings())
-                warnings.add (scrubRoot (warning, root));
+                warnings.add (scrubAbsolutePaths (warning, root));
+        }
+
+        bool isHex64 (const juce::String& text)
+        {
+            if (text.length() != 64)
+                return false;
+
+            for (int i = 0; i < text.length(); ++i)
+            {
+                const auto c = text[i];
+
+                if (! ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                    return false;
+            }
+
+            return true;
         }
 
         void collectMetrics (const juce::File& studioDir, std::vector<MetricEntry>& metrics)
@@ -195,50 +204,6 @@ namespace rrs::mentor
             }
         }
 
-        juce::File findGuideFile()
-        {
-            juce::StringArray candidates;
-            const juce::String compiledDocsDir (RAW_RADIO_STUDIO_DOCS_DIR);
-
-            if (compiledDocsDir.isNotEmpty())
-                candidates.add (juce::File (compiledDocsDir)
-                                    .getChildFile ("MIXING_GUIDE.md")
-                                    .getFullPathName());
-
-            candidates.add (juce::File::getCurrentWorkingDirectory()
-                                .getChildFile ("docs")
-                                .getChildFile ("MIXING_GUIDE.md")
-                                .getFullPathName());
-
-            auto dir = juce::File::getSpecialLocation (juce::File::currentExecutableFile)
-                           .getParentDirectory();
-
-            for (int depth = 0; depth < 10 && dir != juce::File(); ++depth)
-            {
-                candidates.add (dir.getChildFile ("docs")
-                                    .getChildFile ("MIXING_GUIDE.md")
-                                    .getFullPathName());
-
-                const auto parent = dir.getParentDirectory();
-
-                if (parent == dir)
-                    break;
-
-                dir = parent;
-            }
-
-            candidates.removeDuplicates (false);
-
-            for (const auto& candidate : candidates)
-            {
-                const juce::File file (candidate);
-
-                if (file.existsAsFile())
-                    return file;
-            }
-
-            return {};
-        }
     }
 
     juce::File defaultContextFile (const StudioProject& project)
@@ -384,12 +349,14 @@ namespace rrs::mentor
         collectMetrics (project.getStudioDirectory(), out.metrics);
 
         out.guide.path = guideRelativePath;
-        const auto guideFile = findGuideFile();
-        out.guide.sha256 = guideFile != juce::File() ? sha256Hex (guideFile) : juce::String();
+        out.guide.sha256 = juce::String (RAW_RADIO_STUDIO_GUIDE_SHA256).toLowerCase();
 
-        if (out.guide.sha256.isEmpty())
+        if (! isHex64 (out.guide.sha256))
+        {
+            out.guide.sha256 = {};
             out.warnings.add ("The mixing guide (" + juce::String (guideRelativePath)
-                              + ") was not found next to the build; guide.sha256 is empty.");
+                              + ") was not available at configure time; guide.sha256 is empty.");
+        }
 
         return true;
     }
@@ -420,6 +387,14 @@ namespace rrs::mentor
 
         const auto target = destination != juce::File() ? destination
                                                         : defaultContextFile (project);
+
+        if (isSessionSourcePath (project.getRoot(), target))
+        {
+            error = "The mentor context must not be written into the read-only session "
+                    "source (raw/, audiofiles/, record.json, journal.jsonl, report/).";
+            return false;
+        }
+
         return writeContextFile (target, context, error);
     }
 }

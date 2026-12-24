@@ -43996,13 +43996,33 @@ TEST_CASE ("mentor context: export reads the session read-only and is determinis
 
         REQUIRE (regionMarkerId > 0);
 
-        REQUIRE (session.setTrackGainDb (0, -6.0f));
+        // M2: -100 dB is the fader mute detent (Session clamps -100..+12).
+        REQUIRE (session.setTrackGainDb (0, -100.0f));
         REQUIRE (session.setTrackPan (0, -0.25f));
         REQUIRE (session.setTrackMute (0, true));
 
         juce::String error;
         REQUIRE (session.insertBuiltinPlugin (0, "eq", error));
-        REQUIRE (session.setMasterGainDb (-1.5f));
+        REQUIRE (session.setMasterGainDb (-100.0f));
+
+        // m4/M1: cue buses with non-empty buses[]/sends[]; the return tracks are
+        // listed under buses[] and excluded from tracks[].
+        const int cueBus2 = session.createCueMix ("Bus 2");
+        REQUIRE (cueBus2 >= 0);
+        const int cueBus10 = session.createCueMix ("Bus 10");
+        REQUIRE (cueBus10 >= 0);
+
+        const auto cueBus2Info = session.getCueMix (cueBus2);
+        const auto cueBus10Info = session.getCueMix (cueBus10);
+        REQUIRE (cueBus2Info.returnTrackIndex >= 0);
+        REQUIRE (cueBus10Info.returnTrackIndex >= 0);
+        REQUIRE (session.setTrackGainDb (cueBus2Info.returnTrackIndex, -100.0f));
+        REQUIRE (session.setTrackGainDb (cueBus10Info.returnTrackIndex, -6.0f));
+
+        REQUIRE (session.setCueSendEnabled (0, cueBus10, true));
+        REQUIRE (session.setCueSendLevelDb (0, cueBus10, -10.0f, true, true));
+        REQUIRE (session.setCueSendEnabled (1, cueBus2, true));
+        REQUIRE (session.setCueSendLevelDb (1, cueBus2, -20.0f, true, true));
 
         const auto sceneJson =
             "{ \"version\": 1, \"tracks\": [ { \"index\": 1, \"gainDb\": -12.0 } ] }";
@@ -44052,6 +44072,7 @@ TEST_CASE ("mentor context: export reads the session read-only and is determinis
     CHECK (context.session.source == "concert-project");
     CHECK (context.session.editLengthSeconds > 0.0);
 
+    // Return tracks of the two cue buses are excluded from tracks[].
     REQUIRE (context.tracks.size() == 3);
 
     const auto& t1 = context.tracks[0];
@@ -44059,7 +44080,7 @@ TEST_CASE ("mentor context: export reads the session read-only and is determinis
     CHECK (t1.name == "mic_1");
     CHECK (t1.hasRole);
     CHECK (t1.role == "mic_1");
-    CHECK (t1.gainDb == doctest::Approx (-6.0));
+    CHECK (t1.gainDb == doctest::Approx (-100.0));
     CHECK (t1.pan == doctest::Approx (-0.25));
     CHECK (t1.muted);
     CHECK (t1.clipsCount == 1);
@@ -44077,9 +44098,41 @@ TEST_CASE ("mentor context: export reads the session read-only and is determinis
         }
     }
 
-    CHECK (context.buses.empty());
-    CHECK (context.sends.empty());
-    CHECK (context.masterGainDb == doctest::Approx (-1.5));
+    REQUIRE (context.buses.size() == 2);
+
+    for (const auto& bus : context.buses)
+    {
+        if (bus.name == "Bus 2")
+            CHECK (bus.returnGainDb == doctest::Approx (-100.0));
+        else if (bus.name == "Bus 10")
+            CHECK (bus.returnGainDb == doctest::Approx (-6.0));
+        else
+            CHECK_MESSAGE (false, "unexpected bus: " << bus.name);
+    }
+
+    REQUIRE (context.sends.size() == 2);
+
+    for (const auto& send : context.sends)
+    {
+        if (send.trackIndex == 1)
+        {
+            CHECK (send.bus == "Bus 10");
+            CHECK (send.levelDb == doctest::Approx (-10.0));
+            CHECK (send.enabled);
+        }
+        else if (send.trackIndex == 2)
+        {
+            CHECK (send.bus == "Bus 2");
+            CHECK (send.levelDb == doctest::Approx (-20.0));
+            CHECK (send.enabled);
+        }
+        else
+        {
+            CHECK_MESSAGE (false, "unexpected send track: " << send.trackIndex);
+        }
+    }
+
+    CHECK (context.masterGainDb == doctest::Approx (-100.0));
     CHECK (context.masteringTargets.normaliseByLUFS);
     CHECK (context.masteringTargets.normaliseToLevelDb == doctest::Approx (-13.5));
     CHECK (context.masteringTargets.truePeakCeilingDb == doctest::Approx (-1.0));
@@ -44103,8 +44156,12 @@ TEST_CASE ("mentor context: export reads the session read-only and is determinis
     CHECK (context.metrics[0].hasDeltaStereoMonoLu);
     CHECK (context.metrics[0].deltaStereoMonoLu == doctest::Approx (-0.4));
 
+    // M3: the guide hash is compiled in at configure time (same value as the
+    // CMake `file(SHA256 docs/MIXING_GUIDE.md)` define), never located at runtime.
     CHECK (context.guide.path == "docs/MIXING_GUIDE.md");
     CHECK (context.guide.sha256.length() == 64);
+    CHECK (context.guide.sha256 == juce::String (RAW_RADIO_STUDIO_GUIDE_SHA256).toLowerCase());
+    CHECK_FALSE (context.guide.sha256.isEmpty());
 
     // Read-only: raw/, the studio edit and notes.json are untouched.
     CHECK (rawSnapshot.unchanged (dir));
@@ -44141,8 +44198,16 @@ TEST_CASE ("mentor context: export reads the session read-only and is determinis
     REQUIRE (parsed != nullptr);
     CHECK ((int) parsed->getProperty ("schemaVersion") == 1);
     CHECK (parsed->getProperty ("tracks").getArray()->size() == 3);
+    CHECK (parsed->getProperty ("buses").getArray()->size() == 2);
+    CHECK (parsed->getProperty ("sends").getArray()->size() == 2);
     CHECK (parsed->getProperty ("regions").getArray()->size() == 1);
     CHECK (parsed->getProperty ("metrics").getArray()->size() == 1);
+
+    // M1: canonical code-point order in the JSON: "Bus 10" < "Bus 2".
+    auto* busArray = parsed->getProperty ("buses").getArray();
+    REQUIRE (busArray != nullptr);
+    CHECK ((*busArray)[0].getDynamicObject()->getProperty ("name").toString() == "Bus 10");
+    CHECK ((*busArray)[1].getDynamicObject()->getProperty ("name").toString() == "Bus 2");
 
     // A custom destination is honoured as well.
     const auto customFile = dir.getChildFile ("studio").getChildFile ("mentor").getChildFile ("alt.json");
@@ -44151,4 +44216,54 @@ TEST_CASE ("mentor context: export reads the session read-only and is determinis
     CHECK (withoutTimestamp (customFile.loadFileAsString()) == withoutTimestamp (text1));
 
     readSession.close();
+}
+
+// R7 review m2/m3: warning text has absolute paths scrubbed to `<path>` (the
+// bare-recording warning carries the absolute studio path), and the recording
+// root is reported as `source: "recording-root"`.
+TEST_CASE ("mentor context: warning absolute paths are scrubbed and recording-root source is reported")
+{
+    auto dir = scratchDirectory ("mentor-context-recording-root");
+    ConcertFixtureDir fixture (
+        dir, juce::StringArray { "mic_1", "room_l" },
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" }",
+        /*asProject*/ false);
+
+    auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project, /*persist*/ false));
+
+    rrs::mentor::Context context;
+    REQUIRE (rrs::mentor::buildContext (session, *loaded.project, context));
+
+    CHECK (context.session.source == "recording-root");
+    CHECK (context.guide.sha256.length() == 64);
+
+    const auto rootPath = dir.getFullPathName();
+    const auto joined = context.warnings.joinIntoString ("\n");
+    REQUIRE (joined.isNotEmpty());
+    CHECK (joined.contains ("<path>"));
+    CHECK (joined.contains ("next to the recording"));
+    CHECK_FALSE (joined.contains (rootPath));
+    CHECK_FALSE (joined.contains ("/Users/"));
+    CHECK_FALSE (joined.contains ("/tmp/"));
+    CHECK_FALSE (joined.contains ("/var/"));
+    CHECK_FALSE (joined.contains ("/private/"));
+
+    const auto json = rrs::mentor::toJson (context, true);
+    CHECK_FALSE (json.contains (rootPath));
+    CHECK_FALSE (json.contains ("/private/"));
+
+    // m7: writing the context into the read-only source is refused by the library.
+    juce::String error;
+    CHECK_FALSE (rrs::mentor::exportContext (session, *loaded.project,
+                                             dir.getChildFile ("raw").getChildFile ("ctx.json"),
+                                             error));
+    CHECK (error.contains ("read-only session source"));
+
+    session.close();
 }

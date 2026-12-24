@@ -10,10 +10,17 @@
 // Guarantees (unit-tested):
 //   * deterministic — two serialisations of the same context are byte-identical
 //     (sorting inside `toJson()`; the only time-varying field is `generatedAt`);
+//   * canonical ordering — every list is sorted with plain code-point lexical
+//     order (JUCE `String::compare` == Python `<`/`sorted`), NOT natural or
+//     case-insensitive order: tracks by numeric `index`, buses `name`, sends
+//     `(trackIndex, bus)`, regions `(startSeconds, endSeconds, label, markerId)`,
+//     markers `(seconds, label, markerId)`, metrics `file`, warnings sorted
+//     case-sensitively and deduplicated by exact string;
 //   * no plugin state — plugins are described by identity/params/enabled, never a
 //     base64/opaque state chunk, and no secrets/env/endpoints/private addresses;
 //   * relative paths only — session paths are relative to the session root (the
-//     root is always `.`); an external path degrades to its file name;
+//     root is always `.`); an external path degrades to its file name; warning
+//     text has absolute paths scrubbed to `<path>`;
 //   * numbers are rounded to fixed decimals so capture noise cannot churn the file.
 //
 // Schema v1 (keys in this order):
@@ -38,6 +45,18 @@
 //   }
 // A plugin entry: `{ "kind": "builtin", "builtin", "name", "enabled", "params" }` or
 // `{ "kind": "external", "format", "vendor", "name", "enabled", "missing" }`.
+// Field notes:
+//   * `session.source` is `"concert-project"` (cm project: `session.json` +
+//     `raw/recording.json`) or `"recording-root"` (bare recording: `record.json`);
+//   * `session.root` is always `"."` and the other session paths are relative to
+//     it (`studio/...`, never absolute);
+//   * `buses[]` are the cue-mix returns (each grouped with its `sends[]` entry by
+//     `bus` name; return tracks are NOT listed in `tracks[]`);
+//   * `sends[]` are the per-track sends into those buses (`enabled:false` only when
+//     a level was set explicitly; `trackIndex` is 1-based like `tracks[].index`);
+//   * gains (`tracks[].gainDb`, `buses[].returnGainDb`, `master.gainDb`) span
+//     -100..+12 dB — `-100` is the fader mute detent; `sends[].levelDb` is
+//     -100..+12 dB; `pan` is -1..+1.
 
 #pragma once
 
@@ -112,6 +131,109 @@ namespace rrs::mentor
         const auto slash = juce::jmax (trimmed.lastIndexOfChar ('/'),
                                        trimmed.lastIndexOfChar ('\\'));
         return slash >= 0 ? trimmed.substring (slash + 1) : trimmed;
+    }
+
+    /** Replaces every absolute path in free text (warnings) with `<path>`: the
+        session root first (when given), then any `/Users/`, `/home/`, `/root/`,
+        `/tmp/`, `/private/`, `/var/`, `/etc/`, `/opt/`, `/Volumes/`, `/mnt/`,
+        `/Applications/` or Windows drive path (`C:\`, `D:/`) at a token boundary.
+        A URL's path segment is not touched (the char before `/` is not a boundary). */
+    inline juce::String scrubAbsolutePaths (juce::String text, const juce::File& root = {})
+    {
+        if (text.isEmpty())
+            return text;
+
+        if (root != juce::File())
+        {
+            const auto absolute = root.getFullPathName();
+
+            if (absolute.isNotEmpty())
+                text = text.replace (absolute, "<path>");
+        }
+
+        static const char* const prefixes[] = {
+            "/Users/", "/home/", "/root/", "/tmp/", "/private/", "/var/",
+            "/etc/", "/opt/", "/Volumes/", "/mnt/", "/Applications/"
+        };
+
+        const auto isBoundary = [] (juce::juce_wchar c)
+        {
+            return c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == '(' || c == '"'
+                || c == '\'' || c == '[' || c == '{' || c == ',' || c == ';' || c == '='
+                || c == ':';
+        };
+
+        const auto isStop = [] (juce::juce_wchar c)
+        {
+            return c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == '"' || c == '\''
+                || c == ')' || c == ']' || c == '}' || c == ',' || c == ';';
+        };
+
+        juce::String out;
+        const int length = text.length();
+        int index = 0;
+
+        while (index < length)
+        {
+            const auto c = text[index];
+            bool starts = false;
+
+            if (c == '/' && (index == 0 || isBoundary (text[index - 1])))
+            {
+                const auto rest = text.substring (index);
+
+                for (auto* prefix : prefixes)
+                    if (rest.startsWith (prefix))
+                    {
+                        starts = true;
+                        break;
+                    }
+            }
+            else if (index + 2 < length && c >= 'A' && c <= 'Z' && text[index + 1] == ':'
+                     && (text[index + 2] == '\\' || text[index + 2] == '/')
+                     && (index == 0 || isBoundary (text[index - 1])))
+            {
+                starts = true;
+            }
+
+            if (starts)
+            {
+                int end = index;
+
+                while (end < length && ! isStop (text[end]))
+                    ++end;
+
+                out << "<path>";
+                index = end;
+            }
+            else
+            {
+                out << text.substring (index, index + 1);
+                ++index;
+            }
+        }
+
+        return out;
+    }
+
+    /** True when `file` points into the read-only source of the session
+        (`raw/`, `audiofiles/`, `record.json`, `journal.jsonl`, `report/`). The
+        mentor context must never be written there. */
+    inline bool isSessionSourcePath (const juce::File& root, const juce::File& file)
+    {
+        if (root == juce::File() || file == juce::File())
+            return false;
+
+        const auto relative = file.getRelativePathFrom (root).replaceCharacter ('\\', '/');
+
+        if (relative.isEmpty() || relative == ".." || relative.startsWith ("../")
+            || juce::File::isAbsolutePath (relative))
+            return false;
+
+        return relative == "raw" || relative.startsWith ("raw/")
+            || relative == "audiofiles" || relative.startsWith ("audiofiles/")
+            || relative == "record.json" || relative == "journal.jsonl"
+            || relative == "report" || relative.startsWith ("report/");
     }
 
     /** Lower-case SHA-256 hex of a byte range (empty when the data is null/size 0 —
@@ -284,7 +406,7 @@ namespace rrs::mentor
                 std::sort (sorted.begin(), sorted.end(),
                            [] (const PluginParameter& a, const PluginParameter& b)
                            {
-                               return a.id.compareNatural (b.id) < 0;
+                               return a.id.compare (b.id) < 0;
                            });
 
                 auto* params = new juce::DynamicObject();
@@ -331,7 +453,7 @@ namespace rrs::mentor
         auto buses = context.buses;
         std::stable_sort (buses.begin(), buses.end(),
                           [] (const BusEntry& a, const BusEntry& b)
-                          { return a.name.compareNatural (b.name) < 0; });
+                          { return a.name.compare (b.name) < 0; });
 
         auto sends = context.sends;
         std::sort (sends.begin(), sends.end(),
@@ -340,7 +462,7 @@ namespace rrs::mentor
                        if (a.trackIndex != b.trackIndex)
                            return a.trackIndex < b.trackIndex;
 
-                       return a.bus.compareNatural (b.bus) < 0;
+                       return a.bus.compare (b.bus) < 0;
                    });
 
         auto regions = context.regions;
@@ -354,7 +476,7 @@ namespace rrs::mentor
                            return a.endSeconds < b.endSeconds;
 
                        if (a.label != b.label)
-                           return a.label.compareNatural (b.label) < 0;
+                           return a.label.compare (b.label) < 0;
 
                        return a.markerId < b.markerId;
                    });
@@ -367,7 +489,7 @@ namespace rrs::mentor
                            return a.seconds < b.seconds;
 
                        if (a.label != b.label)
-                           return a.label.compareNatural (b.label) < 0;
+                           return a.label.compare (b.label) < 0;
 
                        return a.markerId < b.markerId;
                    });
@@ -375,11 +497,11 @@ namespace rrs::mentor
         auto metrics = context.metrics;
         std::stable_sort (metrics.begin(), metrics.end(),
                           [] (const MetricEntry& a, const MetricEntry& b)
-                          { return a.file.compareNatural (b.file) < 0; });
+                          { return a.file.compare (b.file) < 0; });
 
         auto warnings = context.warnings;
         warnings.removeEmptyStrings();
-        warnings.sort (true);
+        warnings.sort (false);
 
         juce::StringArray uniqueWarnings;
 
