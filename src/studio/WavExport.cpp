@@ -13,6 +13,7 @@
 #include "AudioEngine.h"
 #include "BuiltinEffects.h"
 #include "LoudnessMeterPlugin.h"
+#include "MonoSum.h"
 #include "RenderReport.h"
 #include "UnicodeNfc.h"
 
@@ -103,9 +104,23 @@ namespace rrs
             // a rendered file. NG9: no analyser of our own.
             constexpr int blockSize = 16384;
             const auto channels = juce::jmax (1, (int) reader->numChannels);
+            // FR-MM-17: a real mono file needs no fold-down (the mono sum IS the
+            // signal); otherwise the first two channels are folded 0.5*(L+R) into
+            // a second engine meter (same reading loop, no second pass).
+            const bool isMonoFile = channels == 1;
 
             te::LoudnessMeter meter;
             meter.prepare (reader->sampleRate, channels, blockSize);
+
+            te::LoudnessMeter monoMeter;
+            // The folded mono is fed DUPLICATED into a 2-channel meter (mono
+            // sample in L and R), so the BS.1770 channel sum matches the stereo
+            // file's meter: correlated stereo (L=R) folds to the same reading
+            // (delta ~ 0), uncorrelated loses ~3 LU, anti-phase collapses.
+            juce::AudioBuffer<float> monoBuffer (2, blockSize);
+
+            if (! isMonoFile)
+                monoMeter.prepare (reader->sampleRate, 2, blockSize);
 
             juce::AudioBuffer<float> buffer (channels, blockSize);
 
@@ -151,6 +166,16 @@ namespace rrs
                                                        reader->lengthInSamples - position);
                 reader->read (&buffer, 0, samples, position, true, channels > 1);
                 meter.process (buffer.getArrayOfReadPointers(), channels, samples);
+
+                if (! isMonoFile)
+                {
+                    auto* mono = monoBuffer.getWritePointer (0);
+                    mono_sum::foldStereoToMono (buffer.getReadPointer (0),
+                                                buffer.getReadPointer (1), mono, samples);
+                    monoBuffer.copyFrom (1, 0, mono, samples);
+                    monoMeter.process (monoBuffer.getArrayOfReadPointers(), 2, samples);
+                }
+
                 position += samples;
 
                 if (onProgress && reader->lengthInSamples > 0)
@@ -165,12 +190,33 @@ namespace rrs
 
             meter.flush();
 
+            if (! isMonoFile)
+                monoMeter.flush();
+
             const auto readings = meter.getReadings();
 
             result.integratedLufs = readings.integratedLufs;
             result.truePeakDb = readings.truePeakDb;
             result.samplePeakDb = readings.samplePeakDb;
             result.loudnessRangeLu = readings.loudnessRangeLu;
+
+            if (isMonoFile)
+            {
+                // MonoSample contract (docs/MONO_CHECK.md §3): exact copies, not
+                // a second (possibly rounding-divergent) measurement.
+                result.monoSumIntegratedLufs = result.integratedLufs;
+                result.monoSumTruePeakDb = result.truePeakDb;
+                result.deltaStereoMonoLu = 0.0f;
+            }
+            else
+            {
+                const auto monoReadings = monoMeter.getReadings();
+                result.monoSumIntegratedLufs = monoReadings.integratedLufs;
+                result.monoSumTruePeakDb = monoReadings.truePeakDb;
+                result.deltaStereoMonoLu = mono_sum::computeDeltaStereoMonoLu (
+                    result.monoSumIntegratedLufs, result.integratedLufs);
+            }
+
             result.valid = true;
             return outcome;
         }
@@ -715,6 +761,9 @@ namespace rrs
             fields.integratedLufs = measurements.integratedLufs;
             fields.truePeakDb = measurements.truePeakDb;
             fields.samplePeakDb = measurements.samplePeakDb;
+            fields.monoSumIntegratedLufs = measurements.monoSumIntegratedLufs;
+            fields.monoSumTruePeakDb = measurements.monoSumTruePeakDb;
+            fields.deltaStereoMonoLu = measurements.deltaStereoMonoLu;
             fields.measureError = measurements.error;
             fields.normaliseByLUFS = mastering.normaliseByLUFS;
             fields.normaliseToLevelDb = mastering.normaliseToLevelDb;

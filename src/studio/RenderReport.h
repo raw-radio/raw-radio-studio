@@ -63,6 +63,11 @@ namespace rrs::render_report
         float integratedLufs = 0.0f;
         float truePeakDb = 0.0f;
         float samplePeakDb = 0.0f;
+        // FR-MM-17 / docs/MONO_CHECK.md §3: additive mono-fold measurement
+        // fields of `measured` (engine meter on 0.5*(L+R)).
+        float monoSumIntegratedLufs = 0.0f;
+        float monoSumTruePeakDb = 0.0f;
+        float deltaStereoMonoLu = 0.0f;
         juce::String measureError;
 
         // FR-MST-2/5: the mastering targets as they were actually applied.

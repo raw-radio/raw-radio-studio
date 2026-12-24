@@ -68,6 +68,9 @@ namespace rrs::render_report
             measured->setProperty ("integratedLufs", fields.integratedLufs);
             measured->setProperty ("truePeakDb", fields.truePeakDb);
             measured->setProperty ("samplePeakDb", fields.samplePeakDb);
+            measured->setProperty ("monoSumIntegratedLufs", fields.monoSumIntegratedLufs);
+            measured->setProperty ("monoSumTruePeakDb", fields.monoSumTruePeakDb);
+            measured->setProperty ("deltaStereoMonoLu", fields.deltaStereoMonoLu);
             root->setProperty ("measured", juce::var (measured.get()));
         }
         else

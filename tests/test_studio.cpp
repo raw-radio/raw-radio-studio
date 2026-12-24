@@ -63,6 +63,7 @@
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
 #include "studio/RenderReport.h"
+#include "studio/MonoSum.h"
 #include "studio/AbCrossfade.h"
 #include "studio/AbReference.h"
 #include "studio/TimeStretch.h"
@@ -13809,6 +13810,44 @@ TEST_CASE ("master meter formatting: LUFS-M formatting and validity (P4-1)")
     CHECK (masterFaderTravel > 2 * (int) faderEndInset);
 }
 
+// FR-MM-17 (P5-3.1, docs/MONO_CHECK.md §2/§3): mono fold-down arithmetic and
+// delta contract. Pure helpers — loudness itself is the engine meter (NG9).
+TEST_CASE ("mono check: fold-down arithmetic and stereo/mono delta (P5-3.1)")
+{
+    using namespace rrs::mono_sum;
+
+    // Canonical fold mono = 0.5*(L+R): correlated keeps the channel, anti-phase
+    // cancels, amplitude and sign are preserved.
+    CHECK (foldGain == 0.5f);
+    CHECK (foldSample (1.0f, 1.0f) == doctest::Approx (1.0f));
+    CHECK (foldSample (0.5f, 0.5f) == doctest::Approx (0.5f));
+    CHECK (foldSample (1.0f, -1.0f) == doctest::Approx (0.0f));
+    CHECK (foldSample (-0.5f, 0.25f) == doctest::Approx (-0.125f));
+    CHECK (foldSample (0.0f, 0.0f) == doctest::Approx (0.0f));
+
+    const float left[] { 1.0f, 0.5f, -0.5f, 0.25f };
+    const float right[] { 1.0f, -0.5f, 0.5f, -0.75f };
+    float folded[4] { -9.0f, -9.0f, -9.0f, -9.0f };
+    foldStereoToMono (left, right, folded, 4);
+    CHECK (folded[0] == doctest::Approx (1.0f));
+    CHECK (folded[1] == doctest::Approx (0.0f));
+    CHECK (folded[2] == doctest::Approx (0.0f));
+    CHECK (folded[3] == doctest::Approx (-0.25f));
+
+    // deltaStereoMonoLu = monoSumIntegratedLufs - integratedLufs.
+    CHECK (computeDeltaStereoMonoLu (-14.0f, -13.0f) == doctest::Approx (-1.0f));
+    CHECK (computeDeltaStereoMonoLu (-10.0f, -10.0f) == doctest::Approx (0.0f));
+    CHECK (computeDeltaStereoMonoLu (-16.0f, -13.5f) == doctest::Approx (-2.5f));
+
+    // Non-finite operand -> 0.0 (v1 contract, raw readings stay untouched).
+    const auto inf = std::numeric_limits<float>::infinity();
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK (computeDeltaStereoMonoLu (nan, -13.0f) == 0.0f);
+    CHECK (computeDeltaStereoMonoLu (-14.0f, nan) == 0.0f);
+    CHECK (computeDeltaStereoMonoLu (inf, -13.0f) == 0.0f);
+    CHECK (computeDeltaStereoMonoLu (-14.0f, -inf) == 0.0f);
+}
+
 // P4-1 (FR-MST-6): the render report model — ok/measured/measureError contract,
 // masterChain versions and atomic (temp + rename) JSON replacement.
 TEST_CASE ("render report: schema, measurement failure contract and atomic write (P4-1)")
@@ -13841,6 +13880,9 @@ TEST_CASE ("render report: schema, measurement failure contract and atomic write
     success.integratedLufs = -13.5f;
     success.truePeakDb = -1.1f;
     success.samplePeakDb = -1.2f;
+    success.monoSumIntegratedLufs = -16.5f;
+    success.monoSumTruePeakDb = -1.15f;
+    success.deltaStereoMonoLu = -3.0f;
     success.normaliseByLUFS = true;
     success.normaliseToLevelDb = -13.5f;
     success.limitTruePeak = true;
@@ -13860,6 +13902,13 @@ TEST_CASE ("render report: schema, measurement failure contract and atomic write
            == doctest::Approx (-13.5));
     CHECK ((double) prop (prop (successParsed, "measured"), "truePeakDb")
            == doctest::Approx (-1.1));
+    const auto successMeasured = prop (successParsed, "measured");
+    CHECK ((double) prop (successMeasured, "monoSumIntegratedLufs")
+           == doctest::Approx (-16.5));
+    CHECK ((double) prop (successMeasured, "monoSumTruePeakDb")
+           == doctest::Approx (-1.15));
+    CHECK ((double) prop (successMeasured, "deltaStereoMonoLu")
+           == doctest::Approx (-3.0));
     CHECK (prop (successParsed, "measureError").isVoid());
 
     const auto chain = prop (successParsed, "masterChain");
@@ -13887,6 +13936,8 @@ TEST_CASE ("render report: schema, measurement failure contract and atomic write
     CHECK (prop (failureParsed, "measureError").toString() == "forced measure failure");
     CHECK (failureText.contains ("\"measured\": null"));
     CHECK_FALSE (failureText.contains ("\"integratedLufs\""));
+    CHECK_FALSE (failureText.contains ("\"monoSumIntegratedLufs\""));
+    CHECK_FALSE (failureText.contains ("\"deltaStereoMonoLu\""));
     CHECK_FALSE (successText.contains ("\"measured\": null"));
 
     // --- atomic write: temp + rename; previous report survives every failure --

@@ -98,7 +98,10 @@ namespace
     //                                         so a mix recipe can be authored by hand;
     //                                         no session is needed.
     //     `--measure <file.wav>`              stream a WAV through the engine's loudness
-    //                                         meter and print the readings as JSON.
+    //                                         meter and print the readings as JSON
+    //                                         (includes the additive mono-fold fields
+    //                                         monoSumIntegratedLufs / monoSumTruePeakDb /
+    //                                         deltaStereoMonoLu, FR-MM-17).
     //     `--apply-mix <file.json>`           with `--open-project`: apply a v1..v5
     //                                         mix recipe (faders, pans, mute/solo, cue
     //                                         buses + sends, plugin inserts, master
@@ -3216,6 +3219,10 @@ int main (int argc, char* argv[])
         root->setProperty ("truePeakDb", measured.truePeakDb);
         root->setProperty ("samplePeakDb", measured.samplePeakDb);
         root->setProperty ("durationSeconds", measured.durationSeconds);
+        // FR-MM-17 (docs/MONO_CHECK.md §5): additive mono-fold readings.
+        root->setProperty ("monoSumIntegratedLufs", measured.monoSumIntegratedLufs);
+        root->setProperty ("monoSumTruePeakDb", measured.monoSumTruePeakDb);
+        root->setProperty ("deltaStereoMonoLu", measured.deltaStereoMonoLu);
         std::cout << juce::JSON::toString (juce::var (root.get()), true) << std::endl;
         return 0;
     }
