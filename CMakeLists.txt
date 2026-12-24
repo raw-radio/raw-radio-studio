@@ -446,6 +446,8 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/ui/BrandFonts.cpp
     src/ui/FxPanel.cpp
     src/ui/InputsTracksPanel.cpp
+    src/ui/DevicePanel.cpp
+    src/ui/ConcertRecordDialog.cpp
     src/ui/MixerStripMeter.cpp
     src/ui/ReferenceAbPanel.cpp
     src/ui/MasteringSettingsDialog.cpp

@@ -5,6 +5,7 @@
 #include "BrandColours.h"
 #include "BrandFonts.h"
 #include "DevicePanelLayout.h"
+#include "ui/EngineStatusText.h"
 #include "ui/UiText.h"
 
 namespace rrs
@@ -209,7 +210,10 @@ namespace rrs
     void DevicePanel::setError (const juce::String& message)
     {
         const bool wasError = hasError();
-        errorLabel.setText (message, juce::dontSendNotification);
+        // P0.5b-3: engine/device errors are canonical EN; localise at the
+        // display boundary (already-localised UI text and empty strings stay
+        // unchanged).
+        errorLabel.setText (localizeEngineMessage (message), juce::dontSendNotification);
 
         if (wasError != hasError() && onLayoutChanged != nullptr)
             onLayoutChanged();

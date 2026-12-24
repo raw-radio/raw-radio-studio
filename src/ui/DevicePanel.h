@@ -42,6 +42,11 @@ namespace rrs
             Deliberately NOT fired on every status/error text change. */
         std::function<void()> onLayoutChanged;
 
+        /** Test seams (P0.5b-3): feed an engine/device error through the display
+            boundary and read the localised text. */
+        void setErrorForTest (const juce::String& message) { setError (message); }
+        juce::String getErrorTextForTest() const { return errorLabel.getText(); }
+
     private:
         void refreshAll();
         void refreshDevices();

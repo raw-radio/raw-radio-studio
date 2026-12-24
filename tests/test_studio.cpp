@@ -13976,10 +13976,12 @@ TEST_CASE ("ui engine text: Session, A/B, mastering, automation, export and plug
 
     const auto actionMessage = localizeEngineMessage (
         "Cannot change mastering targets while an A/B measurement is running.");
+    const juce::String actionText = juce::String::fromUTF8 ("изменить цели мастеринга");
     CHECK (actionMessage
            == applyPlaceholders (uiText (TextKey::Engine_CannotWhileAbRunning, UiLanguage::Ru),
-                                 { { "action", "change mastering targets" } }));
-    CHECK (actionMessage.contains ("change mastering targets"));
+                                 { { "action", actionText } }));
+    CHECK (actionMessage.contains (actionText));
+    CHECK_FALSE (actionMessage.contains ("change mastering targets"));
     CHECK (containsCyrillic (actionMessage));
 
     const auto refPath = juce::String ("/tmp/show/master/show-master.wav");
@@ -14028,24 +14030,28 @@ TEST_CASE ("ui engine text: Session, A/B, mastering, automation, export and plug
                                  { { "name", "wet level" } }));
 
     const auto noParam = localizeEngineMessage ("This track has no volume parameter.");
-    CHECK (noParam.contains ("volume"));
+    CHECK (noParam.contains (juce::String::fromUTF8 ("громкость")));
+    CHECK_FALSE (noParam.contains ("volume"));
     CHECK (containsCyrillic (noParam));
 
     // Input-problem templates (shown in status lines and refusals).
     CHECK (localizeEngineMessage ("Input channel 3 is already used by another track.")
            == applyPlaceholders (uiText (TextKey::Engine_InputChannelOccupied, UiLanguage::Ru),
                                  { { "n", "3" } }));
+    const juce::String ownerText = juce::String::fromUTF8 ("трек \"Kick\"");
     CHECK (localizeEngineMessage (
                "Input channel 3 is already used by another track (track \"Kick\").")
            == applyPlaceholders (uiText (TextKey::Engine_InputChannelOccupiedBy,
                                          UiLanguage::Ru),
-                                 { { "n", "3" }, { "owner", "track \"Kick\"" } }));
-    CHECK (localizeEngineMessage (
-               "Input channels 3-4 are not available: the current device has only 2 inputs.")
-           .contains ("3-4"));
-    CHECK (localizeEngineMessage (
-               "Input channel 3 is not available: the current device has only 1 input.")
-           .contains ("1 input"));
+                                 { { "n", "3" }, { "owner", ownerText } }));
+    const auto channelsMessage = localizeEngineMessage (
+        "Input channels 3-4 are not available: the current device has only 2 inputs.");
+    CHECK (channelsMessage.contains ("3-4"));
+    CHECK (channelsMessage.contains (juce::String::fromUTF8 ("2 вх.")));
+    const auto singleInputMessage = localizeEngineMessage (
+        "Input channel 3 is not available: the current device has only 1 input.");
+    CHECK (singleInputMessage.contains (juce::String::fromUTF8 ("1 вх.")));
+    CHECK_FALSE (singleInputMessage.contains ("1 input"));
 
     // Export errors (including the file-prefixed region line and nested reasons).
     expectExact ("The selected tracks do not exist in this session.",
@@ -14168,6 +14174,326 @@ TEST_CASE ("ui engine text: UI model formatters localise nested engine errors")
     const auto warningStatus = transferui::sceneApplyStatus (withWarnings);
     CHECK (warningStatus.contains ("'p'"));
     CHECK (containsCyrillic (warningStatus));
+}
+
+TEST_CASE ("ui engine text: RU argument dictionary and prefixed/where fallbacks (P0.5b-3)")
+{
+    using namespace rrs;
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+
+    auto placeholderText = [] (TextKey key,
+                               std::initializer_list<std::pair<const char*, juce::String>> values)
+    {
+        return applyPlaceholders (uiText (key, UiLanguage::Ru), values);
+    };
+
+    // --- m1: RU argument dictionary at the display boundary ---------------
+    const juce::String volumeText = juce::String::fromUTF8 ("громкость");
+    const juce::String panText = juce::String::fromUTF8 ("панорама");
+
+    CHECK (localizeEngineMessage ("This track has no volume parameter.")
+           == placeholderText (TextKey::Engine_TrackHasNoParameter,
+                               { { "parameter", volumeText } }));
+    CHECK (localizeEngineMessage ("This session has no master pan parameter.")
+           == placeholderText (TextKey::Engine_SessionHasNoMasterParameter,
+                               { { "parameter", panText } }));
+    CHECK (localizeEngineMessage ("Track 2 has no volume parameter.")
+           == placeholderText (TextKey::Engine_PairMemberHasNoParameter,
+                               { { "n", "2" }, { "parameter", volumeText } }));
+
+    // Unknown argument values stay verbatim.
+    const auto unknownParam = localizeEngineMessage ("This track has no gain parameter.");
+    CHECK (unknownParam.contains ("gain"));
+    CHECK_FALSE (unknownParam.contains ("volume"));
+    CHECK (containsCyrillic (unknownParam));
+
+    // action dictionary: known phrases translate; an unknown action is verbatim.
+    CHECK (localizeEngineMessage ("Cannot add a track while an A/B measurement is running.")
+           == placeholderText (TextKey::Engine_CannotWhileAbRunning,
+                               { { "action", juce::String::fromUTF8 ("добавить трек") } }));
+    CHECK (localizeEngineMessage ("Cannot modify the session while an A/B measurement is running.")
+           == placeholderText (TextKey::Engine_CannotWhileAbRunning,
+                               { { "action", juce::String::fromUTF8 ("изменить сессию") } }));
+    const auto unknownAction = localizeEngineMessage (
+        "Cannot frobnicate the bus while an A/B measurement is running.");
+    CHECK (unknownAction.contains ("frobnicate the bus"));
+    CHECK (containsCyrillic (unknownAction));
+
+    // owner prefix `track ` -> `трек `, the quoted name stays verbatim.
+    CHECK (localizeEngineMessage (
+               "Input channel 2 is already used by another track (track \"Snare\").")
+           == placeholderText (TextKey::Engine_InputChannelOccupiedBy,
+                               { { "n", "2" },
+                                 { "owner", juce::String::fromUTF8 ("трек \"Snare\"") } }));
+    // Unknown owner forms stay verbatim.
+    CHECK (localizeEngineMessage (
+               "Input channel 2 is already used by another track (bus \"Reverb\").")
+           .contains ("bus \"Reverb\""));
+
+    // input counts: `N input(s)` -> `N вх.`; numbers stay verbatim.
+    CHECK (localizeEngineMessage (
+               "Input channel 4 is not available: the current device has only 2 inputs.")
+           == placeholderText (TextKey::Engine_InputChannelNotAvailable,
+                               { { "n", "4" }, { "inputs", juce::String::fromUTF8 ("2 вх") } }));
+    CHECK (localizeEngineMessage (
+               "Input channel 4 is not available: the current device has only 1 input.")
+           == placeholderText (TextKey::Engine_InputChannelNotAvailable,
+                               { { "n", "4" }, { "inputs", juce::String::fromUTF8 ("1 вх") } }));
+
+    // 0 / 10 inputs keep the count verbatim.
+    CHECK (localizeEngineMessage (
+               "Input channel 4 is not available: the current device has only 0 inputs.")
+           == placeholderText (TextKey::Engine_InputChannelNotAvailable,
+                               { { "n", "4" },
+                                 { "inputs", juce::String::fromUTF8 ("0 вх") } }));
+    CHECK (localizeEngineMessage (
+               "Input channel 4 is not available: the current device has only 10 inputs.")
+           .contains (juce::String::fromUTF8 ("10 вх")));
+
+    // session take limit phrase (m4: neutral count wording; m1: 1..9 min).
+    const auto diskMessage = localizeEngineMessage (
+        "Not enough free disk space for a 18-channel take of 30 min: need 12.3 GB + 3.1 GB head-room, free 5.0 GB.");
+    CHECK (diskMessage.contains (juce::String::fromUTF8 ("для записи (18 кан.)")));
+    CHECK (diskMessage.contains (juce::String::fromUTF8 ("на 30 мин")));
+    CHECK_FALSE (diskMessage.contains (" of 30 min"));
+    CHECK (onlyAllowedRuChars (diskMessage));
+    const auto diskOneChannel = localizeEngineMessage (
+        "Not enough free disk space for a 1-channel take of 30 min: need 0.7 GB + 0.2 GB head-room, free 0.5 GB.");
+    CHECK (diskOneChannel.contains (juce::String::fromUTF8 ("для записи (1 кан.)")));
+    const auto diskShortLimit = localizeEngineMessage (
+        "Not enough free disk space for a 2-channel take of 1 min: need 0.1 GB + 0.1 GB head-room, free 0.0 GB.");
+    CHECK (diskShortLimit.contains (juce::String::fromUTF8 ("на 1 мин")));
+    CHECK_FALSE (diskShortLimit.contains (" of 1 min"));
+    CHECK (onlyAllowedRuChars (diskShortLimit));
+    const auto disk9Min = localizeEngineMessage (
+        "Not enough free disk space for a 2-channel take of 9 min: need 0.1 GB + 0.1 GB head-room, free 0.0 GB.");
+    CHECK (disk9Min.contains (juce::String::fromUTF8 ("на 9 мин")));
+    CHECK_FALSE (disk9Min.contains (" of 9 min"));
+    const auto disk10Min = localizeEngineMessage (
+        "Not enough free disk space for a 2-channel take of 10 min: need 0.1 GB + 0.1 GB head-room, free 0.0 GB.");
+    CHECK (disk10Min.contains (juce::String::fromUTF8 ("на 10 мин")));
+    const auto diskMessageNoLimit = localizeEngineMessage (
+        "Not enough free disk space for a 8-channel take (no duration limit: reserving 30 min): need 5.0 GB + 1.3 GB head-room, free 1.0 GB.");
+    CHECK (diskMessageNoLimit.contains (juce::String::fromUTF8 ("без лимита: резерв 30 мин")));
+    const auto diskMessageNoLimit1 = localizeEngineMessage (
+        "Not enough free disk space for a 2-channel take (no duration limit: reserving 1 min): need 0.1 GB + 0.1 GB head-room, free 0.0 GB.");
+    CHECK (diskMessageNoLimit1.contains (juce::String::fromUTF8 ("без лимита: резерв 1 мин")));
+
+    // --- m2: trim templates, mix scene, render/export, device, session ----
+    CHECK (localizeEngineMessage ("This track has no volume automation to trim.")
+           == placeholderText (TextKey::Engine_TrackNoAutomationToTrim,
+                               { { "label", volumeText } }));
+    CHECK (localizeEngineMessage ("This session has no master pan automation to trim.")
+           == placeholderText (TextKey::Engine_MasterNoAutomationToTrim,
+                               { { "label", panText } }));
+    CHECK (localizeEngineMessage ("This linked pair has no volume automation to trim.")
+           == placeholderText (TextKey::Engine_PairNoAutomationToTrim,
+                               { { "label", volumeText } }));
+    CHECK (localizeEngineMessage ("No mix scene for this region.")
+           == uiText (TextKey::Engine_NoMixSceneForThisRegion, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Could not remove the new destination file: /tmp/out/mix.wav")
+           == placeholderText (TextKey::Engine_CouldNotRemoveNewDestination,
+                               { { "path", "/tmp/out/mix.wav" } }));
+    CHECK (localizeEngineMessage ("Backup is missing: /tmp/out/mix.wav.bak-1")
+           == placeholderText (TextKey::Engine_BackupMissing,
+                               { { "path", "/tmp/out/mix.wav.bak-1" } }));
+    CHECK (localizeEngineMessage ("warning: could not remove backup file: /tmp/out/mix.wav.bak-1")
+           == placeholderText (TextKey::Engine_WarnCouldNotRemoveBackupFile,
+                               { { "path", "/tmp/out/mix.wav.bak-1" } }));
+    CHECK (localizeEngineMessage ("No input assigned. Assign an input to this track first.")
+           == uiText (TextKey::Engine_NoInputAssigned, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("No input device is open. Choose one in the Device panel.")
+           == uiText (TextKey::Engine_NoInputDeviceOpen, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("The track has no input device assigned.")
+           == uiText (TextKey::Engine_TrackNoInputDeviceAssigned, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Arm a track before recording.")
+           == uiText (TextKey::Engine_ArmTrackBeforeRecording, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Could not start the offline render.")
+           == uiText (TextKey::Engine_CouldNotStartOfflineRender, UiLanguage::Ru));
+
+    // Newline templates keep the newline and the path verbatim.
+    const auto exportDir = localizeEngineMessage ("Could not create the export directory:\n/tmp/out");
+    CHECK (exportDir == placeholderText (TextKey::Engine_CouldNotCreateExportDirectory,
+                                         { { "path", "/tmp/out" } }));
+    CHECK (exportDir.contains ("\n"));
+    const auto saveFail = localizeEngineMessage ("Failed to save the session:\n/tmp/a.tracktionedit");
+    CHECK (saveFail == placeholderText (TextKey::Engine_FailedToSaveSessionNL,
+                                        { { "path", "/tmp/a.tracktionedit" } }));
+    CHECK (saveFail.contains ("\n"));
+    CHECK (localizeEngineMessage ("Failed to save the session as:\n/tmp/b.tracktionedit")
+           .contains ("/tmp/b.tracktionedit"));
+
+    // Device errors (classifyDeviceError user messages and AudioEngine errors).
+    const juce::String busyEn =
+        "The audio device is busy and could not be opened.\n\nOn Linux this usually means "
+        "PipeWire/PulseAudio (or another client) is holding the ALSA device. Stop the service "
+        "or free the device, then retry.\n\nraw-radio-studio does NOT fall back to another "
+        "backend by design.";
+    const auto busyRu = localizeEngineMessage (busyEn);
+    CHECK (busyRu == uiText (TextKey::Engine_DeviceBusyLong, UiLanguage::Ru));
+    CHECK (containsCyrillic (busyRu));
+    CHECK (localizeEngineMessage (busyRu) == busyRu);
+    CHECK (localizeEngineMessage (classifyDeviceError ("No such device: hw:9,0").userMessage)
+           == uiText (TextKey::Engine_DeviceNotFound, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Failed to open the audio device.")
+           == uiText (TextKey::Engine_FailedToOpenAudioDevice, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Could not switch to the \"ALSA\" audio backend.")
+           == placeholderText (TextKey::Engine_CouldNotSwitchAudioBackend,
+                               { { "name", "ALSA" } }));
+    CHECK (localizeEngineMessage (
+               "Saved audio device \"Scarlett 4i4\" is not available. Choose a device in the Device panel.")
+           == placeholderText (TextKey::Engine_SavedDeviceNotAvailable,
+                               { { "name", "Scarlett 4i4" } }));
+
+    // Concert/session/import representatives.
+    CHECK (localizeEngineMessage ("Select at least one input to record.")
+           == uiText (TextKey::Engine_SelectAtLeastOneInput, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("This is not a live concert recording session.")
+           == uiText (TextKey::Engine_NotLiveConcertSession, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("A comp needs exactly one fewer boundary than chosen takes.")
+           == uiText (TextKey::Engine_CompNeedsOneFewerBoundary, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Add at least one track.")
+           == uiText (TextKey::Engine_AddAtLeastOneTrack, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("The file does not exist:\n/tmp/in.wav")
+           == placeholderText (TextKey::Engine_FileDoesNotExistNL, { { "path", "/tmp/in.wav" } }));
+    CHECK (localizeEngineMessage (
+               "Unsupported audio format: x.sf2\nSupported formats: WAV, AIFF, FLAC, MP3, OGG.")
+           .contains ("x.sf2"));
+    const auto studioWarnings = localizeEngineMessage (
+        "Skipped marker \"intro\": unknown kind \"cue\".");
+    CHECK (studioWarnings.contains ("\"intro\""));
+    CHECK (studioWarnings.contains ("\"cue\""));
+    CHECK (containsCyrillic (studioWarnings));
+
+    // --- prefixed `warning:` / `error:` recursion --------------------------
+    CHECK (localizeEngineMessage ("warning: No such track.")
+           == juce::String::fromUTF8 ("предупреждение: ")
+                  + uiText (TextKey::Engine_NoSuchTrack, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("error: No such plugin.")
+           == juce::String::fromUTF8 ("ошибка: ")
+                  + uiText (TextKey::Engine_NoSuchPlugin, UiLanguage::Ru));
+    const auto prefixedWhere = localizeEngineMessage ("warning: region 42: No such region.");
+    CHECK (prefixedWhere == juce::String::fromUTF8 ("предупреждение: region 42: ")
+                + uiText (TextKey::Engine_NoSuchRegion, UiLanguage::Ru));
+    CHECK (localizeEngineMessage (prefixedWhere) == prefixedWhere);
+    // An unknown remainder leaves the whole message verbatim.
+    CHECK (localizeEngineMessage ("warning: something unknown entirely")
+           == "warning: something unknown entirely");
+
+    // --- where: reason (MixRecipe fragments, quoted names, nesting) -------
+    CHECK (localizeEngineMessage ("tracks[1]: must be an object")
+           == juce::String ("tracks[1]: ")
+                  + uiText (TextKey::Engine_MixMustBeObject, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("plugins[0].points[2].time: missing or not a number")
+           == juce::String ("plugins[0].points[2].time: ")
+                  + uiText (TextKey::Engine_MixMissingOrNotNumber, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("tracks[0].plugins[0]: unknown key \"foo\"")
+           == juce::String ("tracks[0].plugins[0]: ")
+                  + placeholderText (TextKey::Engine_MixUnknownKey, { { "name", "foo" } }));
+    CHECK (localizeEngineMessage ("scenes[0]: unknown scope \"bogus\"")
+           == juce::String ("scenes[0]: ")
+                  + placeholderText (TextKey::Engine_MixUnknownScope, { { "name", "bogus" } }));
+    CHECK (localizeEngineMessage (
+               "scenes[0]: unknown scope \"bogus\" (expected \"track\", \"bus\" or \"master\")")
+           == juce::String ("scenes[0]: ")
+                  + placeholderText (TextKey::Engine_MixUnknownScopeExpected,
+                                     { { "name", "bogus" } }));
+    CHECK (localizeEngineMessage ("version: requires version 4")
+           == juce::String ("version: ")
+                  + placeholderText (TextKey::Engine_MixRequiresVersion, { { "n", "4" } }));
+    CHECK (localizeEngineMessage ("tracks[0].trackIndex: 7 is outside 1 .. 4 (track numbers are 1-based)")
+           == juce::String ("tracks[0].trackIndex: ")
+                  + placeholderText (TextKey::Engine_MixTrackNumberOutside,
+                                     { { "n", "7" }, { "max", "4" } }));
+
+    // MixRecipeApply shaped errors and warnings (prefix + where + template).
+    const auto noTrack = localizeEngineMessage ("error: plugins[1]: there is no track 9");
+    CHECK (noTrack == juce::String::fromUTF8 ("ошибка: ")
+                  + placeholderText (TextKey::Engine_MixThereIsNoTrack,
+                                     { { "where", "plugins[1]" }, { "n", "9" } }));
+    CHECK (localizeEngineMessage (noTrack) == noTrack);
+    CHECK (localizeEngineMessage (
+               "error: tracks[2]: missing clip \"c1\" on track 3")
+           == juce::String::fromUTF8 ("ошибка: ")
+                  + placeholderText (TextKey::Engine_MixMissingClipOnTrack,
+                                     { { "where", "tracks[2]" }, { "clip", "c1" },
+                                       { "track", "3" } }));
+    // Composite warning with an appended "(state skipped)" suffix has no exact
+    // template -> the whole message stays canonical EN (documented fallback).
+    const juce::String pluginComposite =
+        "warning: plugins[0]: plugin \"Vendor\" / \"Synth\" is missing in the chain (state skipped)";
+    CHECK (localizeEngineMessage (pluginComposite) == pluginComposite);
+
+    const auto recipeFailure = localizeEngineMessage (
+        "error: tracks[0]: plugin \"Vendor\" / \"Synth\" is missing in the chain");
+    CHECK (recipeFailure
+           == juce::String::fromUTF8 ("ошибка: ")
+                  + placeholderText (TextKey::Engine_MixPluginMissingInChain,
+                                     { { "where", "tracks[0]" }, { "vendor", "\"Vendor\"" },
+                                       { "name", "\"Synth\"" } }));
+
+    // `{scope}` dictionary: track N / bus "X" / master / clip "X" on track N.
+    CHECK (localizeEngineMessage ("skipped: incompatible plugin - no built-in \"eq\" in track 1")
+           == placeholderText (TextKey::Engine_TransferWarnNoBuiltin,
+                               { { "name", "eq" },
+                                 { "scope", juce::String::fromUTF8 ("трек 1") } }));
+    CHECK (localizeEngineMessage (
+               "skipped: incompatible plugin - no built-in \"eq\" in bus \"Reverb\"")
+           == placeholderText (TextKey::Engine_TransferWarnNoBuiltin,
+                               { { "name", "eq" },
+                                 { "scope", juce::String::fromUTF8 ("шина \"Reverb\"") } }));
+    CHECK (localizeEngineMessage ("skipped: incompatible plugin - no built-in \"eq\" in master")
+           == placeholderText (TextKey::Engine_TransferWarnNoBuiltin,
+                               { { "name", "eq" },
+                                 { "scope", juce::String::fromUTF8 ("мастер") } }));
+    CHECK (localizeEngineMessage (
+               "skipped: incompatible plugin - no built-in \"eq\" in clip \"X\" on track 2")
+           == placeholderText (TextKey::Engine_TransferWarnNoBuiltin,
+                               { { "name", "eq" },
+                                 { "scope",
+                                   juce::String::fromUTF8 ("клип \"X\" на треке 2") } }));
+    CHECK (localizeEngineMessage ("built-in \"eq\" not found in track 7")
+           == placeholderText (TextKey::Engine_TransferBuiltinNotFound,
+                               { { "name", "eq" },
+                                 { "scope", juce::String::fromUTF8 ("трек 7") } }));
+    CHECK (localizeEngineMessage (
+               "external plugin \"Vendor / Synth\" not found in bus \"FX\"")
+           == placeholderText (TextKey::Engine_TransferExternalNotFound,
+                               { { "vendor", "Vendor" }, { "name", "Synth" },
+                                 { "scope", juce::String::fromUTF8 ("шина \"FX\"") } }));
+    CHECK (localizeEngineMessage ("the source scope master has no plugins")
+           == placeholderText (TextKey::Engine_TransferSourceScopeNoPlugins,
+                               { { "scope", juce::String::fromUTF8 ("мастер") } }));
+    // An unknown scope token stays verbatim.
+    CHECK (localizeEngineMessage ("skipped: incompatible - no transferable settings for monitor")
+           .contains ("monitor"));
+    CHECK (localizeEngineMessage ("warning: the plugin scan was cancelled by a quit")
+           == uiText (TextKey::Engine_MixScanCancelledByQuit, UiLanguage::Ru));
+
+    // --- m4: already-localised where prefixes never re-localise a suffix ---
+    {
+        const auto once = localizeEngineMessage ("Could not create plugin: No such track.");
+        CHECK (once == placeholderText (TextKey::Engine_CouldNotCreatePlugin,
+                                        { { "name", "No such track." } }));
+        CHECK (containsCyrillic (once));
+        CHECK (localizeEngineMessage (once) == once);   // idempotent despite `: No such track.`
+        CHECK (localizeEngineMessage (once, UiLanguage::En) == once);
+    }
+
+    // A `where` prefix that contains Cyrillic (e.g. a localised label) keeps
+    // its suffix verbatim (same guard; documented limitation).
+    const juce::String cyrillicWhere = juce::String::fromUTF8 ("регион \"Интро\": No such track.");
+    CHECK (localizeEngineMessage (cyrillicWhere) == cyrillicWhere);
+
+    // Ordinary where-prefixes still localise their known suffix.
+    CHECK (localizeEngineMessage ("region 42: No such track.")
+           == juce::String ("region 42: ")
+                  + uiText (TextKey::Engine_NoSuchTrack, UiLanguage::Ru));
+
+    // EN UI never applies the argument dictionary.
+    CHECK (localizeEngineMessage ("This track has no volume parameter.", UiLanguage::En)
+           == "This track has no volume parameter.");
 }
 
 TEST_CASE ("ui text: applyPlaceholders does not re-substitute an argument")

@@ -91,6 +91,8 @@ int main (int argc, char** argv)
 #include "ui/PluginBrowser.h"
 #include "ui/FxPanel.h"
 #include "ui/InputsTracksPanel.h"
+#include "ui/DevicePanel.h"
+#include "ui/ConcertRecordDialog.h"
 #include "ui/RoutingListModel.h"
 #include "ui/AutomationFxPicker.h"
 #include "ui/AutomationLaneLayout.h"
@@ -43623,7 +43625,9 @@ TEST_CASE ("engine status i18n: UI surfaces localise engine errors under RU and 
                                       { { "error", localizeEngineMessage (engineError) } });
             CHECK (dialog.getMessageText() == expected);
             CHECK (hasCyrillic (dialog.getMessageText()));
-            CHECK (dialog.getMessageText().contains ("change mastering targets"));
+            CHECK (dialog.getMessageText().contains (
+                juce::String::fromUTF8 ("изменить цели мастеринга")));
+            CHECK_FALSE (dialog.getMessageText().contains ("change mastering targets"));
         }
 
         // --- FX panel: engine refusal through pasteSettingsToTrack ------------
@@ -43794,6 +43798,130 @@ TEST_CASE ("engine status i18n: UI surfaces localise engine errors under RU and 
             lockSession.close();
         }
 
+        // --- P0.5b-3: device errors + DevicePanel boundary (RU) --------------
+        {
+            const auto busy = classifyDeviceError ("ALSA: Cannot open device: Device or resource busy (EBUSY)");
+            CHECK (busy.isBusy);
+            CHECK_FALSE (hasCyrillic (busy.userMessage));   // engine stays canonical EN
+
+            AudioEngine devAudio (false);
+            DevicePanel devPanel (devAudio);
+            devPanel.setErrorForTest (busy.userMessage);
+            CHECK (devPanel.getErrorTextForTest()
+                   == uiText (TextKey::Engine_DeviceBusyLong, UiLanguage::Ru));
+            CHECK (hasCyrillic (devPanel.getErrorTextForTest()));
+
+            devPanel.setErrorForTest ("No such device: hw:9,0");
+            CHECK (devPanel.getErrorTextForTest() == "No such device: hw:9,0");
+
+            devPanel.setErrorForTest (juce::String ("Could not switch to the \"ALSA\" audio backend."));
+            CHECK (devPanel.getErrorTextForTest()
+                   == applyPlaceholders (uiText (TextKey::Engine_CouldNotSwitchAudioBackend,
+                                                 UiLanguage::Ru),
+                                         { { "name", "ALSA" } }));
+
+            const auto selectFirst = tr (TextKey::Device_SelectFirst);
+            devPanel.setErrorForTest (selectFirst);
+            CHECK (devPanel.getErrorTextForTest() == selectFirst);   // UI text idempotent
+
+            devPanel.setErrorForTest ({});
+            CHECK (devPanel.getErrorTextForTest().isEmpty());
+        }
+
+        // --- P0.5b-3: concert record dialog problems line (RU) ---------------
+        {
+            ConcertRecordSetup setup;
+            CHECK (setup.preview().error == "Select at least one input to record."); // canonical
+            ConcertRecordDialog recordDialog (setup, dir,
+                                              [] (const ConcertRecordSetup&, ConcertDialogAction) {});
+            CHECK (recordDialog.getErrorTextForTest()
+                   == uiText (TextKey::Engine_SelectAtLeastOneInput, UiLanguage::Ru));
+            CHECK (hasCyrillic (recordDialog.getErrorTextForTest()));
+        }
+
+        // --- P0.5b-3: MixRecipe / MixRecipeApply reasons under RU ------------
+        {
+            CHECK (mixfile::parseErrorStatus ("mix.json", "tracks[1]: must be an object")
+                   == tr (TextKey::MixFile_LoadError,
+                          { { "file", "mix.json" },
+                            { "error", juce::String ("tracks[1]: ")
+                                           + uiText (TextKey::Engine_MixMustBeObject,
+                                                     UiLanguage::Ru) } }));
+            const auto unknownKeyStatus = mixfile::parseErrorStatus (
+                "mix.json", "error: tracks[0].plugins[1]: unknown key \"foo\"");
+            CHECK (unknownKeyStatus.contains ("tracks[0].plugins[1]"));
+            CHECK (unknownKeyStatus.contains (juce::String::fromUTF8 ("неизвестный ключ")));
+            CHECK (unknownKeyStatus.contains ("\"foo\""));
+            CHECK (hasCyrillic (unknownKeyStatus));
+
+            const auto applyFailed = mixfile::applyFailedStatus (
+                "error: tracks[1]: missing clip \"c1\" on track 2");
+            CHECK (applyFailed == tr (TextKey::MixFile_ApplyFailed,
+                                      { { "error",
+                                          localizeEngineMessage (
+                                              "error: tracks[1]: missing clip \"c1\" on track 2",
+                                              UiLanguage::Ru) } }));
+            CHECK (applyFailed.contains (juce::String::fromUTF8 ("ошибка: ")));
+            CHECK (applyFailed.contains ("c1"));
+            CHECK (applyFailed.contains ("\"c1\""));
+            CHECK (hasCyrillic (applyFailed));
+        }
+
+        // --- P0.5b-3: PluginTransfer warnings under RU -----------------------
+        {
+            transferui::SceneApplyResult warned;
+            warned.ok = true;
+            warned.applied = 1;
+            warned.warnings.add (
+                "skipped: incompatible plugin - no built-in \"eq\" in track 1");
+            const auto status = transferui::sceneApplyStatus (warned);
+            CHECK (status.contains (applyPlaceholders (
+                uiText (TextKey::Engine_TransferWarnNoBuiltin, UiLanguage::Ru),
+                { { "name", "eq" },
+                  { "scope", juce::String::fromUTF8 ("трек 1") } })));
+            CHECK (hasCyrillic (status));
+
+            CHECK (transferui::pasteFailedStatus ("error: tracks[0]: unknown pair \"p1\"")
+                   .contains (juce::String::fromUTF8 ("неизвестная пара")));
+        }
+
+        // --- P0.5b-3: Inputs header shows the localised model problem --------
+        {
+            Session inputsSession (audio);
+            REQUIRE (inputsSession.createNew (dir.getChildFile ("InputsI18n.tracktionedit")));
+            InputTrackModel emptyModel;
+            inputsSession.setInputTrackModel (emptyModel);
+            InputsTracksPanel inputsPanel (inputsSession);
+            inputsPanel.setSize (900, 500);
+            inputsPanel.refreshStructure();
+            CHECK (inputsPanel.headerTextForTest().contains (
+                uiText (TextKey::Engine_AddAtLeastOneTrack, UiLanguage::Ru)));
+            CHECK_FALSE (inputsPanel.headerTextForTest().contains ("Add at least one track."));
+            inputsSession.close();
+        }
+
+        // --- P0.5b-3: newline save/export errors and offline-render start ---
+        {
+            CHECK (sessionStatusText ("Failed to save the session:\n/tmp/a.tracktionedit")
+                   == applyPlaceholders (uiText (TextKey::Engine_FailedToSaveSessionNL,
+                                                 UiLanguage::Ru),
+                                         { { "path", "/tmp/a.tracktionedit" } }));
+            CHECK (localizeEngineMessage ("Could not create the export directory:\n/tmp/out")
+                   .contains (juce::String::fromUTF8 ("Не удалось создать каталог экспорта")));
+            CHECK (tr (TextKey::Main_ExportFailed,
+                       { { "error", localizeEngineMessage ("Could not start the offline render.") } })
+                   == tr (TextKey::Main_ExportFailed,
+                          { { "error", uiText (TextKey::Engine_CouldNotStartOfflineRender,
+                                               UiLanguage::Ru) } }));
+
+            // Idempotency edge (m4): a template whose `{name}` looks like an
+            // engine error must not localise that argument on a second pass.
+            const auto once = localizeEngineMessage ("Could not create plugin: No such track.");
+            CHECK (localizeEngineMessage (once) == once);
+            CHECK (hasCyrillic (once));
+            CHECK (once.endsWith ("No such track."));
+        }
+
         session.close();
         dir.deleteRecursively();
     }
@@ -43815,5 +43943,19 @@ TEST_CASE ("engine status i18n: UI surfaces localise engine errors under RU and 
         fields.measureError = "Could not measure the rendered file.";
         CHECK (juce::JSON::toString (render_report::buildRenderReport (fields), true)
                    .contains ("Could not measure the rendered file."));
+
+        // P0.5b-3 surfaces stay canonical under EN.
+        CHECK (localizeEngineMessage ("error: tracks[1]: must be an object")
+               == "error: tracks[1]: must be an object");
+        CHECK (localizeEngineMessage ("warning: No such track.") == "warning: No such track.");
+        CHECK (localizeEngineMessage ("Could not start the offline render.")
+               == "Could not start the offline render.");
+        CHECK (localizeEngineMessage ("Failed to save the session:\n/tmp/a.tracktionedit")
+               == "Failed to save the session:\n/tmp/a.tracktionedit");
+        const auto busy = classifyDeviceError ("ALSA: Device or resource busy (EBUSY)");
+        CHECK (busy.isBusy);
+        CHECK (localizeEngineMessage (busy.userMessage) == busy.userMessage);
+        CHECK (localizeEngineMessage ("Saved audio device \"X\" is not available. Choose a device in the Device panel.")
+               == "Saved audio device \"X\" is not available. Choose a device in the Device panel.");
     }
 }
