@@ -1121,9 +1121,9 @@ namespace rrs::detail
             case TextKey::Diag_Cpu: return "CPU {value}";
             case TextKey::Diag_Separator: return " | ";
             case TextKey::Diag_ValueUnavailable: return "--";
-            case TextKey::Diag_Tooltip: return "Диагностика: задержка, xrun (2 с), загрузка CPU";
-            case TextKey::Diag_OfflineTooltip: return "Аудиоустройство не открыто: LAT, XRUN и CPU недоступны";
-            case TextKey::Diag_XrunUnavailableTooltip: return "XRUN недоступен: нет счётчика разрывов на платформе";
+            case TextKey::Diag_Tooltip: return "Диагностика: LAT, XRUN, CPU";
+            case TextKey::Diag_OfflineTooltip: return "Нет аудиоустройства: LAT, XRUN, CPU offline";
+            case TextKey::Diag_XrunUnavailableTooltip: return "XRUN недоступен";
             case TextKey::Diag_MeterTooltip: return "Вход-метр: активные каналы (L/R или Mono)";
             case TextKey::Main_RecordingLostTitle: return "Запись остановлена: потеряно аудиоустройство";
             case TextKey::Recovery_UncleanClose: return "Предыдущая сессия закрылась не штатно.\n\n";

@@ -791,11 +791,11 @@ namespace rrs
         void setStatusLineColour (juce::Colour colour);
 
         // --- Epic 8 phase 3a: runtime diagnostics triad + compact input meter ---
-        /** Message-thread poll (30 Hz timer): reads device open / latency / CPU
-            from `AudioEngine` into the pure `diagnostics::Tracker`. XRUN is fed
-            as unavailable (no public Tracktion wrapper for `getXRunCount` — owner
-            default, no engine patch). Updates the cached strings on a visible
-            change only. */
+        /** Message-thread poll (30 Hz timer, monotonic clock): reads device open
+            / latency / CPU / the device xrun counter from `AudioEngine` into the
+            pure `diagnostics::Tracker`. `diagState` is synced on EVERY tick; the
+            cached strings/repaint are rebuilt only when the displayed values or
+            levels changed. */
         void refreshRuntimeDiagnostics (juce::int64 nowMs);
         /** Rebuilds the cached triad segments (catalog text + measured widths). */
         void refreshDiagnosticsStrings();
@@ -808,6 +808,8 @@ namespace rrs
         int diagActiveInputChannels = 0;
         int diagReservedTriadWidth = 0;
         juce::String diagLatencyText, diagXrunText, diagCpuText, diagSeparatorText;
+        /** Cached compact-meter labels (never call tr() from the 30 Hz paint). */
+        juce::String diagMonoLabel, diagUnavailableLabel;
         int diagLatencyWidth = 0, diagXrunWidth = 0, diagCpuWidth = 0, diagSeparatorWidth = 0;
         /** Status-strip row/zones (computed in resized(), read by paint and
             getTooltip). */

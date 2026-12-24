@@ -44282,18 +44282,23 @@ TEST_CASE ("runtime diagnostics: a headless engine reports no device, not zero")
     snapshot.deviceOpen = audio.hasActiveDevice();
     snapshot.latencyMs = audio.getEstimatedRoundTripLatencyMs();
     snapshot.cpuPercent = audio.getCpuUsagePercent();
-    snapshot.xrunAvailable = false;   // no public Tracktion xrun wrapper (owner default)
-    snapshot.xrunTotal = 0;
+
+    // XRUN read path: no device -> -1 -> unavailable (never a fake 0).
+    CHECK (audio.getXRunCount() == -1);
+    const auto xrun = diagnostics::xrunReading (snapshot.deviceOpen, audio.getXRunCount());
+    snapshot.xrunTotal = xrun.total;
+    snapshot.xrunAvailable = xrun.available;
 
     CHECK_FALSE (snapshot.deviceOpen);
-    CHECK (audio.getCpuUsagePercent() >= 0.0f);
-    CHECK (audio.getCpuUsagePercent() <= 100.0f);
+    // A headless engine (no device, no audio callback yet) measures 0 % load.
+    CHECK (audio.getCpuUsagePercent() == 0.0f);
     CHECK (audio.getEstimatedRoundTripLatencyMs() >= 0.0);
 
     diagnostics::Tracker tracker;
     tracker.update (1000, snapshot);
     const auto& state = tracker.state();
     CHECK_FALSE (state.deviceOpen);
+    CHECK_FALSE (state.xrunAvailable);
     CHECK (diagnostics::cpuLevel (state) == diagnostics::Level::offline);
     CHECK (diagnostics::xrunLevel (state) == diagnostics::Level::offline);
     CHECK (diagnostics::formatLatencyValue (state) == "--");

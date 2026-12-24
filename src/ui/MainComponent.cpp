@@ -1548,14 +1548,16 @@ namespace rrs
         {
             snapshot.latencyMs = audio.getEstimatedRoundTripLatencyMs();
             snapshot.cpuPercent = audio.getCpuUsagePercent();
-        }
 
-        // XRUN: `juce::AudioIODevice::getXRunCount()` has no public Tracktion
-        // wrapper, and the owner default (EPIC8_GAPS.md, 2026-12-24) is "no
-        // Tracktion patch": the counter is reported as unavailable ("--"), never a
-        // fake 0. The model keeps `xrunTotal` + `xrunAvailable` for a future source.
-        snapshot.xrunTotal = 0;
-        snapshot.xrunAvailable = false;
+            // XRUN: `juce::AudioIODevice::getXRunCount()` is public JUCE (CoreAudio
+            // and ALSA implement it) and `AudioEngine::getXRunCount()` reads it from
+            // the open device; -1 means no device / no counter on this backend ->
+            // unavailable ("--"), never a fake 0. The Tracker re-baselines when the
+            // device closes/reopens or the counter resets.
+            const auto xrun = diagnostics::xrunReading (true, audio.getXRunCount());
+            snapshot.xrunTotal = xrun.total;
+            snapshot.xrunAvailable = xrun.available;
+        }
 
         diagTracker.update (nowMs, snapshot);
 
@@ -1564,19 +1566,24 @@ namespace rrs
                                        ? juce::jlimit (0, 2, audio.getNumActiveInputChannels())
                                        : 0;
 
+        // M1: sync the state on EVERY tick; only the string rebuild/repaint is
+        // gated. The CPU percent is already the quantised integer the Tracker
+        // shows, and latency is compared in its displayed 0.1 ms resolution (no
+        // per-tick juce::String allocations).
         const bool changed = next.deviceOpen != diagState.deviceOpen
                              || next.xrunAvailable != diagState.xrunAvailable
                              || next.xrunCount != diagState.xrunCount
-                             || juce::String (next.latencyMs, 1) != juce::String (diagState.latencyMs, 1)
-                             || juce::roundToInt (next.cpuPercent)
-                                    != juce::roundToInt (diagState.cpuPercent)
+                             || juce::roundToInt (next.latencyMs * 10.0)
+                                    != juce::roundToInt (diagState.latencyMs * 10.0)
+                             || next.cpuPercent != diagState.cpuPercent
                              || activeChannels != diagActiveInputChannels;
+
+        diagState = next;
+        diagActiveInputChannels = activeChannels;
 
         if (! changed)
             return;
 
-        diagState = next;
-        diagActiveInputChannels = activeChannels;
         refreshDiagnosticsStrings();
         repaint();
     }
@@ -1587,6 +1594,8 @@ namespace rrs
         diagXrunText = diagnostics::xrunSegment (diagState);
         diagCpuText = diagnostics::cpuSegment (diagState);
         diagSeparatorText = diagnostics::triadSeparator();
+        diagMonoLabel = tr (TextKey::InputMeter_Mono);
+        diagUnavailableLabel = diagnostics::unavailableValue();
 
         const auto font = brand::monoRegular (11.0f);
         diagLatencyWidth = juce::GlyphArrangement::getStringWidthInt (font, diagLatencyText);
@@ -1635,7 +1644,7 @@ namespace rrs
                               + diagSeparatorWidth + diagCpuWidth;
             int x = juce::jmax (statusStripTriad.getX(),
                                 statusStripTriad.getRight() - total);
-            const bool blinkOn = diagnostics::blinkVisible (juce::Time::currentTimeMillis());
+            const bool blinkOn = diagnostics::blinkVisible (diagnostics::monotonicNowMs());
 
             auto drawSegment = [&] (const juce::String& text, int width, juce::Colour colour,
                                     diagnostics::Level level, bool metric)
@@ -1679,20 +1688,20 @@ namespace rrs
                 juce::String label;
 
                 if (layout.mode == status_strip::compact::Mode::offline)
-                    label = diagnostics::unavailableValue();
+                    label = diagUnavailableLabel;
                 else if (layout.mode == status_strip::compact::Mode::mono)
-                    label = tr (TextKey::InputMeter_Mono);
+                    label = diagMonoLabel;
                 else
                     label = i == 0 ? "L" : "R";
 
-                g.setColour (brand::textTertiary);
+                g.setColour (brand::textTertiary.withMultipliedAlpha (opacity));
                 g.setFont (brand::monoRegular (9.0f));
                 g.drawText (label,
                             juce::Rectangle<int> (labelBox.x, labelBox.y, labelBox.w, labelBox.h),
                             juce::Justification::centred, false);
 
                 const auto bar = juce::Rectangle<int> (barBox.x, barBox.y, barBox.w, barBox.h);
-                g.setColour (brand::meterTrough);
+                g.setColour (brand::meterTrough.withMultipliedAlpha (opacity));
                 g.fillRoundedRectangle (bar.toFloat(), 2.0f);
 
                 if (layout.mode == status_strip::compact::Mode::offline
@@ -4338,9 +4347,10 @@ namespace rrs
         const auto now = juce::Time::getMillisecondCounterHiRes();
         const double dt = lastLaneMeterMs > 0.0 ? (now - lastLaneMeterMs) / 1000.0 : 1.0 / 30.0;
         lastLaneMeterMs = now;
-        // Epic 8 phase 3a: poll the engine's latency / CPU / device state on the
-        // message thread at 30 Hz (the XRUN window expiry runs on the same clock).
-        refreshRuntimeDiagnostics (juce::Time::currentTimeMillis());
+        // Epic 8 phase 3a: poll the engine's latency / CPU / device state and the
+        // device xrun counter on the message thread at 30 Hz (the XRUN window and
+        // blink phase use the MONOTONIC clock, so an NTP jump cannot stall them).
+        refreshRuntimeDiagnostics (diagnostics::monotonicNowMs());
         pumpMeters (dt);
 
         // D7: the debounced timeline-view write lands here (at most one per gesture).
@@ -7971,13 +7981,12 @@ namespace rrs
 
     juce::String MainComponent::getTooltip()
     {
-        if (! isEnabled() || anyExportBusy())
-            return {};
-
         const auto position = getMouseXYRelative();
 
         // Epic 8 phase 3a: status-line tooltips (triad explains offline /
         // unavailable XRUN; the compact meter explains the active-channel pair).
+        // Checked BEFORE the export lock so the metrics stay explainable while a
+        // render runs (the strip is dimmed, not gone).
         if (statusStripShowMeter && statusStripMeter.contains (position))
             return tr (TextKey::Diag_MeterTooltip);
 
@@ -7991,6 +8000,10 @@ namespace rrs
 
             return tr (TextKey::Diag_Tooltip);
         }
+
+        if (! isEnabled() || anyExportBusy())
+            return {};
+
 
         bool laneMaster = false;
 

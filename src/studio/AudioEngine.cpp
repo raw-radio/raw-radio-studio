@@ -624,10 +624,26 @@ namespace rrs
         // deviceManager.getCpuUsage()); the status line shows percent.
         const auto proportion = enginePtr->getDeviceManager().getCpuUsage();
 
-        if (! std::isfinite (proportion) || proportion < 0.0)
+        if (! std::isfinite (proportion) || proportion <= 0.0)
             return 0.0f;
 
-        return (float) (proportion * 100.0);
+        return (float) juce::jlimit (0.0, 100.0, proportion * 100.0);
+    }
+
+    int AudioEngine::getXRunCount() const
+    {
+        // `enginePtr->getDeviceManager().deviceManager` is the
+        // TracktionEngineAudioDeviceManager (a juce::AudioDeviceManager), the
+        // same member `hasActiveDevice()` / `getNumActiveInputChannels()` read.
+        // `getXRunCount()` is public on juce::AudioIODevice; backends that do
+        // not expose a counter return a negative value -> -1 (unavailable).
+        auto* device = enginePtr->getDeviceManager().deviceManager.getCurrentAudioDevice();
+
+        if (device == nullptr || ! device->isOpen())
+            return -1;
+
+        const int count = device->getXRunCount();
+        return count >= 0 ? count : -1;
     }
 
     //==============================================================================

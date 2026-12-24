@@ -11,18 +11,19 @@
 //   * latency: the round-trip latency from the audio engine, or "--" when no
 //     device is open (offline — never a fake 0 ms);
 //   * CPU:    the Tracktion device-manager load (`getCpuUsage()`, a 0..1
-//     fraction) scaled to percent; ok < 70, warn 70..90, overload > 90;
+//     fraction) scaled to percent and QUANTISED ONCE (rounded integer) in the
+//     Tracker: the shown number and the level/colour come from the SAME
+//     integer (contract: 70..90 warn, > 90 overload; 69.6 -> 70 warn,
+//     70.2 -> 70 warn, 90.2 -> 90 warn, 90.6 -> 91 overload);
 //   * XRUN:   the stream-gap counter. The model ACCEPTS an external total
 //     (`xrunTotal` + `xrunAvailable`) and keeps a 2 s activity window: the
 //     counter increments while gaps keep arriving and expires to ok after 2 s
 //     without one (spec §6.2: "после 2 с без xrun — снова success").
-//     When the engine does not expose a gap counter (`xrunAvailable=false`)
-//     the value is "--" (unavailable), NEVER a fake 0.
-//
-// The tracktion::DeviceManager does not wrap `juce::AudioIODevice::getXRunCount()`
-// and the owner decision (EPIC8_GAPS.md, 2026-12-24) is "no Tracktion patch":
-// the app reports XRUN as unavailable today; the model already carries the
-// total + availability so a future source is a one-line feed.
+//     The app feeds `juce::AudioIODevice::getXRunCount()` from the open device
+//     (that method is public JUCE and implemented on CoreAudio and ALSA; no
+//     Tracktion patch is needed). A backend that does not expose a counter
+//     returns a negative value -> `xrunAvailable=false` -> the value is "--"
+//     (unavailable), NEVER a fake 0.
 //
 // The status-strip geometry (zone widths, the 28 px row, the compact input
 // meter cell layout) is pure arithmetic here too — the MainComponent paint
@@ -39,9 +40,9 @@
 namespace rrs::diagnostics
 {
     //==========================================================================
-    // Thresholds (UX spec §6.2).
-    inline constexpr float cpuWarnPercent = 70.0f;
-    inline constexpr float cpuOverloadPercent = 90.0f;
+    // Thresholds (UX spec §6.2), evaluated on the QUANTISED integer percent.
+    inline constexpr int cpuWarnPercent = 70;
+    inline constexpr int cpuOverloadPercent = 90;
     /** The XRUN activity window: after 2 s without a new gap the indicator
         returns to ok (spec §6.2: "после 2 с без xrun — снова success"). */
     inline constexpr juce::int64 xrunWindowMs = 2000;
@@ -69,12 +70,13 @@ namespace rrs::diagnostics
         bool xrunAvailable = false;
     };
 
-    /** The state the status line shows. */
+    /** The state the status line shows. `cpuPercent` is the QUANTISED integer
+        percent — the same value the level/colour and the formatted text use. */
     struct State
     {
         bool deviceOpen = false;
         double latencyMs = 0.0;
-        float cpuPercent = 0.0f;
+        int cpuPercent = 0;           ///< rounded integer percent, 0..100
         int xrunCount = 0;            ///< gaps in the active 2 s window
         bool xrunAvailable = false;
     };
@@ -86,23 +88,32 @@ namespace rrs::diagnostics
         if (! std::isfinite (fraction) || fraction <= 0.0)
             return 0.0f;
 
-        return (float) (fraction * 100.0);
+        return juce::jlimit (0.0f, 100.0f, (float) (fraction * 100.0));
     }
 
+    /** Clamps a raw percent into 0..100 (negative / NaN -> 0, above 100 -> 100). */
     inline float sanitiseCpuPercent (float percent) noexcept
     {
         if (! std::isfinite (percent) || percent < 0.0f)
             return 0.0f;
 
-        return percent;
+        return juce::jlimit (0.0f, 100.0f, percent);
     }
 
-    inline Level cpuLevel (bool deviceOpen, float cpuPercent) noexcept
+    /** ONE quantisation point for CPU: the Tracker stores this integer and both
+        the level (70..90 warn, > 90 overload) and the displayed text derive from
+        it, so "shown 70%" is always "warn" and "shown 90%" is still warn. */
+    inline int quantiseCpuPercent (float rawPercent) noexcept
+    {
+        return juce::roundToInt (sanitiseCpuPercent (rawPercent));
+    }
+
+    inline Level cpuLevel (bool deviceOpen, int cpuPercent) noexcept
     {
         if (! deviceOpen)
             return Level::offline;
 
-        const auto pct = sanitiseCpuPercent (cpuPercent);
+        const int pct = juce::jlimit (0, 100, cpuPercent);
 
         if (pct > cpuOverloadPercent)
             return Level::overload;
@@ -111,6 +122,27 @@ namespace rrs::diagnostics
             return Level::warn;
 
         return Level::ok;
+    }
+
+    /** Maps `juce::AudioIODevice::getXRunCount()` to the snapshot fields: no
+        device / negative reading (backend without a counter) -> unavailable
+        (`false`), never a fake 0. */
+    struct XRunReading
+    {
+        bool available = false;
+        int total = 0;
+    };
+
+    inline XRunReading xrunReading (bool deviceOpen, int rawXRunCount) noexcept
+    {
+        XRunReading reading;
+
+        if (! deviceOpen || rawXRunCount < 0)
+            return reading;
+
+        reading.available = true;
+        reading.total = rawXRunCount;
+        return reading;
     }
 
     inline Level xrunLevel (bool deviceOpen, bool xrunAvailable, int count) noexcept
@@ -140,12 +172,20 @@ namespace rrs::diagnostics
         return xrunLevel (state.deviceOpen, state.xrunAvailable, state.xrunCount);
     }
 
-    /** Overload text blinks at 1 Hz, 50 % duty (spec §6.2). Pure so the paint
-        path never reads a timer for it. */
+    /** Overload text blinks at 1 Hz, 50 % duty (spec §6.2). Pure and driven by
+        the caller's clock (the app passes `monotonicNowMs()`). */
     inline bool blinkVisible (juce::int64 nowMs) noexcept
     {
         const auto phase = ((nowMs % 1000) + 1000) % 1000;
         return phase < 500;
+    }
+
+    /** Monotonic milliseconds since boot (JUCE high-resolution counter): the
+        XRUN 2 s window and the blink phase must not jump on a wall-clock (NTP)
+        adjustment. Test code passes explicit `nowMs` values instead. */
+    inline juce::int64 monotonicNowMs() noexcept
+    {
+        return (juce::int64) juce::Time::getMillisecondCounterHiRes();
     }
 
     /** Tracks the XRUN total over time (message-thread only, explicit clock —
@@ -174,7 +214,7 @@ namespace rrs::diagnostics
         {
             current.deviceOpen = snapshot.deviceOpen;
             current.latencyMs = snapshot.deviceOpen ? juce::jmax (0.0, snapshot.latencyMs) : 0.0;
-            current.cpuPercent = snapshot.deviceOpen ? sanitiseCpuPercent (snapshot.cpuPercent) : 0.0f;
+            current.cpuPercent = snapshot.deviceOpen ? quantiseCpuPercent (snapshot.cpuPercent) : 0;
             current.xrunAvailable = snapshot.deviceOpen && snapshot.xrunAvailable;
 
             if (! current.xrunAvailable)
@@ -208,7 +248,9 @@ namespace rrs::diagnostics
 
             if (total > lastTotal)
             {
-                const int delta = total - lastTotal;
+                // Clamp the delta AND the sum so a huge counter jump can never
+                // overflow the int (the displayed value is capped at 9999).
+                const int delta = juce::jmin (xrunCountCap, total - lastTotal);
                 lastTotal = total;
                 current.xrunCount = juce::jmin (xrunCountCap, current.xrunCount + delta);
                 lastEventMs = nowMs;
@@ -246,7 +288,7 @@ namespace rrs::diagnostics
         if (! state.deviceOpen)
             return unavailableValue();
 
-        return juce::String (juce::roundToInt (sanitiseCpuPercent (state.cpuPercent))) + "%";
+        return juce::String (juce::jlimit (0, 100, state.cpuPercent)) + "%";
     }
 
     inline juce::String formatXrunValue (const State& state)
@@ -289,9 +331,9 @@ namespace rrs::diagnostics
     {
         State state;
         state.deviceOpen = true;
-        state.latencyMs = 999.9;
-        state.cpuPercent = 100.0f;
-        state.xrunCount = 999;
+        state.latencyMs = 9999.9;          // 4 integer digits (>= 1000 ms)
+        state.cpuPercent = 100;            // 3 digits
+        state.xrunCount = xrunCountCap;    // 9999 (the cap)
         state.xrunAvailable = true;
         return state;
     }
@@ -313,8 +355,9 @@ namespace rrs::status_strip
     inline constexpr int dividerWidth = 1;
     inline constexpr int dividerInsetY = 8;
 
-    /** The message always keeps at least this much width; a zone that does not
-        fit is dropped from the right (meter first, then the triad). */
+    /** The message always keeps at least this much width. The meter is reserved
+        from the right first, then the triad; a zone that does not fit is DROPPED
+        (the triad first, then the meter — a narrow strip keeps the meter). */
     inline constexpr int minMessageWidth = 140;
 
     struct Metrics
@@ -360,8 +403,9 @@ namespace rrs::status_strip
 
     //==========================================================================
     // Compact input meter in the status line (UX spec §6.3): only the ACTIVE
-    // channels — one L/R pair (two 6x16 bars), one Mono bar, or one quiet bar
-    // labelled "--" with no device open.
+    // channels — one L/R pair (two 6x16 bars), one Mono bar for exactly one
+    // active channel, or one quiet bar labelled "--" when no device is open or
+    // the device exposes zero active input channels (output-only).
     namespace compact
     {
         inline constexpr int barWidth = 6;
@@ -381,10 +425,10 @@ namespace rrs::status_strip
 
         inline Mode modeFor (bool deviceOpen, int activeChannels) noexcept
         {
-            if (! deviceOpen)
-                return Mode::offline;
+            if (! deviceOpen || activeChannels <= 0)
+                return Mode::offline;   // quiet "--" bar (offline / output-only)
 
-            return activeChannels <= 1 ? Mode::mono : Mode::stereo;
+            return activeChannels == 1 ? Mode::mono : Mode::stereo;
         }
 
         inline int widthFor (Mode mode) noexcept

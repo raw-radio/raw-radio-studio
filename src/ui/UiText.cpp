@@ -1121,9 +1121,9 @@ namespace rrs::detail
             case TextKey::Diag_Cpu: return "CPU {value}";
             case TextKey::Diag_Separator: return " | ";
             case TextKey::Diag_ValueUnavailable: return "--";
-            case TextKey::Diag_Tooltip: return "Diagnostics: latency, xrun (2 s), CPU load";
-            case TextKey::Diag_OfflineTooltip: return "No audio device is open: LAT, XRUN and CPU are offline";
-            case TextKey::Diag_XrunUnavailableTooltip: return "XRUN unavailable: no stream-gap counter here";
+            case TextKey::Diag_Tooltip: return "Diagnostics: LAT, XRUN, CPU";
+            case TextKey::Diag_OfflineTooltip: return "No audio device: LAT, XRUN, CPU offline";
+            case TextKey::Diag_XrunUnavailableTooltip: return "XRUN unavailable";
             case TextKey::Diag_MeterTooltip: return "Input meter: active channels (L/R or Mono)";
             case TextKey::Main_RecordingLostTitle: return "Recording stopped: audio device lost";
             case TextKey::Recovery_UncleanClose: return "The previous session did not close cleanly.\n\n";
