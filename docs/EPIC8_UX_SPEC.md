@@ -4,16 +4,19 @@
 > **согласованы владельцем**; этот документ переводит их в точные размеры, цвета и состояния,
 > реализуемые **средствами самого JUCE** (`paint()`, примитивы) без новых зависимостей и ассетов.
 >
-> **Статус фаз (E8-0.1 sync, 2026-12-24):** **1a — delivered**; **1b — delivered**; **2 (волна) —
+> **Статус фаз (фаза 3 sync, 2026-12-25):** **1a — delivered**; **1b — delivered**; **2 (волна) —
 > delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`); **input routing & recording semantics — delivered**
 > (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`; делегированы shared-span trim/engine-switch);
 > **4 — partial** (Epic 9 R3-5 `d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist
 > `ui.timelineView`; остаток: seconds-snap 0.1/0.25/1 + сетка/индикатор, follow только при
-> воспроизведении/записи, `[-][Fit][+]`, сверка диапазона); **3 — не начата** (план: XRUN
-> `—/unavailable`, LAT+CPU, компактный метр в статус-строке + пары в `MeterPanel`, без патча
-> Tracktion); **5 — не начата** (loop/punch только model-driven, concert/legacy — отказ; loop-жест
-> только в 6 px band). Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md` (E8-0.1),
-> чек-лист — [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (скелет, статусы pending).
+> воспроизведении/записи, `[-][Fit][+]`, сверка диапазона); **3 — частично delivered (3a/3b)**:
+> триада LAT/XRUN/CPU + статус-строка 28 px + компактный метр (`678374a`) и пары активных каналов
+> в `MeterPanel` IN (`6a80bec`), без патча Tracktion (`getXRunCount()` JUCE напрямую); ручная
+> приёмка `[3]` pending; откл. `--` вместо `—` и ` | ` вместо ` · ` (ASCII guard), `worstCase`
+> 9999.9/100/9999; **5 — не начата** (loop/punch только model-driven, concert/legacy — отказ;
+> loop-жест только в 6 px band). Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md`,
+> чек-лист — [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (статусы разделов заполнены, ручные
+> прогоны pending).
 >
 > **Скоуп документа:** экран аранжировки `raw-radio-studio` (десктоп, JUCE 9.0.3 + Tracktion 3.5.0, C++20).
 > Фазы: 1a (сайдбар / высоты дорожек / скролл) · 1b (контролы в дорожке) · 2 (волна) ·
@@ -622,6 +625,15 @@ LOOP-КЛИП
 ---
 
 ## 6. Статус-строка (фаза 3)
+
+> **Реализовано (3a `678374a`, 3b `6a80bec`; ручная приёмка `[3]` pending):** 28 px строка
+> `message | LAT·XRUN·CPU | компактный метр`, пороги CPU `<70 ok / 70–90 warn / >90 overload`
+> (квантование в int 0..100), XRUN `0 / 1–9 / ≥10` в окне 2 с (источник —
+> `AudioEngine::getXRunCount()`, JUCE `getCurrentAudioDevice()->getXRunCount()`, без патча
+> Tracktion; недоступен → `--`), offline → `--` (не 0); overload мигает 1 Гц. **Отклонения от
+> спеки:** разделитель ` | ` вместо ` · ` и `--` вместо `—` (ASCII guard), `worstCase`
+> 9999.9/100/9999; компактный метр — stereo L/R 2×6×16 или mono `Mono`; пары активных каналов
+> L/R — в `MeterPanel` IN (фиксированные аппаратные пары, mono при одном активном канале).
 
 Нижняя полоса (сейчас `statusLabel` 22 px) расширяется до **28 px** и делится на три зоны:
 сообщение · триада метрик · компактный вход-метр.

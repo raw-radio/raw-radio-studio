@@ -1,12 +1,12 @@
 # Ручное тестирование Epic 8: экран аранжировки (сайдбар, контролы дорожек, волна, диагностика, зум/snap, loop/punch)
 
 Практический чек-лист ручной приёмки **Epic 8** ([`STUDIO_SPEC.md`](STUDIO_SPEC.md) §9 «Epic 8 —
-Arrangement UX»; статусы/планы — [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (**E8-0.1 sync, 2026-12-24**);
-визуальная спека — [`EPIC8_UX_SPEC.md`](EPIC8_UX_SPEC.md)). Скелет создан E8-0.1; **все статусы
-разделов — pending** (чек-лист не выполнен). Per-phase dmg не делать — проверка на сборке из
-`main` или dmg по решению владельца.
+Arrangement UX»; статусы/планы — [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (**фаза 3 sync, 2026-12-25**);
+визуальная спека — [`EPIC8_UX_SPEC.md`](EPIC8_UX_SPEC.md)). Скелет создан E8-0.1; **статусы
+разделов обновлены по доставке кода, сами ручные проверки — pending** (чек-лист не выполнен).
+Per-phase dmg не делать — проверка на сборке из `main` (`6a80bec`+) или dmg по решению владельца.
 
-**Статус фаз (2026-12-24):**
+**Статус фаз (2026-12-25):**
 
 | Фаза | Содержание | Статус | Раздел |
 |---|---|---|---|
@@ -14,7 +14,7 @@ Arrangement UX»; статусы/планы — [`EPIC8_GAPS.md`](EPIC8_GAPS.md)
 | **1b** | Контролы в дорожке: arm/mute/solo + input selector + мини-метр, хоткеи (Space/R/A) | **delivered** | `[1b]` |
 | **2** | Волна клипов (живой тейк/обычные клипы, ребра, полосы L/R, dB/linear + normalise) | **delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`) | `[2]` |
 | **input** | Input routing & recording semantics (группировка 1 трек = 1 устройство/пара, Mono/Stereo, 1-канальный моно-тейк, occupancy, right-click remove, re-apply после смены устройства, live-growing тейк) | **delivered** (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`) | `[input]` |
-| **3** | Статус-строка: LAT / XRUN / CPU%, компактный вход-метр + пары активных каналов L/R в `MeterPanel` | **не начата** | `[3]` |
+| **3** | Статус-строка: LAT / XRUN / CPU%, компактный вход-метр + пары активных каналов L/R в `MeterPanel` | **3a/3b delivered** (`ab6ed79`+`05aaa7b`→`678374a`, `9949f5e`→`6a80bec`); ручные проверки pending | `[3]` |
 | **4** | Таймлайн: zoom 4–400 px/s, `[-][Fit][+]`, follow только при воспроизведении/записи, seconds-snap (off/0.1/0.25/1) + сетка/индикатор | **partial** (R3-5 `d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`) | `[4]` |
 | **5** | Loop-range/loop playback/loop-record/punch-in/out (model-driven only; concert/legacy — отказ; loop-жест только в 6 px band) | **не начата** | `[5]` |
 
@@ -76,15 +76,36 @@ Arrangement UX»; статусы/планы — [`EPIC8_GAPS.md`](EPIC8_GAPS.md)
 - [ ] `[input]` Известные ограничения (не баги): shared-span trim — выигрывает представитель;
       смена физической карты mid-take рвёт тейк (startup recovery находит файл).
 
-## `[3]` — runtime diagnostics (не начата)
+## `[3]` — runtime diagnostics (3a/3b delivered; manual pending)
 
-- [ ] `[3]` LAT (round-trip) в статус-строке 28 px.
-- [ ] `[3]` XRUN: при отсутствии счётчика — `—`/`unavailable` (LAT+CPU показываются; без патча
-      Tracktion); при доступном — растёт под нагрузкой.
-- [ ] `[3]` CPU% сглаженный, 30 Hz.
-- [ ] `[3]` Компактный вход-метр в статус-строке + пары активных каналов L/R в `MeterPanel`;
-      неактивные скрыты без мерцания.
-- [ ] `[3]` Pure-math тесты (форматирование/гейтинг) зелёные; ручной визуал RU/EN.
+**Статус:** код доставлен — **3a** merge `678374a` (`ab6ed79` + фикс `05aaa7b`) и **3b** merge
+`6a80bec` (`9949f5e`); ручные проверки ниже — **pending у владельца**; per-phase dmg нет (сборка из
+`main` `6a80bec`+).
+
+- [ ] `[3]` Статус-строка **28 px** (было 22): `сообщение | триада LAT·XRUN·CPU | компактный метр`;
+      разделители 1 px/inset 8; при узком окне метр резервируется первым справа, сначала дропается
+      триада, затем метр; `recordHudLabel` 18 px и action row не изменились.
+- [ ] `[3]` LAT (round-trip) в статус-строке; offline (нет устройства) → `--` (не фейковый 0).
+- [ ] `[3]` CPU% сглаженный (Tracktion `getCpuUsage()`×100, int 0..100): `<70 ok / 70–90 warn /
+      >90 overload`; 30 Hz опрос на message thread; при экспорте триада/полосы/labels/trough
+      гаснут до 60 %; overload мигает 1 Гц.
+- [ ] `[3]` XRUN: `AudioEngine::getXRunCount()` (JUCE `getCurrentAudioDevice()->getXRunCount()`,
+      CoreAudio/ALSA, без патча Tracktion); окно активности 2 с (0 / 1–9 / ≥10 overload); при
+      отсутствии счётчика → `--`/unavailable (не 0); **живой рост под нагрузкой** (CoreAudio/ALSA)
+      проверить вручную — headless не проверялся.
+- [ ] `[3]` Компактный вход-метр в статус-строке: только активные каналы — stereo L/R (2×6×16),
+      mono одна полоса `Mono`, 0 активных/offline → `--`.
+- [ ] `[3]` Тултипы триады/метра (композитный ≤ 360 px EN/RU) работают и во время экспорта;
+      RU/EN визуал вручную.
+- [ ] `[3]` `MeterPanel` IN — пары активных каналов: XR18 18 каналов → **9 пар**; 14/15/16 →
+      mono `14` + stereo `15/16`; mono-устройство → одна полоса `Mono`; 0→1→2 активных канала;
+      неактивные скрыты без мерцания (стабильные id/порядок); `MASTER↔IN`, collapsed — без
+      изменений; offline → тихая `--`.
+- [ ] `[3]` Автотесты: unit `runtime diagnostics:*` 8/8 (384), `input meters:*` 3/112, unit 296 /
+      273 162 (105), Mac fast-set 3/3, `--i18n` OK, `add_test=12`; ASan-гейт: 3a на `05aaa7b`
+      12/12 `538.47 s` (сборка 1477 s), 3b на `9949f5e` 12/12 `533.89 s` (сборка 1473 s).
+- [ ] `[3]` Ограничения (не баги): живой XRUN на дропаутах headless не проверялся; визуал 28 px /
+      тултипов / микро-метра — ручной; CPU Tracktion сглажен и не per-core; per-phase dmg нет.
 
 ## `[4]` — timeline zoom + follow + snap (partial: R3-5 delivered; остаток pending)
 

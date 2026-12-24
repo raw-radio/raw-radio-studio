@@ -1,13 +1,80 @@
-# HANDOFF — новая сессия оркестратора (2026-12-24, обновлён)
+# HANDOFF — новая сессия оркестратора (2026-12-25, обновлён)
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.37, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
-`§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (E8-0.1); план —
-[`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5, §5.5, §5.7); канон
-требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.39.0**; **R7 mentor v1 delivered**).
+§7.7–§7.38, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
+`§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (фаза 3); план —
+[`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5, §5.5, §5.7, §6, §7);
+канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.40.0**; **Epic 8 фаза 3a/3b — код
+доставлен**).
 
-## 0. Снимок 2026-12-24 (новый) — R7 mentor v1 (out-of-app) доставлено (`338ca03`); ручной acceptance pending
+## 0. Снимок 2026-12-25 (новый) — Epic 8 фаза 3 (3a/3b) код доставлен (`678374a`/`6a80bec`); ручная приёмка `[3]` pending
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `6a80bec`** — `merge: Epic 8 phase 3b — active input channels in stable L/R meter pairs (E8-3.4)` (`--no-ff --signoff`; ветка `feat/e8-3b-input-meters` от `678374a`: `9949f5e`; **4 файла, +648/−51**; новый `src/ui/InputMeterPairs.h`); ранее merge **`678374a`** — `merge: Epic 8 phase 3a — runtime diagnostics triad and 28 px status strip (E8-3.1/3.2/3.3)` (`feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; **11 файлов, +1463/−8**; новый `src/ui/RuntimeDiagnostics.h`); ранее `e319528` (docs R7), `338ca03` (merge R7); + текущий docs-коммит (локально, не запушен) |
+| Ревью | 3a: 1-й раунд `changes requested` (M1 CPU-уровень по сырому float/залипание `diagState`; M2 XRUN не подключён при доступном `getXRunCount()`; миноры m1–m10) → `05aaa7b` → дельта **`approve with comments`** (блокеров/мажоров нет). 3b: **`approve with comments`** (блокеров/мажоров нет) |
+| Гейт 2 (ASan) | на `05aaa7b` (3a, 105): сборка **1477 s**, `ctest` **12/12**, **538.47 s**; на `9949f5e` (3b, 105): сборка **1473 s**, `ctest` **12/12**, **533.89 s** (unit 7.53 s, integration 476.21 s); targeted ASan unit 11/496, integration 4/95 |
+| Числа | Mac fast-set **3/3**; `--i18n` OK; `add_test=12`; unit Mac **293 / 273 037**, 105 **293 / 273 050** (3a), **296 / 273 162** (3b; `input meters*` 3/112); `runtime diagnostics*` **8/8 (384)**; 105 targeted integration 1/15 и `compact meters*,master meter*,runtime diagnostics*` 3/3 (88) (3a), 4/4 (95) + 5/5 (107) (3b) |
+| Что вошло | **3a:** `RuntimeDiagnostics.h` (CPU пороги на квантованном int `<70 ok / 70–90 warn / >90 overload`; XRUN `0 / 1–9 / ≥10` в окне 2 с, re-baseline, cap 9999; offline ≠ 0 → `--`; `xrunAvailable=false` → `--`; blink 1 Гц 50 %; `worstCase` 9999.9/100/9999); `AudioEngine::getCpuUsagePercent()` (Tracktion `getCpuUsage()`×100, clamp 0..100) и `getXRunCount()` (`getCurrentAudioDevice()` → `isOpen()` → `device->getXRunCount()`, CoreAudio/ALSA, без патча Tracktion; `<0`/нет устройства → `-1`; pure `diagnostics::xrunReading`); опрос 30 Hz на message thread, audio callback не тронут; статус-строка **28 px** `message | LAT·XRUN·CPU | compact meter`, тултипы ≤ 360 px EN/RU, @60 % при экспорте, компактный метр stereo L/R 2×6×16 или mono `Mono`; 9 ключей `Diag_*` (EN ASCII, RU; `--` и ` | ` из-за ASCII guard). **3b:** `InputMeterPairs.h` (активные = `enabled + (track-bound || armed)` в пределах `activeChannelCount`, fallback `enabledInputs()`, фиксированные аппаратные пары 1+2, 3+4…, id `(h-1)/2`, оба → stereo L/R, один → mono, неактивные скрыты; `pairCaption` `"15/16"`/`"14"`; XR18 14/15/16 → mono `14` + stereo `15/16`); `MeterPanel` IN на парах (`PairReadout` через `session.peekInputMeter(slot)`, 0/offline → `--`; MASTER/`decide`/`getPreferredWidth`/collapse/ballistics не тронуты; новых i18n-ключей нет) |
+| Решения/откл. | `--` вместо `—` и ` | ` вместо ` · ` (ASCII guard); `worstCase` 9999.9/100/9999; XRUN через JUCE `getXRunCount()` без патча Tracktion; модельный/ручной XRUN pending; per-phase dmg нет |
+| Установка | установленная сборка (`c167ee3d…`/`d0d09ea9…`, build `a1dbdf4`/code `a922bbe`) **E8-3a/3b и R7 не содержит**; installed — awaiting owner acceptance; новая dmg — по решению владельца |
+| Статус | Epic 8 фаза 3 (3a+3b) — **код доставлен**; ручная приёмка `MANUAL_TEST_EPIC8.md` `[3]` (визуал 28 px/тултипы/микро-метр, `MeterPanel` IN: XR18 18 кан/9 пар, mono-устройство, offline `--`, 0→1→2, MASTER↔IN, collapsed; живой XRUN под нагрузкой) — **pending у владельца**; живой XRUN headless не проверялся |
+| Follow-up'ы (не блокеры) | README-секция/формулировка (live xrun pending manual); пустая строка; доки статуса/спека `—` vs `--`; `inputSlotsForHardware` устарел/только тест; `==` игнорирует peak/rms; fallback при all-disabled; edge «все in-use вне `activeChannelCount` → пусто без fallback»; пересборка пар на 30 Гц в MASTER/collapsed; нет `MeterPanel`-hook — ручной чек; out-of-range хелперы не покрыты |
+| Статусы/спека | `STUDIO_SPEC.md` **1.40.0** (delivery note Epic 8 phase 3a/3b; changelog `[1.40.0]`); `EPIC8_GAPS.md` фаза 3; `MANUAL_TEST_EPIC8.md` `[3]`; `EPIC8_UX_SPEC.md` статус-блок; `PLAN_STUDIO_LEVEL.md`; `HANDOFF_MIX_MASTERING.md` §7.38/§1/§11; root `README.md`; `docs/README.md` |
+| Очередь | **Epic 8 фаза 4 (остаток) → фаза 5** (планы — `EPIC8_GAPS.md`; per-phase dmg не делать): **E8-4.1** follow-gate, **E8-4.2a/b** seconds-snap, **E8-4.3** zoom buttons/сверка → фаза 5 (probe Tracktion loop/punch → loop-range/playback → loop-record/punch-in/out) → финальная приёмка / опц. dmg; **R7 acceptance — ручной**; **in-app Assistant — отдельным решением владельца (NG12)**; P5-1/P5-2/P5-4 — owner acceptance; P5-2 remote/Linux/CI — владелец; очистка кандидатов R — только по решению владельца; фикс macOS-раннера — отдельной строкой |
+| Детали | `EPIC8_GAPS.md` (фаза 3); `HANDOFF_MIX_MASTERING.md` §7.38; `MANUAL_TEST_EPIC8.md` `[3]`; `EPIC8_UX_SPEC.md`; `STUDIO_SPEC.md` 1.40.0; `docs/README.md` |
+
+**Стартовый промпт (Epic 8 фаза 4 → 5, 2026-12-25):**
+
+```text
+Repo: raw-radio-studio, main HEAD 6a80bec (merge: Epic 8 phase 3b — active input channels in
+stable L/R meter pairs (E8-3.4); --no-ff --signoff; branch feat/e8-3b-input-meters from 678374a:
+9949f5e; 4 files, +648/-51; new src/ui/InputMeterPairs.h) + current docs commit (local, not
+pushed). Earlier: merge 678374a (merge: Epic 8 phase 3a — runtime diagnostics triad and 28 px
+status strip (E8-3.1/3.2/3.3); branch feat/e8-3a-runtime-diagnostics from e319528: ab6ed79 +
+review fix 05aaa7b; 11 files, +1463/-8; new src/ui/RuntimeDiagnostics.h); docs e319528; merge R7
+338ca03. Installed build (a1dbdf4/a922bbe): dmg
+c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7 (15 295 314 B), binary
+d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6 (33 118 144 B, --version 0.1.3)
+— installed, awaiting owner acceptance; it does NOT contain E8-3a/3b or R7; new dmg by owner
+decision; rollback $TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261224T165747Z/
+= prior f52f156. Epic 8 phase 3 (3a/3b) DELIVERED in code (merges 678374a / 6a80bec): E8-3a —
+src/ui/RuntimeDiagnostics.h (pure: CPU thresholds on quantised int <70 ok / 70-90 warn / >90
+overload; XRUN 0 / 1-9 / >=10 in 2 s window, re-baseline, cap 9999; offline != 0 -> "--";
+xrunAvailable=false -> "--"; blink 1 Hz 50%; worstCase 9999.9/100/9999), AudioEngine::
+getCpuUsagePercent() (Tracktion getCpuUsage()*100, clamp 0..100) and getXRunCount()
+(getCurrentAudioDevice() -> isOpen() -> device->getXRunCount(); CoreAudio/ALSA; no Tracktion
+patch; <0/no device -> -1), 30 Hz message-thread poll, audio callback untouched; UI: status
+strip 28 px message | LAT/XRUN/CPU | compact meter, tooltips <= 360 px EN/RU, export dims to
+60%, compact meter stereo L/R 2x6x16 or mono "Mono"; 9 i18n keys Diag_* (EN ASCII, RU; "--" and
+" | " due to ASCII guard). E8-3b — src/ui/InputMeterPairs.h (active = enabled + (track-bound ||
+armed) within activeChannelCount, fallback enabledInputs(), fixed hardware pairs 1+2, 3+4..., id
+(h-1)/2, both -> stereo L/R, one -> mono, inactive hidden, stable ids; pairCaption "15/16"/"14";
+XR18 14/15/16 -> mono 14 + stereo 15/16), MeterPanel IN on pairs (PairReadout via
+session.peekInputMeter(slot); MASTER/decide/getPreferredWidth/collapse/ballistics unchanged;
+no new i18n keys). Review: 3a changes requested (M1 CPU raw float/stale diagState; M2 XRUN not
+wired; minors m1-m10) -> 05aaa7b -> delta approve with comments; 3b approve with comments.
+Gate 2 ASan (105): 05aaa7b build 1477 s, ctest 12/12, 538.47 s; 9949f5e build 1473 s, ctest
+12/12, 533.89 s (unit 7.53 s, integration 476.21 s). Numbers: Mac fast-set 3/3; --i18n OK;
+add_test=12; unit Mac 293 / 273 037, 105 293 / 273 050 (3a), 296 / 273 162 (3b; input meters*
+3/112); runtime diagnostics* 8/8 (384); 105 targeted integration 1/15 and compact meters*,master
+meter*,runtime diagnostics* 3/3 (88) (3a), 4/4 (95) + 5/5 (107) (3b); targeted ASan unit 11/496,
+integration 4/95. Phase 3 status: code delivered; manual acceptance MANUAL_TEST_EPIC8.md [3]
+pending (owner); no per-phase dmg. Queue: Epic 8 phase 4 remainder (E8-4.1 follow-gate,
+E8-4.2a/b seconds-snap, E8-4.3 zoom buttons/verification) -> phase 5 (probe Tracktion
+loop/punch -> loop-range/playback -> loop-record/punch-in/out) -> final acceptance / optional
+dmg; R7 acceptance — manual (owner); in-app Assistant — separate owner decision (NG12); owner
+acceptance of the installed build per MANUAL_TEST_P2/P4/I18N 8/P5 [5-3]/CONCERT_PREP/C4/P1/C3/
+FX_WINDOWS; P5-1/P5-2/P5-4 owner acceptance; cleanup candidates only on owner decision.
+Documents: STUDIO_SPEC.md 1.40.0, EPIC8_GAPS.md phase 3, MANUAL_TEST_EPIC8.md [3],
+EPIC8_UX_SPEC.md status block, PLAN_STUDIO_LEVEL.md, HANDOFF_MIX_MASTERING.md 7.38/1/11,
+HANDOFF_NEXT_SESSION.md, docs/README.md, root README.md.
+```
+
+---
+
+## 0-пред-Epic8-3 2026-12-24 — R7 mentor v1 (out-of-app) доставлено (`338ca03`); ручной acceptance pending (история)
 
 | Что | Значение |
 |---|---|

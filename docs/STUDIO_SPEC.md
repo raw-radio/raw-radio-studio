@@ -5,8 +5,46 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.39.0
-> **Last updated:** 2026-12-24 (**delivery note: Epic 9 R7 — mentor v1 (out-of-app) delivered; no
+> **Document version:** 1.40.0
+> **Last updated:** 2026-12-25 (**delivery note: Epic 8 phase 3a/3b — runtime diagnostics, 28 px
+> status strip and active-channel input meters; no requirement text amended, no requirement IDs
+> added — FR/NFR unchanged**): **E8-3a** — `src/ui/RuntimeDiagnostics.h` (pure model: CPU
+> thresholds on the quantised integer percent `<70 ok / 70–90 warn / >90 overload`; XRUN `0 / 1–9 /
+> ≥10` in a **2 s** activity window on monotonic clocks with re-baseline and cap 9999; offline ≠ 0
+> → `--`; `xrunAvailable=false` → `--`; overload blink 1 Hz 50 %; LAT/CPU/XRUN formatting;
+> `worstCaseState` 9999.9/100/9999), `AudioEngine::getCpuUsagePercent()` (Tracktion
+> `DeviceManager::getCpuUsage()`×100, clamp 0..100) and **`AudioEngine::getXRunCount()`** —
+> `getCurrentAudioDevice()` → `isOpen()` → `device->getXRunCount()` (JUCE public API, CoreAudio
+> `getNumOverloads`/ALSA; **no Tracktion patch**; `<0`/no device → `-1`), pure
+> `diagnostics::xrunReading(deviceOpen, raw)`; message-thread poll at 30 Hz, audio callback
+> untouched; UI: status strip **28 px** (was 22) `message | triad LAT·XRUN·CPU | compact meter`,
+> 1 px separators inset 8, `minMessageWidth=140`, narrow-window drop order (triad first, then
+> meter), tooltips ≤ 360 px EN/RU, export dims to 60 %, compact meter stereo L/R 2×6×16 or mono
+> `Mono`, `--` for 0 active/offline; 9 i18n keys `Diag_*` (EN ASCII, RU). **E8-3b** —
+> `src/ui/InputMeterPairs.h` (pure: active = `enabled + (track-bound || armed)` within
+> `activeChannelCount`, fallback to `enabledInputs()` when nothing in use; fixed hardware pairs
+> 1+2, 3+4, … with stable id `(h-1)/2`, both active → stereo L/R, one → mono, inactive hidden;
+> `pairCaption` `"15/16"`/`"14"`), `MeterPanel` IN on pairs via `session.peekInputMeter(slot)`
+> (stereo group + `L`/`R`, mono + `Mono`, 0/offline quiet `--`; MASTER/`MeterPanelSource::decide`/
+> `getPreferredWidth`/collapse/ballistics and legacy fallback unchanged; no new i18n keys). Merge
+> **`678374a`** (`feat/e8-3a-runtime-diagnostics` from `e319528`: `ab6ed79` + review fix `05aaa7b`;
+> 11 files, +1463/−8; review `changes requested` → `approve with comments`, no blockers/majors)
+> and merge **`6a80bec`** (`feat/e8-3b-input-meters` from `678374a`: `9949f5e`; 4 files,
+> +648/−51; review `approve with comments`, no blockers/majors). Gate 2 ASan (105): on `05aaa7b`
+> build 1477 s, `ctest` **12/12**, **538.47 s**; on `9949f5e` build 1473 s, `ctest` **12/12**,
+> **533.89 s** (unit 7.53 s, integration 476.21 s). Numbers: Mac fast-set 3/3; `--i18n` OK;
+> `add_test=12`; unit Mac 293 / 273 037, 105 293 / 273 050 (3a), 105 **296 / 273 162** (3b;
+> `input meters*` 3/112); `runtime diagnostics*` 8/8 (384); 105 integration targeted 1/15 and
+> `compact meters*,master meter*,runtime diagnostics*` 3/3 (88) (3a), 4/4 (95) + 5/5 (107) (3b);
+> targeted ASan unit 11/496, integration 4/95. Deviations: `--` instead of `—` and ` | ` instead
+> of ` · ` (ASCII guard), `worstCase` 9999.9/100/9999. **Phase 3 status: code delivered (3a/3b);
+> manual acceptance `MANUAL_TEST_EPIC8.md` `[3]` pending with the owner; live XRUN under load
+> unverified headless; no per-phase dmg.** Installed dmg `c167ee3d…`/`d0d09ea9…` does not contain
+> E8-3a/3b or R7; `main` HEAD `6a80bec`. Docs: `EPIC8_GAPS.md`, `MANUAL_TEST_EPIC8.md`,
+> `EPIC8_UX_SPEC.md`, `PLAN_STUDIO_LEVEL.md`, `HANDOFF_MIX_MASTERING.md` §7.38,
+> `HANDOFF_NEXT_SESSION.md`, `docs/README.md`, root `README.md`; changelog `[1.40.0]`.
+>
+> **Last updated (previous),** 2026-12-24 (**delivery note: Epic 9 R7 — mentor v1 (out-of-app) delivered; no
 > requirement text amended, no requirement IDs added — FR/NFR unchanged**): **R7-1** — `studio/mentor/context.json`
 > export (schema v1, read-only from `Session`/`StudioProject`, `persist=false`; `--open-project <dir>
 > --export-context [<file>]`, default `<root>/studio/mentor/context.json`; schema:
@@ -825,8 +863,8 @@
 > [§4.9](#49-recording-soak-parity--gate), [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned),
 > [§9](#9-roadmap-epics-09),
 > [`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) and [`docs/adr/`](adr/README.md).
-> Epic 8 (Arrangement UX) — in progress (E8-0.1 sync 2026-12-24: 1a/1b/2 + input package delivered,
-> phase 4 partial via R3-5; phases 3/5 plan ready, implementation pending) —
+> Epic 8 (Arrangement UX) — in progress (phase 3 sync 2026-12-25: 1a/1b/2 + input package +
+> phase 3 3a/3b delivered; phase 4 partial via R3-5; phase 5 plan ready, implementation pending) —
 > [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md)
 > **Owner:** raw-radio project owner
 > **Repository:** https://github.com/raw-radio/raw-radio-studio
@@ -3045,7 +3083,10 @@ preset management, transient region selection) are tracked in
 
 ### Epic 8 — Arrangement UX
 
-**Status: defined, not started.** This epic records the **owner-agreed** arrangement/UX
+**Status: in progress** — phases 1a, 1b, 2, the input-routing & recording-semantics package and
+phase 3 (3a/3b, code) are delivered; phase 4 is partial; phase 5 is not started (see the status
+note at the end of this section and [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md)). This epic records the
+**owner-agreed** arrangement/UX
 rework as a frozen, phase-ordered plan. It is an *interface/ergonomics* epic: it does not
 change the engine pins, the audio-core behaviour of Epics 1–5, or the licensing posture.
 Live per-phase status (delivered / open) lives in [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md); the
@@ -3063,7 +3104,7 @@ runtime health read-outs, a zoomable/snapping timeline, and loop/punch recording
 | **1a** | **Device panel → left collapsible sidebar column.** The device panel moves from its own top region into a left sidebar that holds **accordion sections: Device / Channels / Status** (resizable width; the collapse state is remembered across runs). Add a **manual mixer-collapse** button; the existing **auto-hide-the-mixer-by-window-height** behaviour is **retained as a fallback**. Track lanes: **minimum lane height 56 px** + **vertical scrolling** instead of the current compress-to-1–3 px behaviour, plus a global **lane-height preset (compact 56 / normal 72 / large 96)**. |
 | **1b** | **In-lane track controls**, at the left of each lane: **arm / mute / solo + input selector + mini level indicator**. Keyboard shortcuts for arm/record; **clicking the lane arms/disarms** (retained). |
 | **2** | **Waveform.** Live take drawn from `Engine::getRecordingThumbnailManager()->getThumbnailFor(file)` (the engine writes peaks on the audio thread — RT-safe); ordinary clips drawn via `te::SmartThumbnail`. The waveform is drawn **instead of** the current solid `brand::accent` fill (background dimmed, waveform in the brand colour). |
-| **3** | **Status-bar diagnostics**: latency (round-trip) + **xrun** + **CPU%**. Input meters show **only active channels, in L/R pairs** (today they are hard-wired to 2 channels). *(The «L/R pairs» shorthand predates the concert recorder; for the record/input view it is superseded by the per-channel meters of R2 — FR-CAP-17/23, FR-MET-5. L/R applies to track/master buses, Epic 9 R4.)* |
+| **3** | **Status-bar diagnostics**: latency (round-trip) + **xrun** + **CPU%**. Input meters show **only active channels, in L/R pairs** (today they are hard-wired to 2 channels). *(The «L/R pairs» shorthand predates the concert recorder; for the record/input view it is superseded by the per-channel meters of R2 — FR-CAP-17/23, FR-MET-5. L/R applies to track/master buses, Epic 9 R4.)* **Delivered in code 2026-12-25 (3a `678374a`, 3b `6a80bec`)**: 28 px status strip with LAT·XRUN·CPU triad + compact meter, `AudioEngine::getXRunCount()` (no Tracktion patch), `MeterPanel` IN on fixed hardware pairs; manual `[3]` pending. |
 | **4** | **Timeline**: **pixels-per-second zoom (4–400 px/s)** via Ctrl+wheel and buttons; **page auto-scroll only while playing**; **snap by seconds, off by default**, steps **0.1 / 0.25 / 1 s**. |
 | **5** | **Recording**: **loop-record first** (transport loop in/out + `record()`), **then punch-in/out** (same loop range + `edit->recordingPunchInOut = true`). **Pre-roll = the existing count-in** (FR-REC-10). |
 
@@ -3095,12 +3136,13 @@ punch/loop-record `[target]`; both are annotated in their gaps docs.
   multichannel metering is limited to active L/R pairs. Recorded in
   [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md) §«Design decisions».
 
-> **Epic 8 — in progress (E8-0.1 sync, 2026-12-24).** Phases 1a/1b/2 and the input-routing &
-> recording-semantics package are delivered; phase 4 is partially delivered via Epic 9 R3-5
-> (`d91b3b2`); phases 3 and 5 are not started — **plan ready, implementation pending**; live
-> status, plans and E8-0.1 defaults (XRUN `—/unavailable`, no Tracktion patch; compact metric +
-> `MeterPanel` pairs; loop gesture only in 6 px band; loop/punch model-driven only;
-> **no per-phase dmg**) — [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md) (E8-0.1), manual skeleton
+> **Epic 8 — in progress (phase 3 sync, 2026-12-25).** Phases 1a/1b/2 and the input-routing &
+> recording-semantics package are delivered; phase 3 (3a/3b) is delivered in code
+> (`678374a`/`6a80bec`; manual `[3]` pending); phase 4 is partially delivered via Epic 9 R3-5
+> (`d91b3b2`); phase 5 is not started — **plan ready, implementation pending**; live status, plans
+> and defaults (XRUN `--/unavailable`, no Tracktion patch; compact meter + `MeterPanel` pairs;
+> loop gesture only in 6 px band; loop/punch model-driven only; **no per-phase dmg**) —
+> [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md), manual checklist
 > [`docs/MANUAL_TEST_EPIC8.md`](docs/MANUAL_TEST_EPIC8.md). This entry freezes the scope, the
 > phase order, and the delivery/verification rules so the work is not re-litigated phase by
 > phase.
@@ -3568,6 +3610,72 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.40.0] — 2026-12-25 — Epic 8: phase 3 runtime diagnostics, 28 px status strip and active-channel meters
+
+- **Delivery note — no requirement text amended, no requirement IDs added.** Epic 8 phase 3 code
+  delivered (E8-3a + E8-3b; E8-3.1/3.2/3.3 partial, E8-3.4 tests); manual acceptance `[3]`
+  pending; no per-phase dmg.
+- **E8-3a — runtime diagnostics triad + 28 px status strip (merge `678374a`; branch
+  `feat/e8-3a-runtime-diagnostics` from `e319528`: `ab6ed79` + review fix `05aaa7b`; 11 files,
+  +1463/−8; new `src/ui/RuntimeDiagnostics.h`).** Pure model: CPU thresholds on the quantised
+  integer percent `<70 ok / 70–90 warn / >90 overload` (69.6→70 warn, 90.2→90 warn, 90.6→91
+  overload — value and colour from the same integer); XRUN `0 / 1–9 / ≥10` in a **2 s** activity
+  window (monotonic `getMillisecondCounterHiRes`, re-baseline off→on / counter decrease / device
+  change, overflow cap 9999); offline ≠ 0 (`--`); `xrunAvailable=false` → `--` (never a fake 0);
+  overload blink 1 Hz 50 %; LAT/CPU/XRUN formatting; `worstCaseState` 9999.9/100/9999. Engine:
+  `AudioEngine::getCpuUsagePercent()` (Tracktion `DeviceManager::getCpuUsage()`×100, clamp 0..100,
+  0 without device) and **`AudioEngine::getXRunCount()`** (`getCurrentAudioDevice()` → `isOpen()`
+  → `device->getXRunCount()`; JUCE public API, CoreAudio `getNumOverloads`/ALSA underrun+overrun,
+  **no Tracktion patch**; `<0`/no device → `-1`), pure `diagnostics::xrunReading(deviceOpen, raw)`;
+  message-thread poll at 30 Hz, `diagState` synced each tick, early-out by displayed-value change
+  (CPU int, latency tenth, xrun count/available, deviceOpen, activeChannels); audio callback
+  untouched. UI: status strip **28 px** (was 22) `message | triad LAT·XRUN·CPU | compact meter`,
+  1 px separators inset 8, `minMessageWidth=140`, narrow-window drop order (meter reserved first
+  from the right; triad dropped first, then meter), `statusLabel` = message zone (policy/sticky/
+  error-wins/hotkey gate Space/+/−/F untouched), `recordHudLabel` 18 px / action row unchanged;
+  triad/meter tooltips (shortened, composite ≤ 360 px EN/RU, work during export before
+  `anyExportBusy()`); export dims triad/bars/labels/trough to 60 %; overload blinks 1 Hz; compact
+  meter only active channels — stereo L/R 2×6×16, mono one bar `Mono`, 0 active/offline `--`;
+  `Session::peekInputMeter` + ballistics in `pumpMeters` (30 Hz); cached labels; `MeterPanel`/
+  `InputMeter`/`RecordHud` not reworked. i18n: 9 keys `Diag_Latency/Xrun/Cpu/Separator/
+  ValueUnavailable/Tooltip/OfflineTooltip/XrunUnavailableTooltip/MeterTooltip` (EN ASCII, RU;
+  `--` instead of `—` and ` | ` instead of ` · ` because of the ASCII guard).
+- **E8-3b — active input channels in stable L/R pairs (merge `6a80bec`; branch
+  `feat/e8-3b-input-meters` from `678374a`: `9949f5e`; 4 files, +648/−51; new
+  `src/ui/InputMeterPairs.h`).** Pure model: active = `enabled + (track-bound || armed)` within
+  `activeChannelCount`; fallback to `enabledInputs()` when the in-use set is empty (setup
+  metering); `0` → empty; fixed hardware pairs (1+2, 3+4, …; odd → L, even → R; `id=(h-1)/2`,
+  `slot = h-1` matching `InputLevels`/`peekInputMeter`); both active → stereo L/R, one → mono
+  (never half a pair), inactive hidden; stable ids/order (no flicker); `pairCaption`
+  `"15/16"`/`"14"`; `levels` peak/rms; XR18 14/15/16 → mono `14` + stereo `15/16`. UI:
+  `MeterPanel` IN mode on pairs — stereo: group with pair caption + `L`/`R` bars (`PairReadout`
+  via `session.peekInputMeter(slot)`), mono: caption `14` + `Mono` bar; 0/offline → quiet `--`;
+  `MASTER`/`MeterPanelSource::decide`/`getPreferredWidth`/collapse/ballistics unchanged; legacy
+  fallback (model without inputs) kept with device clamping; no new i18n keys
+  (`InputMeter_Mono`, `Diag_ValueUnavailable`). `InputMeter`/`MixerStripMeter`/status strip/
+  `MainComponent`/Sidebar untouched.
+- **Review:** 3a 1st round `changes requested` (M1 CPU level from raw float / stale `diagState`;
+  M2 XRUN not wired despite available `getXRunCount()`; minors m1–m10) → `05aaa7b` → delta
+  `approve with comments`; 3b `approve with comments` (no blockers/majors).
+- **Gate 2 ASan (105):** `05aaa7b` — build 1477 s, `ctest` **12/12**, **538.47 s**; `9949f5e` —
+  build 1473 s, `ctest` **12/12**, **533.89 s** (unit 7.53 s, integration 476.21 s). Numbers: Mac
+  fast-set 3/3; `--i18n` OK; `add_test=12`; unit Mac 293 / 273 037, 105 293 / 273 050 (3a),
+  **296 / 273 162** (3b; `input meters*` 3/112); `runtime diagnostics*` 8/8 (384); 105 integration
+  targeted 1/15 and `compact meters*,master meter*,runtime diagnostics*` 3/3 (88) (3a), 4/4 (95) +
+  5/5 (107) (3b); targeted ASan unit 11/496, integration 4/95.
+- **Risks / follow-ups (not blockers):** live XRUN on real dropouts unverified headless; 28 px /
+  tooltip / micro-meter visual manual; Tracktion CPU smoothed, not per-core; no per-phase dmg;
+  README wording; `inputSlotsForHardware` stale/test-only; `==` ignores peak/rms; fallback when
+  all disabled; pair rebuild at 30 Hz in MASTER/collapsed; out-of-range helper tests.
+- **Status:** Epic 8 phase 3 — code delivered; manual acceptance `MANUAL_TEST_EPIC8.md` `[3]`
+  pending with the owner; installed dmg `c167ee3d…`/`d0d09ea9…` does not contain E8-3a/3b or R7;
+  `main` HEAD `6a80bec`. Queue: phase 4 remainder (E8-4.1 follow-gate, E8-4.2a/b seconds-snap,
+  E8-4.3 zoom buttons/verification) → phase 5 (probe Tracktion loop/punch → loop-range/playback →
+  loop-record/punch-in/out) → final acceptance / optional dmg.
+- **Docs synced:** `EPIC8_GAPS.md`, `MANUAL_TEST_EPIC8.md`, `EPIC8_UX_SPEC.md`,
+  `PLAN_STUDIO_LEVEL.md`, `HANDOFF_MIX_MASTERING.md` §7.38/§1/§11, `HANDOFF_NEXT_SESSION.md`,
+  `docs/README.md`, root `README.md`.
 
 ### [1.39.0] — 2026-12-24 — Epic 9: R7 mentor v1 (context.json export, opencode skill/agent, verifier)
 

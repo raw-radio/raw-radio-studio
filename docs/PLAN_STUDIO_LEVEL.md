@@ -1,11 +1,20 @@
 # План: расширение студии до студийного уровня (P0, P0.5, P1–P5, включая новые требования владельца)
 
-> **Статус (2026-12-24, обновлено):** **R7 mentor v1 (out-of-app) — доставлено merge `338ca03`**
+> **Статус (2026-12-25, обновлено):** **Epic 8 фаза 3 (E8-3a + E8-3b) — код доставлен** (merge
+> **`678374a`**: `feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`, 11
+> файлов, +1463/−8, новый `src/ui/RuntimeDiagnostics.h`; merge **`6a80bec`**:
+> `feat/e8-3b-input-meters` от `678374a`: `9949f5e`, 4 файла, +648/−51, новый
+> `src/ui/InputMeterPairs.h`; ревью 3a `changes requested` → `approve with comments`, 3b
+> `approve with comments`; ASan на `05aaa7b` 12/12 `538.47 s` (сборка 1477 s), на `9949f5e`
+> 12/12 `533.89 s` (сборка 1473 s); unit 296 / 273 162; `STUDIO_SPEC.md` **1.40.0**; ручная
+> приёмка `MANUAL_TEST_EPIC8.md` `[3]` — pending у владельца; §7). **Очередь: Epic 8 фаза 4
+> (остаток: E8-4.1 follow-gate, E8-4.2a/b seconds-snap, E8-4.3 zoom buttons/сверка) → фаза 5
+> (probe Tracktion loop/punch → loop-range/playback → loop-record/punch-in/out) → финальная
+> приёмка / опц. dmg** (`EPIC8_GAPS.md`). Ранее — **R7 mentor v1 (out-of-app) — доставлено merge `338ca03`**
 > (`feat/r7-mentor` от `main` `2a525b6`: `5d190fd` + фикс `130db15`; `context.json` export +
 > `mentor/opencode/` skill/agent + verifier/5 acceptance; `STUDIO_SPEC.md` **1.39.0**; ручной
 > прогон acceptance с реальной моделью — pending, `MANUAL_TEST_AGENT.md`; §5.7); **in-app Assistant —
-> отдельным решением владельца (правка NG12)**. **Очередь: Epic 8 фаза 3 → фаза 4 (остаток) →
-> фаза 5** (`EPIC8_GAPS.md`). Ранее — **P0.5b (1/2/3) — локализация ошибок/сообщений движка на
+> отдельным решением владельца (правка NG12)**. Ранее — **P0.5b (1/2/3) — локализация ошибок/сообщений движка на
 > границе UI — доставлено** (merge `bcf2837` / `5c937d1` / `a922bbe`; архитектура (b), 395
 > `Engine_*`; `STUDIO_SPEC.md` **1.37.0**; ручная приёмка `MANUAL_TEST_I18N.md` §8 — pending у
 > владельца; §1.5b); ранее — **P5-3.1 mono-check measurement доставлено merge `3f0acce`**
@@ -19,7 +28,13 @@
 > FR-MM-17 / D34 — **P5-0 docs доставлено** (ADR 0006 Accepted, `MONO_CHECK.md`, `MANUAL_TEST_P5.md`);
 > **P5-3.1 mono-check measurement — доставлено merge `3f0acce`** (`--measure`/`measured`: 3 аддитивных
 > поля, движковый 2-канальный метр на свёрнутом моно); **P5-1/P5-2/P5-3.4/P5-4 pending**.
-> **Дата:** 2026-12-24 (обновлено: **R7 mentor v1 (out-of-app) — доставлено merge `338ca03`**
+> **Дата:** 2026-12-25 (обновлено: **Epic 8 фаза 3 (3a/3b) — код доставлен merge `678374a` /
+> `6a80bec`** (`feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`, 11
+> файлов, +1463/−8; `feat/e8-3b-input-meters` от `678374a`: `9949f5e`, 4 файла, +648/−51; ревью
+> 3a `changes requested` → `approve with comments`, 3b `approve with comments`; ASan на `05aaa7b`
+> 12/12 `538.47 s` (сборка 1477 s), на `9949f5e` 12/12 `533.89 s` (сборка 1473 s); unit 296 /
+> 273 162; ручная приёмка `MANUAL_TEST_EPIC8.md` `[3]` pending; `STUDIO_SPEC.md` **1.40.0**; §7).
+> Ранее: **R7 mentor v1 (out-of-app) — доставлено merge `338ca03`**
 > (`feat/r7-mentor` от `main` `2a525b6`: `5d190fd` + фикс ревью `130db15`; 17 файлов, +3 445/−4;
 > ревью `changes requested` → `approve with comments`; ASan-гейт на `130db15` 12/12 `539.44 s`
 > (сборка 1 637 s), targeted `mentor context*,concert session:*` 12/12 (310); unit **285 / 272 304**
@@ -1581,8 +1596,9 @@ verbatim-аргументами; EN-регресс; CLI/JSON/логи EN; изв
 > делать»); **P5-2 — локальный репо + сборка/тесты macOS (`543f279`)**; **P5-4 приёмка —
 > pending** (ручная приёмка `[5-1]`/`[5-2]`/`[5-3]` на новой сборке — у владельца). **R7 mentor v1
 > (out-of-app) — доставлено `338ca03`** (§5.7; ручной прогон acceptance с реальной моделью —
-> pending); **in-app Assistant — отдельным решением владельца (NG12)**. **Epic 8 — фаза 3 → фаза 4
-> (остаток) → фаза 5 в очереди, реализация pending** (`EPIC8_GAPS.md`).
+> pending); **in-app Assistant — отдельным решением владельца (NG12)**. **Epic 8 — фаза 3
+> (3a/3b) доставлена в коде (`678374a`/`6a80bec`), очередь — фаза 4 (остаток) → фаза 5
+> (реализация pending)** (`EPIC8_GAPS.md`).
 > **Ранее (2026-12-19):** backlog / planned
 > **Ранее (2026-12-19):** backlog / planned — после основных работ (P3, concert-prep, P2,
 > P4, P0.5b, пакет R). **Решение владельца 2026-12-19:** использовать **и внешние, и разрабатывать
@@ -1759,7 +1775,7 @@ CLI `check_mentor_context` Mac+105 rc 0; `--i18n` OK; `add_test=12`. **Follow-up
 | 8.6 | **concert-retake-collapse**: retake финализированного тейка (FR-CAP-29), сворачивание Inputs/Tracks (FR-MX-10) | **P1** (концерт 2026-12-19 вечера) | `main` `061a89e` (ветка `be13c87` от `f616862`) | M | **доставлено merge `061a89e`** (ревью `approve with comments` на `be13c87`, блокеров нет); гейт 2 на `be13c87`: Release 12/12 (`350.12 s`) + ASan 12/12 (`397.84 s`); локально fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test=12`; integration на 105: `concert retake*` 2/89, `Inputs/Tracks panel: manual collapse*` 1/13; **dmg/установка — DONE (devops 2026-12-19):** dmg `134cceae…`, бинарь `4ce12769…`, installed — awaiting owner acceptance; чек-лист `MANUAL_TEST_CONCERT_PREP.md` §3a; open follow-ups — `EPIC9_GAPS.md` §5.4x |
 | 1 | **Recorder reliability hotfix**: prealloc delta (FR-CAP-30) + stopped-channel guard (FR-CAP-31) | **P0** (после концерта 19–20.12.2026, **до P2**) | main `2fa9068` (инцидент 2026-12-19) | M | **доставлено merge `5bec73a`; установлено devops 2026-12-20** (`d1a2588` + фикс `6de3bc3`; дельта-ревью `approve with comments` на `6de3bc3`, блокеров/мажоров нет); гейт 2 на `6de3bc3`: Release 12/12 (`352.61 s`) + ASan 12/12 (`401.86 s`); локально unit 227 / 83 921, channel-lock 108/108, panel 29/29, Mac fast-set 3/3, `--i18n` OK, `add_test=12`; **dmg/установка — DONE (devops, 2026-12-20): dmg `76a148de…`, бинарь `f1a69853…`**; факты — `EPIC9_GAPS.md` §5.4y, план — §2b; приёмка — `MANUAL_TEST_CONCERT_PREP.md` §6 |
 | 9 | **P5** стерео-спред/ширина (Haas/doubler/widener) + внешние/свои плагины | после P4/P0.5b | P3-1/P3-2 (есть), P2-2 (пер-секционно — позже), FR-MM-15 | L/XL | **P5-3.1 mono-check measurement — доставлено merge `3f0acce`** (ветка `feat/p5-3-mono-check` от `main` `45054a5`: `51962f8` + `3284b4c`; 8 файлов, +362/−1; новый `src/studio/MonoSum.h`; ревью `approve with comments` на `3284b4c`; ASan на `3284b4c` 12/12 `527.53 s`, targeted 41/5 376; unit 272 / 193 325; `STUDIO_SPEC.md` 1.36.0) — `monoSumIntegratedLufs`/`monoSumTruePeakDb`/`deltaStereoMonoLu` в `--measure` и `.report.json` `measured` (движковый 2-канальный метр на свёрнутом моно, dual-mono; UI-контрола нет); ранее **P5-0 docs доставлено (docs-only):** ADR 0006 Accepted, `MONO_CHECK.md`, `MANUAL_TEST_P5.md`, `STUDIO_SPEC.md` 1.35.0; **next P5-1 on-site + P5-3.4 (гайд/примеры) → P5-2**; P5-4 приёмка pending; решение владельца 2026-12-19 (D34, FR-MM-17, NG9 уточнён) |
-| 10 | **Epic 8** — Arrangement UX (остаток) | после R7-1 | `EPIC8_GAPS.md` E8-0.1 | M/L | **План готов, реализация pending**: 1a/1b/2 + input routing & recording semantics — delivered (`3c710cc`/`a0b4dfd`/`d0359a4`; `871e6c1`…`f1a3180`); фаза 4 — partial (R3-5 `d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`; остаток — seconds-snap off/0.1/0.25/1 + сетка/индикатор, follow только при воспроизведении/записи, `[-][Fit][+]`, сверка диапазона); фазы 3 (LAT/XRUN/CPU + пары L/R; XRUN `—/unavailable`, без патча Tracktion) и 5 (loop-range/loop-record/punch-in/out; model-driven, concert/legacy — отказ) — не начаты; per-phase dmg не делать; чек-лист `MANUAL_TEST_EPIC8.md` |
+| 10 | **Epic 8** — Arrangement UX (остаток) | после R7-1 | `EPIC8_GAPS.md` | M/L | **1a/1b/2 + input routing & recording semantics — delivered** (`3c710cc`/`a0b4dfd`/`d0359a4`; `871e6c1`…`f1a3180`); **фаза 3 (3a/3b) — код доставлен** merge **`678374a`** (`feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; 11 файлов, +1463/−8; новый `src/ui/RuntimeDiagnostics.h`; триада LAT/XRUN/CPU + статус-строка 28 px + компактный метр; `AudioEngine::getCpuUsagePercent()`/`getXRunCount()` без патча Tracktion) и merge **`6a80bec`** (`feat/e8-3b-input-meters` от `678374a`: `9949f5e`; 4 файла, +648/−51; новый `src/ui/InputMeterPairs.h`; `MeterPanel` IN на фиксированных аппаратных парах); ревью 3a `changes requested` → `approve with comments`, 3b `approve with comments`; ASan на `05aaa7b` 12/12 `538.47 s` (сборка 1477 s), на `9949f5e` 12/12 `533.89 s` (сборка 1473 s); unit 296 / 273 162 (`input meters*` 3/112), `runtime diagnostics*` 8/8 (384); ручная приёмка `MANUAL_TEST_EPIC8.md` `[3]` — pending у владельца; фаза 4 — partial (R3-5 `d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`; остаток — **E8-4.1** follow-gate, **E8-4.2a/b** seconds-snap off/0.1/0.25/1 + сетка/индикатор, **E8-4.3** `[-][Fit][+]`/сверка диапазона); фаза 5 (loop-range/loop-record/punch-in/out; model-driven, concert/legacy — отказ) — не начата; per-phase dmg не делать; чек-лист `MANUAL_TEST_EPIC8.md`; `STUDIO_SPEC.md` 1.40.0 |
 | 11 | **R7 — mentor (opencode agent)** | после P5 | `EPIC9_GAPS.md` §5.7 | M | **Доставлено merge `338ca03`** (`feat/r7-mentor` от `main` `2a525b6`: `5d190fd` + фикс `130db15`; 17 файлов, +3 445/−4; ревью `changes requested` → `approve with comments`; ASan на `130db15` 12/12 `539.44 s`, targeted `mentor context*,concert session:*` 12/12 (310); unit 285 / 272 304, targeted 4/235, `test_verifier.py` 21 tests OK; `STUDIO_SPEC.md` 1.39.0) — R7-1 `context.json` v1 export (`--open-project <dir> --export-context [<file>]`, read-only, compile-time guide sha), R7-2 `mentor/opencode/` skill + read-only agent, R7-3 verifier + 5 acceptance cases (A1–A5, **ручной прогон с реальной моделью pending**, `MANUAL_TEST_AGENT.md`); in-app Assistant — отдельным решением (NG12); `JUCE_USE_CURL=0`; на 105 `qwen2.5vl:7b` без tool-calling — модель выбирает владелец; follow-up'ы — §5.7 |
 
 **Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); P0.5 (EN/RU) — отдельный малый
