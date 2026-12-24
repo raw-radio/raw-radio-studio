@@ -1,6 +1,12 @@
 # План: расширение студии до студийного уровня (P0, P0.5, P1–P5, включая новые требования владельца)
 
-> **Статус:** план; **кода/тестов/коммитов нет** — этот документ фиксирует пакеты, порядок,
+> **Статус (2026-12-24):** **P0.5b (1/2/3) — локализация ошибок/сообщений движка на границе UI —
+> доставлено** (merge `bcf2837` / `5c937d1` / `a922bbe`; архитектура (b), 395 `Engine_*`; `STUDIO_SPEC.md`
+> **1.37.0**; ручная приёмка `MANUAL_TEST_I18N.md` §8 — pending у владельца; §1.5b); ранее —
+> **P5-3.1 mono-check measurement доставлено merge `3f0acce`** (`STUDIO_SPEC.md` 1.36.0; §5.5);
+> **P5-1/P5-2/P5-3.4/P5-4 pending**.
+>
+> **Статус плана:** план; **кода/тестов/коммитов нет** — этот документ фиксирует пакеты, порядок,
 > API, тесты и критерии приёмки. Требования с новыми ID в `STUDIO_SPEC.md` присвоены этим
 > docs-пакетом (1.18.0): **FR-CAP-28** (Open, concert-prep), **FR-MX-9** (фейдеры 0.1 дБ,
 > concert-prep), **FR-MM-17** (стерео-спред/ширина + свои плагины, P5), уточнения NG9/FR-MM-2/
@@ -8,7 +14,14 @@
 > FR-MM-17 / D34 — **P5-0 docs доставлено** (ADR 0006 Accepted, `MONO_CHECK.md`, `MANUAL_TEST_P5.md`);
 > **P5-3.1 mono-check measurement — доставлено merge `3f0acce`** (`--measure`/`measured`: 3 аддитивных
 > поля, движковый 2-канальный метр на свёрнутом моно); **P5-1/P5-2/P5-3.4/P5-4 pending**.
-> **Дата:** 2026-12-24 (обновлено: **P5-3.1 mono-check measurement — доставлено merge `3f0acce`**
+> **Дата:** 2026-12-24 (обновлено: **P0.5b — локализация ошибок движка доставлена merge `bcf2837`/
+> `5c937d1`/`a922bbe`** (ветки `feat/p0-5b-engine-i18n`/`-coverage`/`-rest`: `17c2f65` → `bcf2837`;
+> `8434a64` → `5c937d1`, 17 файлов, +1 202/−85; `e78bde0` + фикс `2af7021` → `a922bbe`, 14 файлов,
+> +1 354/−29; ревью `approve with comments` на каждом; ASan на `17c2f65` 12/12 `526.00 s`, на
+> `8434a64` 12/12 `526.64 s`, на `2af7021` 12/12 `531.32 s`; unit **282 / 272 100**; integration
+> `engine status i18n` 1/1 (98); targeted 63/63 (2 543); Mac fast-set 3/3; `--i18n` OK;
+> `add_test=12`; `STUDIO_SPEC.md` **1.37.0**; §1.5b); ранее: **P5-3.1 mono-check measurement —
+> доставлено merge `3f0acce`**
 > (ветка `feat/p5-3-mono-check` от `main` `45054a5`: `51962f8` + `3284b4c`; 8 файлов, +362/−1; новый
 > `src/studio/MonoSum.h`; ревью `approve with comments` на `3284b4c` (F1 — док-синк `MONO_CHECK.md`,
 > m1/m2 — follow-up); ASan-гейт на `3284b4c` 12/12 `527.53 s` (сборка 1 366 s), targeted
@@ -313,9 +326,9 @@ v1 работают как раньше. **Оценка:** S. **Зависимо
 ## 1.5. Пакет P0.5 — локализация UI (EN/RU)
 
 > **Статус:** **доставлено (2026-12-18, merge `c8c35b7`; коммиты `9a3dea4`, `5716431`)** — статус
-> доставки, гейты, числа тестов, ограничения (P0.5b) и остаточные миноры ревью —
-> `EPIC9_GAPS.md` §5.4r, `HANDOFF_MIX_MASTERING.md` §1/§7.9; ручной чек-лист —
-> `MANUAL_TEST_I18N.md`. Дизайн ниже — проектный план (реализация ему соответствует: каталог
+> доставки, гейты, числа тестов, ограничения (P0.5b — отдельный пакет, см. **§1.5b**, доставлен
+> 2026-12-24) и остаточные миноры ревью — `EPIC9_GAPS.md` §5.4r, `HANDOFF_MIX_MASTERING.md`
+> §1/§7.9; ручной чек-лист — `MANUAL_TEST_I18N.md`. Дизайн ниже — проектный план (реализация ему соответствует: каталог
 > `TextKey`/`RRS_UI_TEXT_KEYS` — 713 ключей, `UiLanguage.h`, `UiText.{h,cpp}`,
 > `UiTranslationsRu.cpp`, `ui.language`, селектор в Settings + prompt о перезапуске). Идёт
 > **сразу после P0 и до P1/P3**; только EN/RU. Новые FR-ID не присваиваются без отдельного пакета
@@ -324,7 +337,8 @@ v1 работают как раньше. **Оценка:** S. **Зависимо
 **Цель.** Сделать все user-facing строки GUI переводимыми и добавить русскую локаль (EN/RU) без
 изменения поведения и существующих EN-строк: EN дословно равен текущим строкам (старые тесты и
 скриншоты не ломаются), RU — полный перевод строк `src/ui/**` и чистых моделей; выбор языка — в
-настройках приложения. Ошибки движка (`src/studio`) остаются EN до **P0.5b** (после P1-2).
+настройках приложения. Ошибки движка (`src/studio`) остаются канонически EN; их перевод в RU-UI —
+**P0.5b** (§1.5b, доставлено 2026-12-24: локализация на границе отображения через `Engine_*`).
 
 **Инварианты (не переоткрывать):**
 - **Все user-facing GUI-строки — через каталог** (`TextKey`/`tr`/`uiText`); пользовательских
@@ -412,6 +426,77 @@ EN дословно = текущий UI; RU-строки укладываютс�
 **Оценка:** L/XL (резать на P0.5-1/2/3/4/5). **Зависимости:** P0 (окна/строки FX/Markup
 стабилизированы); новые строки P1–P4 — сразу через каталог. **8 сцен/релиз:** только строки UI и
 app setting `ui.language`; сцены, рецепты, рендеры и `raw/` не затрагиваются.
+
+---
+
+> **Примечание (2026-12-24):** P0.5b вынесен в отдельный подраздел **§1.5b** ниже.
+
+## 1.5b. Пакет P0.5b — локализация ошибок/сообщений движка (архитектура (b))
+
+> **Статус:** **доставлено в коде (2026-12-24; merge `bcf2837` / `5c937d1` / `a922bbe`)** —
+> P0.5b-1 (`17c2f65` → `bcf2837`), P0.5b-2 (`8434a64` → `5c937d1`; 17 файлов, +1 202/−85),
+> P0.5b-3 (`e78bde0` + фикс ревью `2af7021` → `a922bbe`; 14 файлов, +1 354/−29); ревью
+> `code-reviewer` — `approve with comments` на каждом; ASan-гейты (105, инкрементально):
+> `17c2f65` 12/12 `526.00 s` (сборка 1 394 s), `8434a64` 12/12 `526.64 s` (сборка 1 386 s),
+> `2af7021` 12/12 `531.32 s` (сборка 1 403 s); unit **282 / 272 100**, integration `engine status
+> i18n` 1/1 (98), targeted 63/63 (2 543), Mac fast-set 3/3, `--i18n` OK, `add_test=12`;
+> `STUDIO_SPEC.md` **1.37.0** (delivery note; FR/NFR не менялись). Ручная приёмка —
+> [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md) §8 — **pending у владельца** (нужна сборка из
+> `main` `a922bbe`+; установленная `f52f156` не меняется; новая dmg — решение владельца).
+> Статус и follow-up'ы — `EPIC9_GAPS.md` §5.4z11, `HANDOFF_MIX_MASTERING.md` §7.34.
+
+**Архитектура (b): движок EN, перевод на границе UI, fallback EN.** `src/studio/**` остаётся
+канонически английским (`Session::getLastError()`, out-`error`, списки warnings; ~706 существующих
+EN-проверок не ломаются); CLI, `RenderReport` JSON, логи/диагностика, undo-имена и сырые тексты
+Tracktion/JUCE/ALSA/плагинов **не переводятся**. UI переводит при отображении через
+`src/ui/EngineStatusText.{h,cpp}` (`localizeEngineMessage`/`localizeEngineMessages`/
+`sessionStatusText`; inline `sessionStatusText(Session)` в `SessionStatusText.h`,
+`sessionRefusalText` — алиас, `isConcertChannelLockRefusal` по EN) по ключам `Engine_*` в
+существующем каталоге `UiText`: `RRS_ENGINE_TEXT_KEYS` первым в `RRS_UI_TEXT_KEYS`, EN-таблица =
+дословно строки движка (канон), RU — в `UiTranslationsRu.cpp`, EN-режим — no-op, неизвестное —
+fallback EN, идемпотентность. **395 `Engine_*`** (13 пилот P0.5b-1 + 177 P0.5b-2 + 205 P0.5b-3;
+всего `RRS_UI_TEXT_KEYS` 1 347): Session guards/inputs/MIDI/clips/submix/cue/insert/presets/
+warnings, A/B, mastering, automation, export/render (`WavExport`/`StemsExport`/`RegionExport`/
+`RenderReport`/region scenes + `Cancelled` → «Отменено» классификацией по EN), plugins/FX,
+trim-шаблоны, Device (`AudioEngine`/`DeviceError.h` + `DevicePanel`), `ConcertRecordDialog`,
+`MixRecipe` ~55 частых причин + where-путь verbatim, `PluginSettingsTransfer`, `StudioProject`
+(ошибки + 15 warnings), `AudioImport`, `ConcertRecordSetup`, `ConcertRecording` UI-warnings,
+`InputTrackModel`/`InputGrouping`, A/B measure, WAV export. Проводка: `MainComponent`, `FxPanel`,
+`MarkerListPanel`, `MixerPanel`, `InputsTracksPanel`, `PluginBrowser`, `RoutingPanel`,
+`AbReferenceUiModel`, `MasteringSettingsDialog`, `MixFileModel.h`, `PluginTransferUiModel.h`.
+Классификаторы сравнивают EN до локализации; `lastError`/out-`error`/отчёт/CLI/логи — EN.
+
+**Правила границы:** шаблоны `{...}`; аргументы (имена, пути, paramID, числа, JSON-пути) —
+verbatim; рекурсивно локализуются только `{error}`/`{reason}` (глубина ≤ 3); префиксы
+`warning: `/`error: ` → `предупреждение: `/`ошибка: `; `where: reason` — префикс до последнего
+`": "` verbatim, известная причина — по-русски; гард идемпотентности — where-префикс с
+кириллицей не трогается. **Словарь аргументов** `localizeEngineArgument`/`russianEngineArgument`:
+`{parameter}`/`{label}` volume/pan → «громкость»/«панорама»; `{action}` (23/23 фраз
+`rejectAbMeasurementMutation`); `{owner}` (`track …` → «трек …»); `{inputs}` (`N input(s)` →
+«N вх»); `{limit}` (`of N min`/`reserving N min`, включая 1..9 мин — исправлено `2af7021`);
+`{scope}` (`track N`→«трек N», `bus "X"`→«шина "X"», `clip "X" on track N`→«клип "X" на треке N»,
+`master`→«мастер»); неизвестное — verbatim. RU-строки — через `fromUTF8`; нейтральная
+формулировка `Engine_NotEnoughDiskForTake` «({n} кан.)»; `applyPlaceholders` — single-pass;
+`tools/check_ui_ascii.py` раскрывает вложенные key-макросы; `EngineStatusText.cpp` в CMake
+app/unit/integration (`add_test=12`).
+
+**Не переводятся (by design):** CLI (`main.cpp`), JSON-отчёт (`measureError`/`warnings`/
+`ok:false`), логи/диагностика, undo-имена, Tracktion/JUCE/ALSA/плагинные сырые тексты,
+технические коды/пути/имена; не все ~190 причин `MixRecipe` (частые фрагменты + where-путь
+verbatim; непокрытые/составные с ` (skipped)` — fallback EN); `rollback incomplete:`/`unknown
+restore error`; лог-строки рекордера/составное xrun-warning; where-префикс с кириллицей.
+Язык — без live-switch (как P0.5); без падежей/плюрализации (нейтральные формулировки). Новые
+сообщения движка → дописывать ключ `Engine_*` в каталог (иначе fallback EN).
+
+**Остаток / follow-up'ы (не блокеры):** m3 — заменить character-heuristic гард явным флагом «уже
+локализовано»; m5 — кэш/индекс разобранных шаблонов (395 ключей / 164 шаблона; сейчас
+message-thread, не в `paint`); вынести канонические EN-строки движка в константы + авто-сверка
+каталога (drift); словарь для новых `{action}`/`{limit}`/`{inputs}` (неизвестные — verbatim);
+добрать оставшиеся recipe-причины/составные `(skipped)`; Device/HUD/ConcertRecordDialog RU-визуал
+вручную; старые RU-термины («армить/тейк») — опционально.
+
+**Приёмка:** [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md) §8 (RU-UI: русские ошибки движка с
+verbatim-аргументами; EN-регресс; CLI/JSON/логи EN; известные fallback'и).
 
 ---
 
@@ -1540,7 +1625,7 @@ mono-safe).
 | Окна приложения: перетаскивание за заголовок, ресайз, persist позиции (FX, Markup, опц. PluginBrowser/Routing) | **P0-2** |
 | Persist «Scenes follow regions» + восстановление (применить сцену активного региона) | **P0-3** |
 | Локализация UI EN/RU (каталог `TextKey`/`tr`, RU-таблица, `ui.language`, allowlist `check_ui_ascii`) | **P0.5** (доставлено `c8c35b7`) |
-| Ошибки/сообщения движка `src/studio` (EN до P0.5b) | **P0.5b** (после P1-2) |
+| Ошибки/сообщения движка `src/studio` (движок EN; перевод на границе UI) | **P0.5b** (доставлено `bcf2837`/`5c937d1`/`a922bbe`; §1.5b; остаток — follow-up'ы §1.5b) |
 | `remapConcertClipsToCanonical` сохраняет split/duplicate/offset/clipId/клип-плагины/pan; `--verify` multi-clip+return | P1-1 |
 | WavExport append-баг (RIFF дописывается в непустой WAV) | P1-1 |
 | Клип-эдиты (gain/pan/offset/pitch) API + `clipEdits[]` v3 | P1-1, P1-2 |
@@ -1577,6 +1662,7 @@ mono-safe).
 | 1 | P0-2 окна (FX+Markup) | P0 | P0-1 | L | раздвинуть окно → увидеть плагин целиком (P0-1 `fit`) |
 | 1 | P0-3 persist scenes toggle | P0 | — | S | независимо, можно параллельно |
 | 1.5 | P0.5 локализация UI (EN/RU) | P0/P1 | P0 | L/XL | **доставлено `c8c35b7`** (2026-12-18); EN дословно = текущие строки; P0.5-1…5; миноры — HANDOFF §7.9 |
+| 1.6 | P0.5b локализация ошибок/сообщений движка (архитектура (b): `EngineStatusText`, `Engine_*` 395) | P0/P1 | P0.5, P1-2 | L (3 пакета) | **доставлено `bcf2837` / `5c937d1` / `a922bbe`** (2026-12-24): 13 + 177 + 205 `Engine_*`, RU-словарь аргументов, `where: reason`, guard идемпотентности; ревью `approve with comments`; ASan 12/12 на `17c2f65`/`8434a64`/`2af7021`; unit 282 / 272 100, integration `engine status i18n` 1/1 (98); ручная приёмка `MANUAL_TEST_I18N.md` §8 — pending; остаток — follow-up'ы §1.5b; §5.4z11 |
 | 2 | P1-1 multi-clip/verify/WavExport/clip API | P1 | — | L | **доставлено `e12d9f2`** (2026-12-18); фундамент данных; независим от окон |
 | 3 | P1-2 MixRecipe v3 | P1 | P1-1 (clip API) | M | **доставлено `e12d9f2`**; контракт для P1-3…P1-5, P2 |
 | 4 | P1-3 точные сцены + persist=false | P1 | P1-2 | XL | **доставлено `e12d9f2`**; ядро «плагины посценно»; резать на a/b |
@@ -1722,8 +1808,9 @@ dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.t
   `src/ui/EffectGuidance.h`, `src/ui/FxWindowModel.h`, панели `src/ui/` (`FxPanel`, `MarkerList*`,
   `MainComponent`, `InputsTracksPanel`, `PluginBrowser`, `RoutingPanel`, `MixerPanel`,
   `DevicePanel`, `PianoRoll`, `Timeline`, `Meter`, `Sidebar`, `CompactMeters`,
-  `ConcertRecordDialog`), `tools/check_ui_ascii.py`, `MANUAL_TEST_I18N.md` (план);
-  ошибки `src/studio` — P0.5b после P1-2.
+  `ConcertRecordDialog`), `tools/check_ui_ascii.py`, `MANUAL_TEST_I18N.md`;
+  ошибки `src/studio` — **P0.5b** (§1.5b: `src/ui/EngineStatusText.{h,cpp}`,
+  `src/ui/SessionStatusText.h`, `Engine_*` в `UiText.h`/`UiText.cpp`/`UiTranslationsRu.cpp`).
 - Код: `src/ui/FxPanel.{h,cpp}`, `src/ui/FxWindowModel.h`, `src/ui/MainComponent.{h,cpp}`,
   `src/ui/MarkerListPanel.{h,cpp}`, `src/studio/RegionSceneController.{h,cpp}`,
   `src/studio/RegionExport.{h,cpp}`, `src/studio/Session.{h,cpp}`, `src/studio/MixRecipe.h`,

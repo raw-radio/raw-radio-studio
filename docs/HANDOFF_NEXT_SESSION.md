@@ -2,18 +2,38 @@
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.33, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z10`, `§5.6`);
-план — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §2, §2b, §4, §3, §5); канон
-требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.36.0**; **P5-3.1 mono-check measurement —
-`3f0acce`**; P5-0 docs — ADR 0006 Accepted, `MONO_CHECK.md`, `MANUAL_TEST_P5.md`; P2-1 1a
-`f95bbd2` — 1d `f52f156`, **1e `fdf16e6`**, P2-2a `a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`,
-P2-2d `4735bd4`, P2-2 dedup `0c91e0c`, P4-1 `efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b
-`bf40b03`, P4-3c `922a110`, P4-4 `804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`;
-FR-MM-15 — partial, кандидаты `PLUGIN_SET.md` §4 по докам/пакетам, on-site pending;
-FR-MM-17 — **partial** (моно-измерение доставлено `3f0acce`; P5-1 on-site внешний плагин /
-P5-2 свой плагин / P5-3.4 гайд-примеры pending); **P5-1/P5-2/P5-3.4/P5-4 pending**).
+§7.7–§7.34, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`, `§5.6`);
+план — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5); канон
+требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.37.0**; **P0.5b engine error localisation
+— `bcf2837`/`5c937d1`/`a922bbe`**; ранее — P5-3.1 mono-check measurement `3f0acce`; P5-0 docs
+— ADR 0006 Accepted, `MONO_CHECK.md`, `MANUAL_TEST_P5.md`; P2-1 1a `f95bbd2` — 1d `f52f156`,
+**1e `fdf16e6`**, P2-2a `a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2
+dedup `0c91e0c`, P4-1 `efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c
+`922a110`, P4-4 `804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`; FR-MM-15 — partial,
+кандидаты `PLUGIN_SET.md` §4 по докам/пакетам + on-site identity на 105 подтверждены (state/
+рендер/mono — pending); FR-MM-17 — **partial** (моно-измерение доставлено `3f0acce`; P5-1
+on-site внешний плагин / P5-2 свой плагин / P5-3.4 гайд-примеры pending);
+**P5-1/P5-2/P5-3.4/P5-4 pending**).
 
-## 0. Снимок 2026-12-24 — P5-3.1 mono-check measurement доставлено (FR-MM-17, NG9); P5-1/P5-2/P5-3.4 pending
+## 0. Снимок 2026-12-24 (обновлён) — P0.5b локализация ошибок/сообщений движка доставлена (bcf2837/5c937d1/a922bbe); P0.5b/P2/P4/P5-приёмка pending
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `a922bbe`** — `merge: P0.5b-3 engine error localisation — residual coverage, argument dictionary and device/open/recipe/concert surfaces` (`--no-ff --signoff`; ветка `feat/p0-5b-engine-rest` от `5c937d1`: `e78bde0` + фикс ревью `2af7021`; 14 файлов, +1 354/−29) + текущий docs-коммит (локальный, не запушен). Ранее: **`bcf2837`** (P0.5b-1; `feat/p0-5b-engine-i18n` от `main` `1dc1682`: `17c2f65`), **`5c937d1`** (P0.5b-2; `feat/p0-5b-engine-coverage` от `bcf2837`: `8434a64`; 17 файлов, +1 202/−85), `3f0acce` (P5-3.1), `45054a5` (P5-0 docs), `fdf16e6` (P2-1e), `804fac8` (P4-4) |
+| Ревью P0.5b | `code-reviewer`: **`approve with comments`** на каждом пакете (P0.5b-1 m1–m5; P0.5b-2; P0.5b-3 m1 `{limit}` баг, m2 `{scope}`, m3 guard, m4 грамматика, m5 кэш, m6 тесты). `2af7021` закрыл m1/m2/m4/m6; **m3 (явный флаг «уже локализовано»), m5 (кэш/индекс шаблонов)** — follow-up; drift-константы и словарь новых аргументов — follow-up |
+| Гейт 2 (ASan) | ASan на `17c2f65` (105, инкрементально): сборка 1 394 s, `ctest` **12/12**, **526.00 s**; на `8434a64`: сборка 1 386 s, `ctest` **12/12**, **526.64 s** (targeted ASan `ui engine text*,ui text*` 16/98 062; `engine status i18n*,automation:*` 43/2 329); на `2af7021`: сборка 1 403 s, `ctest` **12/12**, **531.32 s** (integration 476.40 s; targeted ASan `ui engine text*,ui text*` 17/17 (141 422), integration `engine status i18n*` 1/1 (98)) |
+| Числа | Release (105): unit **282 / 272 100**; integration `engine status i18n: UI surfaces localise engine errors under RU and stay canonical under EN` **1/1 (98)**; targeted **63/63 (2 543)** после `2af7021` (на `e78bde0` 172/172 / 11 230); Mac fast-set 3/3; `--i18n` OK; `add_test=12`; `grep -c add_test CMakeLists.txt` = 12 |
+| Что вошло (архитектура (b)) | Движок `src/studio/**` остаётся канонически **EN** (`lastError`/out-`error`/warnings; ~706 EN-проверок зелёные); UI переводит при отображении через **`src/ui/EngineStatusText.{h,cpp}`** (`localizeEngineMessage`/`localizeEngineMessages`/`sessionStatusText`; inline `sessionStatusText(Session)` в `SessionStatusText.h`, `sessionRefusalText` алиас, `isConcertChannelLockRefusal` по EN, `Concert_ChannelLockedStatus` сохранён) по **395 `Engine_*`** в каталоге `UiText` (`RRS_ENGINE_TEXT_KEYS` первым в `RRS_UI_TEXT_KEYS`; всего `RRS_UI_TEXT_KEYS` **1 347** = 952 + 395; EN-таблица = дословно строки движка, RU — `UiTranslationsRu.cpp`, fallback EN, EN-режим no-op, идемпотентность). Пакеты: 1 — инфраструктура + 13 пилотных `Engine_*`, `applyPlaceholders` single-pass, `check_ui_ascii.py` раскрывает вложенные key-макросы, `EngineStatusText.cpp` в CMake app/unit/integration, 7 unit-тестов; 2 — +177 `Engine_*` (190): Session guards/inputs/MIDI/clips/submix/cue/insert/presets/warnings, A/B, mastering, automation, export/render (`Cancelled` → «Отменено» классификацией по EN), plugins/FX + проводка `MainComponent`, `FxPanel`, `MarkerListPanel`, `MixerPanel`, `InputsTracksPanel`, `PluginBrowser`, `RoutingPanel`, `AbReferenceUiModel`, `MasteringSettingsDialog`, `MixFileModel.h`, `PluginTransferUiModel.h`; 3 — +205 `Engine_*` (395): trim-шаблоны, `No mix scene for this region.`, `No input assigned…`/`No input device is open…`/`Arm a track before recording.`, `RenderReport`/`WavExport`/`Stems` (`Could not remove the new destination file: {path}`/`Backup is missing: {path}`/…), `\n`-шаблоны, `Engine_CouldNotStartOfflineRender`, Device (`AudioEngine`/`DeviceError.h` + `DevicePanel`), `ConcertRecordDialog`, `MixRecipe` ~55 частых причин + where-путь verbatim, `PluginSettingsTransfer`, `StudioProject` (ошибки + 15 warnings), `AudioImport`, `ConcertRecordSetup`, `ConcertRecording` UI-warnings, `InputTrackModel`/`InputGrouping`, A/B measure, WAV export; RU-словарь аргументов `localizeEngineArgument`/`russianEngineArgument` (`{parameter}`/`{label}` volume/pan → «громкость»/«панорама», `{action}` 23/23, `{owner}` `track …`→«трек …», `{inputs}` `N input(s)`→«N вх», `{limit}` вкл. 1..9 мин, `{scope}` `track N`/`bus "X"`/`clip "X" on track N`/`master`), where-гард идемпотентности (prefix с кириллицей не трогается), префиксы `warning:`/`error:` → «предупреждение:»/«ошибка:», рекурсия только `{error}`/`{reason}` (глубина ≤ 3), `Engine_NotEnoughDiskForTake` «({n} кан.)», RU через `fromUTF8` |
+| Что остаётся EN | CLI (`main.cpp`), JSON-отчёт (`RenderReport` `measureError`/`warnings`/`ok:false`), логи/диагностика, undo-имена, сырые тексты Tracktion/JUCE/ALSA/плагинов, технические коды/пути/имена; не все ~190 причин `MixRecipe` (непокрытые/составные с ` (skipped)` — fallback EN); `rollback incomplete:`/`unknown restore error`; лог-строки рекордера/составное xrun-warning; where-префикс с кириллицей; live-switch языка нет (как P0.5); падежей/плюрализации нет |
+| Статусы/спека | `STUDIO_SPEC.md` **1.37.0** (delivery note P0.5b, FR/NFR не менялись, changelog `[1.37.0]`); `PLAN_STUDIO_LEVEL.md` §1.5/§1.5b/§6/§7 (строка 1.6); `EPIC9_GAPS.md` §5.4z11 (+§5.4r обновлён); `MANUAL_TEST_I18N.md` §8 (P0.5b чек-лист); `USAGE_RU.md`/`USAGE.md` §16; `HANDOFF_MIX_MASTERING.md` §7.34/§1/§11; `docs/README.md`; `PLUGIN_SET.md` §4 (on-site identity на 105, 2026-12-24: `Robin Gareus | x42-dpl - Digital Peak Limiter Mono | LV2`, `... Stereo | LV2`, `LSP LV2 | LSP Limiter Mono | LV2`, `... Stereo | LV2`; 449 строк `--list-plugins` при пустом HOME; apt LSP 1.2.14 без True Peak) |
+| Приёмка | **ручная приёмка P0.5b** (`MANUAL_TEST_I18N.md` §8 — RU-UI: A/B `Ab_Failed`/`Ab_LoadFailed`, mastering `Mst_SaveFailed`, export `Main_ExportFailed`/`Marker_StemsFailed`/`Could not start the offline render`, FX, Inputs/Tracks, Session guards, warnings, Device busy/not found, MixRecipe `where: reason`, `Cancelled`→«Отменено», аргументы verbatim; EN-регресс; CLI/JSON/логи EN) — **pending у владельца** (нужна сборка из `main` `a922bbe`+); ручная приёмка P2/P4 (на установленной `f52f156`) и `[5-3]` — pending; установленная `f52f156` не менялась; новая dmg — по решению владельца |
+| Follow-up'ы (не блокеры) | m3 — явный флаг «уже локализовано» вместо character-heuristic; m5 — кэш/индекс разобранных шаблонов (395 ключей / 164 шаблона; message-thread, не в `paint`); drift-константы EN-строк движка + авто-сверка каталога; словарь новых `{action}`/`{limit}`/`{inputs}`; остальные recipe-причины/составные; Device/HUD/ConcertRecordDialog RU-визуал вручную; старые RU-термины («армить/тейк») — опционально |
+| Очередь | **P5-1** on-site проверка/выбор кандидатов `PLUGIN_SET.md` §4 (state ≤ 2 MiB, скан/загрузка, рендер −13.5/TP, mono; identity подтверждены) **+ P5-3.4** гайд/примеры → **P5-2** свой плагин (отдельный репозиторий) → пакет R → агент; приёмка P0.5b/P2/P4/`[5-3]` у владельца; фикс macOS-раннера — отдельной строкой |
+| Детали | `EPIC9_GAPS.md` §5.4z11/§5.5/§5.6; `HANDOFF_MIX_MASTERING.md` §7.34; `PLAN_STUDIO_LEVEL.md` §1.5b/§5.5; `MANUAL_TEST_I18N.md` §8; `STUDIO_SPEC.md` 1.37.0; `PLUGIN_SET.md` §4 |
+
+---
+
+## 0-пред-2. Снимок 2026-12-24 — P5-3.1 mono-check measurement доставлено (FR-MM-17, NG9); P5-1/P5-2/P5-3.4 pending
 
 | Что | Значение |
 |---|---|

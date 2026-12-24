@@ -1177,8 +1177,15 @@ application."; there is no live switch without restart.
   popups, tooltips, statuses, dialogs and UI-level validation messages. Shared tokens
   (`VST`/`AU`/`LV2`/`TRK`/`IN`/`FX`/`M`/`S`/`N`/`A`/`L`/`R`/`P`/`F`), the `N/5` counter, units,
   formats, paths, plugin names, JSON/settings keys, logs and CLI are not translated.
-- **Engine errors** (`Session::getLastError()` etc. from `src/studio`) remain **English** in v1
-  (P0.5b — after P1-2); they show as-is in the Russian UI.
+- **Engine errors** (`Session::getLastError()` etc. from `src/studio`): the engine always returns
+  **canonical EN**, and the Russian UI translates them **at the display boundary** (architecture
+  (b), P0.5b — `Engine_*` keys in the `UiText` catalog, 395 keys, `src/ui/EngineStatusText`; EN
+  mode is a no-op, unknown strings fall back to EN). Template arguments (names, paths, paramIDs,
+  numbers, JSON paths) stay **verbatim**; `{error}`/`{reason}` are localised recursively (depth
+  ≤ 3); `warning:`/`error:` prefixes become `предупреждение:`/`ошибка:`. **Not translated (EN by
+  design):** CLI, JSON report (`measureError`/`warnings`/`ok:false`), logs/diagnostics, undo
+  names, raw Tracktion/JUCE/ALSA/plugin texts, technical codes/paths; uncovered `MixRecipe`
+  reasons and composite ` (skipped)` fall back to EN. Checklist — `MANUAL_TEST_I18N.md` §8.
 - **Pluralisation** uses templates such as «Клипов: {n}» (no `one/few/many` forms).
 - **Checks:** RU strings must fit the layout budgets (chips 68 px, badges, buttons 168 px, status
   22 px); `python3 tools/check_ui_ascii.py src --i18n` (Cyrillic only in
@@ -1354,7 +1361,9 @@ LUFS / <dBTP> dBTP   Span <start> - <end> (<scope>)`; the delta row reads `Mix -
 dB`, so the louder file cannot win the comparison). The target is within ±0.3 LU and TP ≤ the
 reference ceiling (NFR-MM-5; on `lissa-day-041226` the reference is −13.6 LUFS / −1.9 dBTP).
 
-**Refusals before any mutation (engine texts stay EN, prefixed `A/B measurement failed:` /
+**Refusals before any mutation (reasons follow the UI language: localised in the RU UI through
+`Engine_*`/`EngineStatusText`; the EN strings below are the canonical form; CLI/JSON/logs stay
+EN; the prefixes `A/B measurement failed:` /
 `Reference error:`):** master muted (`The master is muted: unmute it before an A/B
 measurement.`); master volume/pan automation points or mode ≠ `Read` / recording in progress
 (`Disable master volume/pan automation before an A/B measurement.`); a full master chain on load
@@ -1454,7 +1463,8 @@ verification procedure — [`PLUGIN_SET.md`](PLUGIN_SET.md) (**not approved** ye
 bundled). The studio delivers **24-bit WAV at 48 kHz**.
 
 **v1 limitations:** stored targets are quantised to 0.1 dB (stored); report/CLI are exact; the
-real dialog launch/modality is a manual item; engine errors stay EN; the Windows branch was not
+real dialog launch/modality is a manual item; engine error reasons follow the UI language
+(`Engine_*`; canonical EN in CLI/JSON/logs, uncovered strings fall back to EN); the Windows branch was not
 built.
 
 ---

@@ -332,4 +332,7 @@ apply dialog model + panel report (одна undo), clip/master/bus-return scope 
 - Миноры ревью P3: double-click send gesture, лишний dirty, return gain keyboard save, 17-й
   loudness при 16 legacy, reload recipe scan, Bus N нейтрально и др. (`HANDOFF_MIX_MASTERING.md`
   §7.12).
-- Ошибки движка `src/studio` в RU-UI остаются EN (P0.5b); живой переключатель языка — нет.
+- Ошибки движка `src/studio` в RU-UI: на сборке **без** P0.5b (установленная `f52f156`) — EN; на
+  сборке из `main` `a922bbe`+ они переводятся на границе отображения (`Engine_*`/`EngineStatusText`,
+  P0.5b; движок/CLI/JSON/логи — EN; непокрытые причины — fallback EN; см. `MANUAL_TEST_I18N.md` §8);
+  живой переключатель языка — нет.

@@ -1,9 +1,14 @@
 # PLUGIN_SET — курируемый бесплатный набор плагинов (FR-MM-15)
 
 > **Статус (2026-12-24): каркас + кандидаты, проверенные по документации/пакетам (research
-> `scout`).** Кандидаты **не утверждены**: on-site-проверки (скан/загрузка/рендер, state, моно) —
-> **pending** (P5-1). Бинарники плагинов **не бандлятся** (NFR-L-5). Имена/версии ниже —
-> из официальных доков/пакетов, не из догадок; что не проверено на месте — помечено.
+> `scout`); on-site identity подтверждены на 105** (`--list-plugins` при пустом `$HOME`, 2026-12-24:
+> **449 строк**; `Robin Gareus | x42-dpl - Digital Peak Limiter Mono | LV2`, `Robin Gareus |
+> x42-dpl - Digital Peak Limiter Stereo | LV2`, `LSP LV2 | LSP Limiter Mono | LV2`, `LSP LV2 |
+> LSP Limiter Stereo | LV2`; версия LSP из apt — 1.2.14, без True Peak-режимов). Кандидаты **не
+> утверждены**: остальные on-site-проверки (state ≤ 2 MiB, скан/загрузка, рендер −13.5/TP, моно,
+> редактор) — **pending** (P5-1). Бинарники плагинов **не бандлятся** (NFR-L-5). Имена/версии
+> ниже — из официальных доков/пакетов и подтверждённых identity, не из догадок; что не проверено
+> на месте — помечено.
 
 ## 1. Цели
 
@@ -54,21 +59,27 @@
 - реальный скан и загрузка на macOS arm64 и Linux-105 (`--list-plugins`/`--PluginScan`), не падает;
   редактор LV2 (CocoaUI/GTK) открывается; identity плагина в списке (`vendor | name | format`);
 - рендер с лимитером: цель −13.5 LUFS / TP ≤ −1.0 dBTP перекрёстно `ffmpeg ebur128`; на
-  Linux-105 уже видны 447 LV2 при пустом `$HOME` (LSP 1.2.14, x42 20230915, Calf, MDA);
+  Linux-105 при пустом `$HOME` (2026-12-24) — **449 строк** `--list-plugins`, подтверждены
+  identity: `Robin Gareus | x42-dpl - Digital Peak Limiter Mono | LV2`, `Robin Gareus | x42-dpl -
+  Digital Peak Limiter Stereo | LV2`, `LSP LV2 | LSP Limiter Mono | LV2`, `LSP LV2 | LSP Limiter
+  Stereo | LV2` (LSP из apt — 1.2.14, True Peak-режимов нет);
 - моно-трек (в т.ч. `dpl:mono` у dpl.lv2) и state round-trip через reopen/сцену.
 
 ## 4. Кандидаты (проверено по докам/пакетам; on-site — pending, P5-1)
 
 > **Статус: кандидаты НЕ утверждены** — сведения ниже собраны `scout` по официальным докам и
-> пакетам (2026-12-24); проверки на месте (§3, on-site-список) — pending до P5-1. Бинарники **не
-> бандлятся** и в репозиторий не попадают (NFR-L-5): установка — только пользователем.
+> пакетам (2026-12-24); **on-site identity на 105 подтверждены** (449 строк `--list-plugins`:
+> x42-dpl Mono/Stereo и LSP Limiter Mono/Stereo видны; LSP из apt 1.2.14 без True Peak); остальные
+> проверки на месте (§3, on-site-список: state ≤ 2 MiB, скан/загрузка/рендер/моно/редактор) —
+> pending до P5-1. Бинарники **не бандлятся** и в репозиторий не попадают (NFR-L-5): установка —
+> только пользователем.
 
 ### 4.1 Brickwall / true-peak лимитер
 
 | Кандидат | Лицензия | Формат / платформы | Факты (доки/пакеты) | On-site / вердикт |
 |---|---|---|---|---|
-| **#1 — x42-limiter / dpl.lv2 v0.7.3** (x42, Robin Gareus) | **GPL-3.0** | LV2 (моно+стерео), standalone; **macOS** офиц. pkg universal (arm64+x86_64) → `/Library/Audio/Plug-Ins/LV2/dpl.lv2`; **Linux** офиц. tar.gz x86_64 + apt `x42-plugins` | true-peak toggle (4× ключ), ceiling = threshold **−10…0 дБ** шаг 0.1 (default −1.0), release 1 мс…1 с, input gain, GR-метр; lookahead/attack не регулируются; latency 1.2 мс @48k | **pending** (state ≤2 MiB, скан/загрузка на macOS, LV2-редактор CocoaUI/GL, identity `Robin Gareus \| x42-dpl - Digital Peak Limiter Stereo \| LV2`, рендер −13.5/TP, моно `dpl:mono`) |
-| **#2 — LSP Limiter (`lsp-plugins` 1.2.38)** (Vladimir Sadovnikov) | **LGPL-3.0** | CLAP/LADSPA/LV2/VST2/VST3/standalone; **Linux** офиц. архив LV2+VST3; **macOS** — только сборка из исходников (`gmake config FEATURES="lv2 ui"`, платформа экспериментальная) | True Peak-режимы oversampling 16/24-bit появились с **1.2.24** — apt-версия **1.2.14** их **не имеет**; lookahead 0.1…20 мс, attack/release, 12 режимов, ALR, stereo link 0…100 %, моно/стерео/sidechain/multiband; мануал предупреждает: при некоторых настройках выход может превысить threshold | **pending** (Linux — рабочий путь, ставить upstream 1.2.38, не apt 1.2.14; macOS — проверить сборку) |
+| **#1 — x42-limiter / dpl.lv2 v0.7.3** (x42, Robin Gareus) | **GPL-3.0** | LV2 (моно+стерео), standalone; **macOS** офиц. pkg universal (arm64+x86_64) → `/Library/Audio/Plug-Ins/LV2/dpl.lv2`; **Linux** офиц. tar.gz x86_64 + apt `x42-plugins` | true-peak toggle (4× ключ), ceiling = threshold **−10…0 дБ** шаг 0.1 (default −1.0), release 1 мс…1 с, input gain, GR-метр; lookahead/attack не регулируются; latency 1.2 мс @48k | **identity on-site OK (105, 2026-12-24):** `Robin Gareus \| x42-dpl - Digital Peak Limiter Mono \| LV2` и `... Stereo \| LV2` в `--list-plugins` (449 строк); **pending** (state ≤2 MiB, скан/загрузка на macOS, LV2-редактор CocoaUI/GL, рендер −13.5/TP, моно `dpl:mono`) |
+| **#2 — LSP Limiter (`lsp-plugins` 1.2.38)** (Vladimir Sadovnikov) | **LGPL-3.0** | CLAP/LADSPA/LV2/VST2/VST3/standalone; **Linux** офиц. архив LV2+VST3; **macOS** — только сборка из исходников (`gmake config FEATURES="lv2 ui"`, платформа экспериментальная) | True Peak-режимы oversampling 16/24-bit появились с **1.2.24** — apt-версия **1.2.14** их **не имеет**; lookahead 0.1…20 мс, attack/release, 12 режимов, ALR, stereo link 0…100 %, моно/стерео/sidechain/multiband; мануал предупреждает: при некоторых настройках выход может превысить threshold | **identity on-site OK (105, 2026-12-24):** `LSP LV2 \| LSP Limiter Mono \| LV2` и `... Stereo \| LV2` (из apt 1.2.14, True Peak-режимов нет); **pending** (Linux — рабочий путь, ставить upstream 1.2.38, не apt 1.2.14; macOS — проверить сборку; state/рендер/моно) |
 | **LoudMax v1.47** (Thomas Mundt) | **closed freeware** (запрет распространения/модификации без разрешения) | macOS AU/VST3 universal (notarized); Linux — только LADSPA (студией не хостится) | look-ahead brickwall, thr + output, GR, auto-release, ISP true-peak; предупреждение автора: под −1.0 dBTP ставить output −1.2…−1.5 | **macOS-only, требует решения владельца**; не распространять, бинарники не в репо |
 | **Apple AUPeakLimiter** (stock macOS AU) | системный (macOS) | AU (macOS) | текущий рабочий baseline (путь из `MIXING_GUIDE.md` §8.3/§11): sample-peak, ceiling фиксирован **0 dBFS**, Pre-Gain/attack/release/limiting amount; TP не гарантирует (замер +0.057 dBTP при Pre-Gain +20 дБ) | baseline; не brickwall/TP |
 

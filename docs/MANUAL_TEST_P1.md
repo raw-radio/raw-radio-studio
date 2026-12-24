@@ -153,7 +153,9 @@ CLI `raw-radio-studio --open-project <copy> --verify`.
 - `relativeSources` в verify-доках — информационное поле;
 - reorder сохранённой цепи плагинов вне scope; переключение сцены — серия undo-шагов
   (документировано в `RegionSceneController.h`); сцены растут на base64 state; UI-команды/пикер
-  переноса настроек — P3-3; ошибки движка `src/studio` в RU-UI остаются EN (P0.5b).
+  переноса настроек — P3-3; ошибки движка `src/studio` в RU-UI на сборке без P0.5b (`f52f156`)
+  остаются EN; P0.5b доставлен (`a922bbe`) — в RU-UI локализуются на границе отображения
+  (`MANUAL_TEST_I18N.md` §8; движок/CLI/JSON/логи — EN).
 
 ## 8. Автотесты (справочно)
 

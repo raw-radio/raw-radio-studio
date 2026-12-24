@@ -1770,6 +1770,8 @@ duplicated logic in `planPlugin`; all documented here.
   `MixerPanel`, `DevicePanel`, `PianoRollPanel`, `Timeline`, `MeterPanel`, `SidebarPanel`,
   `CompactMeters`, `InputMeter`, `ConcertRecordDialog`). **Engine errors (`src/studio`,
   `Session::getLastError()` etc.) remain EN in v1 — P0.5b (after P1-2)**; CLI/logs stay EN.
+  **Update 2026-12-24:** P0.5b delivered (§5.4z11) — the engine stays canonical EN, the UI
+  localises at the display boundary via `Engine_*`/`EngineStatusText`.
 - **Tooling (`tools/check_ui_ascii.py`):** allowlist is exactly `ui/UiTranslationsRu.cpp`; new
   `--i18n` scan (same CTest, no new `add_test`) checks catalogue completeness, placeholder parity,
   duplicate keys and hard-coded literals.
@@ -1784,7 +1786,9 @@ duplicated logic in `planPlugin`; all documented here.
   integration —
   `ui language: the setting round-trips through a PropertiesFile and never touches the edit or
   recipe` (+ 33/33 targeted) [файл: `tests/test_studio.cpp`, `tests/test_integration.cpp`].
-- **Known boundaries:** engine/validation messages from `src/studio` stay EN (P0.5b, after P1-2);
+- **Known boundaries (updated 2026-12-24):** engine/validation messages from `src/studio` stay
+  canonical EN; P0.5b (§5.4z11) localises them at the UI boundary in the RU UI (CLI/JSON/logs/
+  undo names and uncovered reasons stay EN) — was «stay EN (P0.5b, after P1-2)»;
   live language switch without restart is not implemented (restart prompt);
   `PluginBrowser`/`Routing` drag/resize remains P3; no requirement IDs were added (spec 1.15.0
   delivery note).
@@ -3234,6 +3238,108 @@ duplicated logic in `planPlugin`; all documented here.
   P2-2a). Existing tests not weakened (0 deleted lines).
 - **Docs/checklist:** [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) `[1e]`/статус; [`STUDIO_SPEC.md`](STUDIO_SPEC.md)
   1.34.0; [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.30.
+
+### 5.4z11 P0.5b package — engine error/message localisation at the UI boundary — **delivered (2026-12-24; merges `bcf2837` / `5c937d1` / `a922bbe`)**
+
+> **What it is:** engine/validation messages (`src/studio/**`: `Session::getLastError()`,
+> out-`error` strings, warning lists) shown in the UI are now localised in the Russian UI.
+> **Architecture (b):** the engine stays canonical **EN**; the UI translates **at display time**
+> through `src/ui/EngineStatusText.{h,cpp}` using the `Engine_*` keys of the existing `UiText`
+> catalog (EN table = verbatim engine strings, RU in `src/ui/UiTranslationsRu.cpp`, fallback EN,
+> EN mode a no-op). No requirement text amended, no requirement IDs added (spec bumped **1.37.0**,
+> delivery note).
+>
+> **Packages / commits:**
+> - **P0.5b-1** — branch `feat/p0-5b-engine-i18n` from `main` `1dc1682`: `17c2f65`
+>   (`feat(ui): P0.5b-1 engine message localisation boundary`) → **merge `bcf2837`**
+>   (`merge: P0.5b-1 engine error i18n infrastructure (EngineStatusText, Engine_* catalog)`).
+>   Delivered: `src/ui/EngineStatusText.{h,cpp}` (`localizeEngineMessage`/
+>   `localizeEngineMessages`/`sessionStatusText(String)`; inline `sessionStatusText(Session)` in
+>   `SessionStatusText.h`, `sessionRefusalText` alias, `isConcertChannelLockRefusal` compared by
+>   EN, `Concert_ChannelLockedStatus` kept), `RRS_ENGINE_TEXT_KEYS` first inside
+>   `RRS_UI_TEXT_KEYS`, 13 pilot `Engine_*` (verbatim from the engine) + RU, `applyPlaceholders`
+>   single-pass, `tools/check_ui_ascii.py` expands nested key macros, `EngineStatusText.cpp` in
+>   CMake app/unit/integration, 7 unit tests. Review `code-reviewer`: **`approve with comments`**
+>   (m1 where-edge, m2 integration, m3 drift constants, m4 comments, m5 nits). **ASan gate on
+>   `17c2f65` (105, incremental):** build 1 394 s, `ctest` **12/12**, **`526.00 s`**.
+> - **P0.5b-2** — branch `feat/p0-5b-engine-coverage` from `bcf2837`: `8434a64`
+>   (`feat(ui): P0.5b-2 engine error localisation — catalog coverage and UI boundary wiring`) →
+>   **merge `5c937d1`** (`merge: P0.5b-2 engine error localisation — catalog coverage and UI
+>   boundary wiring`; 17 files, +1 202/−85): **+177 `Engine_*`** (190 total) — Session common
+>   guards/inputs/MIDI/clips/submix/cue/insert/presets/warnings, A/B (all refusals/load/
+>   measure/…), mastering, automation, export/render (`WavExport`/`StemsExport`/`RegionExport`/
+>   `RenderReport`/region scenes + `Cancelled` → «Отменено» classified by EN), plugins/FX;
+>   wiring `localizeEngineMessage(s)` in `MainComponent` (`applyStatus`/`showStickyStatus`/
+>   `AlertWindow`/`Main_ExportFailed`/`Main_StemsFailed`/`Main_SessionClosedBut`/
+>   `Main_SessionOpenedButPrevious`/`Main_AddedTrackProblem`/`Main_TakeNotStarted`/warning lists),
+>   `FxPanel` (`setStatus`/`setStatusWithWarnings`/`setErrorStatus`/`onNotice`), `MarkerListPanel`,
+>   `MixerPanel` (`reportStatus`/`onStatus`), `InputsTracksPanel` (`report` + nested `{error}`),
+>   `PluginBrowser`, `RoutingPanel`, `AbReferenceUiModel` (`failedLine`/`loadFailedLine`),
+>   `MasteringSettingsDialog` (`Mst_SaveFailed`), `MixFileModel.h`, `PluginTransferUiModel.h`;
+>   classifiers compare EN before localisation; `lastError`/out-errors/report JSON/CLI/logs EN.
+>   Tests: unit 281 / 228 727 (`ui engine text:*` 8/8); integration `engine status i18n: UI
+>   surfaces localise engine errors under RU and stay canonical under EN` (57). **ASan gate on
+>   `8434a64`:** build 1 386 s, `ctest` **12/12**, **`526.64 s`**; targeted ASan
+>   `ui engine text*,ui text*` 16/98 062, `engine status i18n*,automation:*` 43/2 329.
+> - **P0.5b-3** — branch `feat/p0-5b-engine-rest` from `5c937d1`: `e78bde0`
+>   (`feat(ui): P0.5b-3 residual engine localisation — RU argument dictionary, leftover
+>   categories, idempotency guard`) + review-minor fix `2af7021` (`fix(ui): P0.5b-3 review
+>   minors — 1..9 min limit, scope dictionary, neutral disk wording`) → **merge `a922bbe`**
+>   (`merge: P0.5b-3 engine error localisation — residual coverage, argument dictionary and
+>   device/open/recipe/concert surfaces`; 14 files, +1 354/−29): **+205 `Engine_*`** (395 total)
+>   — trim templates, `No mix scene for this region.`, `No input assigned…`/`No input device is
+>   open…`/`Arm a track before recording.`, `RenderReport`/`WavExport`/`Stems`
+>   (`Could not remove the new destination file: {path}`/`Backup is missing: {path}`/…),
+>   `\n`-templates (export/studio/destination/session dir/`Failed to save the session:\n{path}`/
+>   writable/journal …), `Engine_CouldNotStartOfflineRender`, Device (`AudioEngine`/
+>   `DeviceError.h` busy/not found/failed + `DevicePanel`), `ConcertRecordDialog`
+>   (`result.error`/`space.message`), `MixRecipe` ~55 common reason fragments + where-path
+>   verbatim + `MixRecipeApply`, `PluginSettingsTransfer`, `StudioProject` (errors + 15
+>   warnings), `AudioImport`, `ConcertRecordSetup`, `ConcertRecording` UI warnings,
+>   `InputTrackModel`/`InputGrouping`, A/B measure, WAV export. RU argument dictionary
+>   `localizeEngineArgument`/`russianEngineArgument`: `{parameter}`/`{label}` volume/pan →
+>   «громкость»/«панорама», `{action}` (23/23 `rejectAbMeasurementMutation` phrases), `{owner}`
+>   (`track …` → «трек …»), `{inputs}` (`N input(s)` → «N вх»), `{limit}` (`of N min`/`reserving
+>   N min`, incl. 1..9 min — fixed in `2af7021`), `{scope}` (`track N`→«трек N»,
+>   `bus "X"`→«шина "X"», `clip "X" on track N`→«клип "X" на треке N», `master`→«мастер»;
+>   unknown verbatim); RU strings via `fromUTF8`; where-prefix guard — a prefix already
+>   containing non-ASCII is not translated (idempotent); neutral wording
+>   `Engine_NotEnoughDiskForTake` «({n} кан.)». Review `approve with comments` (m1 `{limit}` bug,
+>   m2 `{scope}`, m3 guard, m4 grammar, m5 cache, m6 tests) → `2af7021` closed m1/m2/m4/m6;
+>   m3/m5 follow-ups. Numbers: unit **282 / 272 100**; `engine status i18n` 1/1 (98); targeted
+>   63/63 (2 543) after the fix (on `e78bde0` 172/172 / 11 230); Mac fast-set 3/3; `--i18n` OK;
+>   `add_test=12`. **ASan gate on `2af7021`:** build 1 403 s, `ctest` **12/12**, **`531.32 s`**
+>   (integration 476.40 s); targeted ASan `ui engine text*,ui text*` 17/17 (141 422),
+>   integration `engine status i18n*` 1/1 (98).
+>
+> **Contract (architecture (b)):** `src/studio/**` stays canonical **EN** (~706 existing EN
+> checks stay green); `EngineStatusText` is display-only — `lastError`, out-`error`, `RenderReport`
+> JSON (`measureError`/`warnings`/`ok:false`), CLI (`main.cpp`), logs/diagnostics and undo names
+> stay EN. Template rules: `{...}` placeholders; arguments (names, paths, paramIDs, numbers,
+> JSON paths) verbatim; only `{error}`/`{reason}` localised recursively (bounded depth 3);
+> `warning: `/`error: ` prefixes → `предупреждение: `/`ошибка: ` (exact catalog keys with a
+> prefix still win); `where: reason` — prefix before the last `": "` verbatim (e.g. `region 12`,
+> `tracks[1]`), known reason localised; anything unknown → input unchanged (idempotent); new
+> `Engine_*` keys must be appended when new engine messages are added. **Not translated:**
+> CLI, JSON report, logs, undo names, raw Tracktion/JUCE/ALSA/plugin texts, technical
+> codes/paths/names; not all ~190 `MixRecipe` reasons (uncovered/composite ` (skipped)` → EN
+> fallback); `rollback incomplete:`/`unknown restore error`; recorder log lines/composite xrun
+> warning; where-prefix with Cyrillic. No live language switch (as P0.5); no case/plural forms
+> (neutral wording).
+>
+> **Follow-ups (not blockers):** m3 — replace the character-heuristic guard with an explicit
+> "already localised" flag; m5 — cache/index of parsed templates (395 keys / 164 templates;
+> message-thread, not in `paint`); engine EN-string constants/drift + catalog auto-check;
+> dictionary for new `{action}`/`{limit}`/`{inputs}` values (unknown verbatim); remaining recipe
+> reasons/composite `(skipped)`; Device/HUD/ConcertRecordDialog RU visuals manually; old RU terms
+> («армить/тейк») — optional.
+>
+> **Status:** P0.5b (1/2/3) **delivered in code** (`bcf2837`, `5c937d1`, `a922bbe`); manual
+> acceptance per `MANUAL_TEST_I18N.md` §8 — **pending with the owner** (new build from
+> `a922bbe`+ required; installed `f52f156` unchanged; new dmg — owner decision). Next: P5-1
+> on-site + P5-3.4 → P5-2 → package R → agent. Docs: `MANUAL_TEST_I18N.md`, `STUDIO_SPEC.md`
+> 1.37.0, `USAGE_RU.md`/`USAGE.md` §16, `PLAN_STUDIO_LEVEL.md` §1.5b,
+> `HANDOFF_MIX_MASTERING.md` §7.34, `HANDOFF_NEXT_SESSION.md`, `docs/README.md`.
 
 ### 5.5 R5 — automation (fader + pan)
 

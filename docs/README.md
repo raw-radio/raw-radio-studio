@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.36.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.37.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -50,7 +50,11 @@ licensing/corresponding-source section).
 - [`EPIC8_GAPS.md`](EPIC8_GAPS.md) — Epic 8 (Arrangement UX) phase plan and live
   status; **phase 1a delivered**, phases 1b/2/3/4/5 open.
 - [`EPIC9_GAPS.md`](EPIC9_GAPS.md) — Epic 9 (concert pipeline: record → mix →
-  master) live status; **P2-1 (1a–1e) fully delivered in code** (P2-1e verification/extra tests
+  master) live status; **P0.5b engine error/message localisation (UI boundary, architecture (b),
+  395 `Engine_*`, merges `bcf2837`/`5c937d1`/`a922bbe`) delivered** — engine stays canonical EN,
+  RU UI localises at display time through `EngineStatusText`; manual acceptance per
+  `MANUAL_TEST_I18N.md` §8 pending with the owner (§5.4z11); **P2-1 (1a–1e) fully delivered in
+  code** (P2-1e verification/extra tests
   merge `fdf16e6`; `EPIC9_GAPS.md` §5.4z10) and **P4 (P4-1..P4-4) fully delivered in code**
   (P4-4 `804fac8`; manual acceptance owner-pending); **FR-MM-15 partial** — doc-verified candidate
   list in `PLUGIN_SET.md` §4 (on-site checks pending, P5-1); **P5-0 docs delivered** (ADR 0006
@@ -87,7 +91,9 @@ licensing/corresponding-source section).
   dependencies, acceptance criteria. **No requirement IDs yet** (a separate spec package).
 - [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного уровня
   (P0, P0.5, P1–P5, включая новые требования владельца): **P0 доставлен**; **P0.5 i18n EN/RU
-  доставлен** (`c8c35b7`); **P1 доставлен** (`e12d9f2`); **FX-фикс** (`833cf2f`); **P3 частично**
+  доставлен** (`c8c35b7`); **P0.5b engine error localisation — доставлено**
+  (`bcf2837`/`5c937d1`/`a922bbe`, §1.5b; 395 `Engine_*`, `EngineStatusText`, архитектура (b);
+  ручная приёмка `MANUAL_TEST_I18N.md` §8 pending; установленная сборка `f52f156` не менялась); **P1 доставлен** (`e12d9f2`); **FX-фикс** (`833cf2f`); **P3 частично**
   (`4bc00dc`: шины/посылы/return, мастер + live LUFS/TP, `mix.json` GUI, pure `SceneBadgeModel`);
   **остаток P3 (P3-3/P3-4 UI) — доставлен** merge `76cbf02` (`14d4f7c` + фикс `0f4b37d`),
   дельта-ревью `approve with comments` на `0f4b37d`, гейт 2 на `0f4b37d` 12/12 (P3 полностью
@@ -161,7 +167,10 @@ licensing/corresponding-source section).
   (implemented, P4-4 `804fac8`)**: 440×330 dialog layout, fields/ranges/validation, states
   (default/dirty/plain/invalid/saving-failed/no-change), 28 EN/RU keys, manual checks (§9).
 - [`PLUGIN_SET.md`](PLUGIN_SET.md) — **curated free plugin set (FR-MM-15) — framework + candidates
-  verified by docs/packages (on-site checks pending, P5-1; not approved yet)**: goals (NG9/D34,
+  verified by docs/packages; on-site identities confirmed on 105 (2026-12-24: 449 `--list-plugins`
+  lines with empty `$HOME`; `Robin Gareus | x42-dpl - Digital Peak Limiter Mono | LV2`, `... Stereo
+  | LV2`, `LSP LV2 | LSP Limiter Mono | LV2`, `... Stereo | LV2`; apt LSP 1.2.14 without True Peak
+  modes); state ≤ 2 MiB / render / mono / editor checks still pending, P5-1; not approved yet**: goals (NG9/D34,
   NFR-L-5 — binaries never bundled), admission criteria (licence, macOS arm64 VST3/AU,
   Ubuntu 24.04 VST3/LV2, state ≤ 2 MiB, mono compatibility, out-of-process scan / in-process
   host), verification procedure + on-site checklist, §4 candidates (#1 x42-limiter / dpl.lv2
@@ -210,7 +219,9 @@ licensing/corresponding-source section).
   embedded editor, picker, limit 5, busy lock, size persistence, scenes/CLI); [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md) —
   P0 manual checklist (fit-or-hide, draggable/resizable FX+Markup, persisted scenes);
   [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md) — P0.5 manual checklist (EN/RU UI, `ui.language`,
-  System/English/Russian, restart prompt, locale resolution, old settings);
+  System/English/Russian, restart prompt, locale resolution, old settings) **+ §8 P0.5b engine
+  error localisation checklist** (RU engine errors via `Engine_*`/`EngineStatusText`, verbatim
+  arguments, `Cancelled` → «Отменено», EN regression, what stays EN, known fallbacks);
   [`MANUAL_TEST_P1.md`](MANUAL_TEST_P1.md) — P1 manual checklist (exact plugin scenes v3, bypass
   per-plugin/monitoring, clipEdits, split/duplicate clip plugins, `--verify` multi-clip/return/
   relativeSources, WavExport replace, P1-5 API);
