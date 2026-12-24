@@ -83,4 +83,52 @@ namespace rrs::exportcli
         flags.plainRender = args.contains ("--plain-render");
         return validateRenderFlags (flags);
     }
+
+    /** R7-1 (FR-MM-16): `--export-context [<file>]` exports the mentor context
+        for an OPEN session (`--open-project`). It is a standalone read-only
+        export: it needs `--open-project` and cannot be combined with `--verify`,
+        `--apply-mix`, authoring or render/export/mastering flags (a typo would
+        otherwise silently run a different mode). Pure, so the unit binary pins
+        the contract and `main()` cannot drift from it. */
+    inline Validation validateExportContextFromArgs (const juce::StringArray& args)
+    {
+        if (! args.contains ("--export-context"))
+            return {};
+
+        if (! args.contains ("--open-project"))
+            return { false, "--export-context needs --open-project <project-or-recording-dir>" };
+
+        const char* const conflicts[] = {
+            "--verify", "--apply-mix", "--add-marker", "--add-region",
+            "--export-session", "--export-regions", "--export-multitrack",
+            "--export-stems", "--include-master", "--normalise-lufs", "--true-peak",
+            "--plain-render", "--region", "--range", "--tracks", "--no-scenes",
+            // Early headless modes (before `--open-project` is reached): without
+            // listing them `--export-context --list-plugins` would exit 0 without
+            // exporting a context. `--version` is included for the same reason.
+            "--version", "--list-devices", "--list-plugins", "--measure",
+            "--selftest-plugin-scan", "--selftest-time-stretch", "--selftest-midi",
+            "--selftest-record", "--selftest-multitrack", "--selftest-concert-session",
+            "--selftest-inputs", "--selftest-playback", "--record-session",
+            "--rebuild-from-record", "--bench-project"
+        };
+
+        juce::String names;
+
+        for (auto* flag : conflicts)
+        {
+            if (! args.contains (flag))
+                continue;
+
+            if (names.isNotEmpty())
+                names += "/";
+
+            names += flag;
+        }
+
+        if (names.isNotEmpty())
+            return { false, "--export-context cannot be combined with " + names };
+
+        return {};
+    }
 }

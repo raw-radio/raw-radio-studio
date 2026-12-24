@@ -151,6 +151,19 @@ else()
         "The submodule looks incomplete — run:  git submodule update --init")
 endif()
 
+# R7-1 (FR-MM-16): the mentor context carries `guide.sha256` for
+# docs/MIXING_GUIDE.md. It is baked in at CONFIGURE time so installed builds
+# (dmg/AppImage) have the real hash without shipping or locating the source tree;
+# if the doc is missing the define is empty and the exporter adds a warning.
+set(RAW_RADIO_STUDIO_GUIDE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/docs/MIXING_GUIDE.md")
+if(EXISTS "${RAW_RADIO_STUDIO_GUIDE_FILE}")
+    file(SHA256 "${RAW_RADIO_STUDIO_GUIDE_FILE}" RAW_RADIO_STUDIO_GUIDE_SHA256)
+else()
+    set(RAW_RADIO_STUDIO_GUIDE_SHA256 "")
+    message(WARNING
+        "docs/MIXING_GUIDE.md is missing: the mentor context guide.sha256 will be empty")
+endif()
+
 # 1) Register the pinned JUCE first (defines juce::juce_core, so Tracktion uses it).
 add_subdirectory("${RAW_RADIO_STUDIO_JUCE_DIR}"     "${CMAKE_BINARY_DIR}/_deps/JUCE")
 # 2) Register the Tracktion Engine modules (tracktion::tracktion_engine, ...).
@@ -212,6 +225,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/InputTrackModel.cpp
     src/studio/RoutingModel.cpp
     src/studio/LastDirectoryStore.cpp
+    src/studio/MentorContextExport.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/MixRecipeApply.cpp
@@ -299,7 +313,11 @@ target_compile_definitions(raw_radio_studio PRIVATE
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:raw_radio_studio,JUCE_VERSION>"
     # Version banner (see src/main.cpp).
     RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}"
-    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}")
+    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}"
+    # R7-1 (FR-MM-16): SHA-256 of docs/MIXING_GUIDE.md computed by CMake at
+    # configure time (empty + runtime warning when the doc is absent); no absolute
+    # build-machine path is embedded or needed at runtime.
+    RAW_RADIO_STUDIO_GUIDE_SHA256="${RAW_RADIO_STUDIO_GUIDE_SHA256}")
 
 if(APPLE)
     target_compile_definitions(raw_radio_studio PRIVATE JUCE_PLUGINHOST_AU=1)
@@ -426,6 +444,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/MixRecipeApply.cpp
+    src/studio/MentorContextExport.cpp
     src/studio/MultitrackExport.cpp
     src/studio/RegionSceneController.cpp
     src/studio/AbReference.cpp
@@ -481,7 +500,9 @@ target_compile_definitions(raw_radio_studio_integration_tests PRIVATE
     RRS_STUDIO_TEST_HOOKS=1
     # Session::writeStudioNotes stamps the sidecar; keep it in step with the app.
     RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}"
-    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}")
+    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}"
+    # R7-1: the mentor context export's guide hash (see the app).
+    RAW_RADIO_STUDIO_GUIDE_SHA256="${RAW_RADIO_STUDIO_GUIDE_SHA256}")
 
 if(APPLE)
     target_compile_definitions(raw_radio_studio_integration_tests PRIVATE JUCE_PLUGINHOST_AU=1)

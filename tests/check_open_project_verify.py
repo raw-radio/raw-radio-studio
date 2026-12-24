@@ -609,6 +609,313 @@ def check_mix_scenes(binary: str, tmp: str) -> int:
     return 0
 
 
+def strip_generated_at(document: dict) -> dict:
+    copy = dict(document)
+    copy["generatedAt"] = "X"
+    return copy
+
+
+def check_mentor_context(binary: str, tmp: str) -> int:
+    """R7-1 (FR-MM-16): `--open-project <dir> --export-context [<file>]`.
+
+    Read-only export of `studio/mentor/context.json`: valid schema v1, no studio
+    edit/notes written, `raw/` and `record.json` untouched, repeatable except
+    `generatedAt`, custom destination honoured, and the standalone-mode usage
+    errors exit 2.
+    """
+    root = os.path.join(tmp, "mentor-project")
+    write_project(root, ["mic_1", "room_l"], frames=4800)
+    raw_before = sha256_tree(os.path.join(root, "raw"))
+    record_path = os.path.join(root, "raw", "recording.json")
+    record_before = stat_pair(record_path)
+
+    exported = subprocess.run(
+        [binary, "--open-project", root, "--export-context"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if exported.returncode != 0:
+        print(f"mentor context: expected exit 0, got {exported.returncode}", file=sys.stderr)
+        print(exported.stdout, exported.stderr, file=sys.stderr)
+        return 1
+    if "context exported:" not in exported.stdout:
+        print("mentor context: no 'context exported:' line", file=sys.stderr)
+        print(exported.stdout, exported.stderr, file=sys.stderr)
+        return 1
+
+    studio = os.path.join(root, "studio")
+    context_path = os.path.join(studio, "mentor", "context.json")
+    if not os.path.isfile(context_path):
+        print(f"mentor context: missing {context_path}", file=sys.stderr)
+        return 1
+
+    # Read-only like --verify: no studio edit and no notes sidecar are created.
+    for unexpected in ("session.tracktionedit", "notes.json"):
+        if os.path.exists(os.path.join(studio, unexpected)):
+            print(f"mentor context: --export-context wrote studio/{unexpected}", file=sys.stderr)
+            return 1
+
+    with open(context_path, encoding="utf-8") as handle:
+        first = json.load(handle)
+
+    checks = []
+    if first.get("schemaVersion") != 1:
+        checks.append(f"schemaVersion={first.get('schemaVersion')!r}")
+    if not isinstance(first.get("generatedAt"), str) or not first["generatedAt"].endswith("Z"):
+        checks.append(f"generatedAt={first.get('generatedAt')!r}")
+    if (first.get("tool") or {}).get("name") != "raw-radio-studio":
+        checks.append("tool.name")
+    session = first.get("session") or {}
+    for key, expected in (
+        ("slug", "ctest-project"),
+        ("root", "."),
+        ("editFile", "studio/session.tracktionedit"),
+        ("studioDir", "studio"),
+        ("sampleRate", 48000),
+        ("channels", 2),
+        ("source", "concert-project"),
+    ):
+        if session.get(key) != expected:
+            checks.append(f"session.{key}={session.get(key)!r} (expected {expected!r})")
+    tracks = first.get("tracks") or []
+    if len(tracks) != 2 or [t.get("index") for t in tracks] != [1, 2]:
+        checks.append(f"tracks={tracks}")
+    elif not all(isinstance(t.get("plugins"), list) for t in tracks):
+        checks.append("tracks[].plugins missing")
+    master = first.get("master") or {}
+    if not isinstance(master.get("plugins"), list) or "masteringTargets" not in master:
+        checks.append("master block incomplete")
+    regions = first.get("regions") or []
+    if len(regions) != 1 or regions[0].get("label") != "Song A":
+        checks.append(f"regions={regions}")
+    markers = first.get("markers") or []
+    if len(markers) != 1 or markers[0].get("label") != "Start":
+        checks.append(f"markers={markers}")
+    if first.get("metrics") != []:
+        checks.append(f"metrics={first.get('metrics')!r}")
+    guide = first.get("guide") or {}
+    if guide.get("path") != "docs/MIXING_GUIDE.md" or len(str(guide.get("sha256", ""))) != 64:
+        checks.append(f"guide={guide}")
+    if checks:
+        print(f"mentor context: unexpected content: {'; '.join(checks)}", file=sys.stderr)
+        return 1
+
+    verifier = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts",
+                            "check-mentor-context.py")
+    if not os.path.isfile(verifier):
+        print(f"mentor context: verifier missing: {verifier}", file=sys.stderr)
+        return 1
+    verified = subprocess.run([sys.executable, verifier, context_path],
+                              capture_output=True, text=True, timeout=60)
+    if verified.returncode != 0:
+        print("mentor context: verifier failed", file=sys.stderr)
+        print(verified.stdout, verified.stderr, file=sys.stderr)
+        return 1
+
+    # Repeat: identical except `generatedAt`.
+    again = subprocess.run(
+        [binary, "--open-project", root, "--export-context"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if again.returncode != 0:
+        print(f"mentor context: repeat expected exit 0, got {again.returncode}", file=sys.stderr)
+        print(again.stdout, again.stderr, file=sys.stderr)
+        return 1
+    with open(context_path, encoding="utf-8") as handle:
+        second = json.load(handle)
+    if strip_generated_at(first) != strip_generated_at(second):
+        print("mentor context: repeat run changed the context (except generatedAt)",
+              file=sys.stderr)
+        return 1
+
+    # Custom destination (relative to the working directory) is honoured.
+    custom = subprocess.run(
+        [binary, "--open-project", root, "--export-context", "mentor-custom/ctx.json"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=tmp,
+    )
+    custom_path = os.path.join(tmp, "mentor-custom", "ctx.json")
+    if custom.returncode != 0 or not os.path.isfile(custom_path):
+        print(f"mentor context: custom destination failed ({custom.returncode})",
+              file=sys.stderr)
+        print(custom.stdout, custom.stderr, file=sys.stderr)
+        return 1
+    with open(custom_path, encoding="utf-8") as handle:
+        custom_doc = json.load(handle)
+    if strip_generated_at(custom_doc) != strip_generated_at(first):
+        print("mentor context: custom destination differs from the default export",
+              file=sys.stderr)
+        return 1
+
+    # M3: the guide hash is baked in at configure time and matches the repo doc.
+    guide_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs",
+                              "MIXING_GUIDE.md")
+    with open(guide_file, "rb") as handle:
+        expected_sha = hashlib.sha256(handle.read()).hexdigest()
+    if guide["sha256"] != expected_sha:
+        print(f"mentor context: guide sha {guide['sha256']!r} != docs {expected_sha!r}",
+              file=sys.stderr)
+        return 1
+
+    # m7: write error (destination is an existing directory) → exit 1 and the
+    # previous context file is left intact.
+    with open(context_path, "rb") as handle:
+        context_before_failure = handle.read()
+    dir_destination = os.path.join(tmp, "mentor-dir-as-file")
+    os.makedirs(dir_destination, exist_ok=True)
+    failed_write = subprocess.run(
+        [binary, "--open-project", root, "--export-context", "mentor-dir-as-file"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=tmp,
+    )
+    if failed_write.returncode != 1:
+        print(f"mentor context: unwritable destination expected exit 1, got "
+              f"{failed_write.returncode}", file=sys.stderr)
+        print(failed_write.stdout, failed_write.stderr, file=sys.stderr)
+        return 1
+    with open(context_path, "rb") as handle:
+        if handle.read() != context_before_failure:
+            print("mentor context: failed write corrupted the previous context",
+                  file=sys.stderr)
+            return 1
+
+    # m7: writing into the read-only source (raw/) is refused before opening.
+    into_raw = subprocess.run(
+        [binary, "--open-project", root, "--export-context",
+         os.path.join(root, "raw", "ctx.json")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if into_raw.returncode != 2:
+        print(f"mentor context: --export-context raw/... expected exit 2, got "
+              f"{into_raw.returncode}", file=sys.stderr)
+        print(into_raw.stdout, into_raw.stderr, file=sys.stderr)
+        return 1
+    if os.path.exists(os.path.join(root, "raw", "ctx.json")):
+        print("mentor context: wrote into raw/", file=sys.stderr)
+        return 1
+
+    # Read-only: raw/ and record.json are unchanged; nothing else appeared outside studio/.
+    if sha256_tree(os.path.join(root, "raw")) != raw_before:
+        print("mentor context: --export-context changed raw/", file=sys.stderr)
+        return 1
+    if stat_pair(record_path) != record_before:
+        print("mentor context: --export-context changed record.json", file=sys.stderr)
+        return 1
+
+    # Standalone mode: without --open-project, mixed with another mode or an early
+    # headless flag (`--list-plugins`, `--measure`, `--version`, …) → exit 2.
+    for bad_args, label in (
+        (["--export-context"], "no --open-project"),
+        (["--open-project", root, "--verify", "--export-context"], "--verify"),
+        (["--open-project", root, "--export-context", "--apply-mix", "mix.json"], "--apply-mix"),
+        (["--open-project", root, "--export-context", "--plain-render"], "render flag"),
+        (["--open-project", root, "--export-context", "--list-plugins"], "--list-plugins"),
+        (["--open-project", root, "--export-context", "--measure", "x.wav"], "--measure"),
+        (["--open-project", root, "--export-context", "--list-devices"], "--list-devices"),
+        (["--open-project", root, "--export-context", "--selftest-concert-session", "x"],
+         "--selftest-concert-session"),
+        (["--open-project", root, "--export-context", "--version"], "--version"),
+    ):
+        bad = subprocess.run([binary] + bad_args, capture_output=True, text=True, timeout=120)
+        if bad.returncode != 2:
+            print(f"mentor context: {label} expected exit 2, got {bad.returncode}",
+                  file=sys.stderr)
+            print(bad.stdout, bad.stderr, file=sys.stderr)
+            return 1
+
+    # M1/M4: buses/sends exported after a mix recipe (cue returns excluded from
+    # tracks[], canonical code-point order "Bus 10" < "Bus 2"); re-export over the
+    # existing saved edit stays read-only, and the verifier accepts the document.
+    mix_path = os.path.join(tmp, "mentor-buses.json")
+    with open(mix_path, "w", encoding="utf-8") as handle:
+        json.dump({
+            "version": 1,
+            "buses": [
+                {"name": "Bus 2", "returnGainDb": -6.0},
+                {"name": "Bus 10", "returnGainDb": -6.0},
+            ],
+            "sends": [
+                {"trackIndex": 1, "bus": "Bus 10", "levelDb": -10.0, "enabled": True},
+            ],
+        }, handle)
+
+    applied = subprocess.run(
+        [binary, "--open-project", root, "--apply-mix", mix_path],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if applied.returncode != 0:
+        print(f"mentor context: --apply-mix buses failed ({applied.returncode})",
+              file=sys.stderr)
+        print(applied.stdout, applied.stderr, file=sys.stderr)
+        return 1
+
+    edit_path = os.path.join(studio, "session.tracktionedit")
+    notes_path = os.path.join(studio, "notes.json")
+    edit_before = stat_pair(edit_path)
+    notes_before = stat_pair(notes_path) if os.path.exists(notes_path) else None
+
+    reexported = subprocess.run(
+        [binary, "--open-project", root, "--export-context"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if reexported.returncode != 0:
+        print(f"mentor context: re-export over saved edit failed ({reexported.returncode})",
+              file=sys.stderr)
+        print(reexported.stdout, reexported.stderr, file=sys.stderr)
+        return 1
+
+    if stat_pair(edit_path) != edit_before or (
+            (stat_pair(notes_path) if os.path.exists(notes_path) else None) != notes_before):
+        print("mentor context: re-export changed the studio edit/notes", file=sys.stderr)
+        return 1
+
+    with open(context_path, encoding="utf-8") as handle:
+        with_buses = json.load(handle)
+
+    bus_names = [bus.get("name") for bus in with_buses.get("buses", [])]
+    if bus_names != ["Bus 10", "Bus 2"]:
+        print(f"mentor context: buses order/content unexpected: {bus_names}", file=sys.stderr)
+        return 1
+    if len(with_buses.get("tracks", [])) != 2:
+        print(f"mentor context: cue return tracks leaked into tracks[]: "
+              f"{with_buses.get('tracks')}", file=sys.stderr)
+        return 1
+    sends_out = with_buses.get("sends", [])
+    if len(sends_out) != 1 or sends_out[0].get("bus") != "Bus 10" \
+            or sends_out[0].get("trackIndex") != 1:
+        print(f"mentor context: sends unexpected: {sends_out}", file=sys.stderr)
+        return 1
+
+    verified_again = subprocess.run([sys.executable, verifier, context_path],
+                                    capture_output=True, text=True, timeout=60)
+    if verified_again.returncode != 0:
+        print("mentor context: verifier rejected the buses/sends export", file=sys.stderr)
+        print(verified_again.stdout, verified_again.stderr, file=sys.stderr)
+        return 1
+
+    if sha256_tree(os.path.join(root, "raw")) != raw_before:
+        print("mentor context: buses export changed raw/", file=sys.stderr)
+        return 1
+    if stat_pair(record_path) != record_before:
+        print("mentor context: buses export changed record.json", file=sys.stderr)
+        return 1
+
+    return 0
+
+
 def check_region_end_verify(binary: str, tmp: str) -> int:
     """M2: a region whose manifest `endFrame` disagrees with the engine must FAIL.
 
@@ -733,6 +1040,12 @@ def main() -> int:
         # Region mix scenes CLI smoke: apply-mix saves, export applies, --no-scenes
         # ignores the scene.
         status = check_mix_scenes(binary, tmp)
+
+        if status != 0:
+            return status
+
+        # R7-1: mentor context export (read-only, schema, repeatability, usage).
+        status = check_mentor_context(binary, tmp)
 
         if status != 0:
             return status

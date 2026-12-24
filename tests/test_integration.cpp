@@ -58,6 +58,8 @@ int main (int argc, char** argv)
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
 #include "studio/MixRecipeApply.h"
+#include "studio/MentorContext.h"
+#include "studio/MentorContextExport.h"
 #include "studio/PluginSettingsTransfer.h"
 #include "studio/MultitrackExport.h"
 #include "studio/RegionSceneController.h"
@@ -43958,4 +43960,310 @@ TEST_CASE ("engine status i18n: UI surfaces localise engine errors under RU and 
         CHECK (localizeEngineMessage ("Saved audio device \"X\" is not available. Choose a device in the Device panel.")
                == "Saved audio device \"X\" is not available. Choose a device in the Device panel.");
     }
+}
+
+//==============================================================================
+// R7-1 (FR-MM-16 / NG12): the mentor context export from a real concert Session.
+// It must read the saved mix state (gains, plugins, scene, mastering targets,
+// metrics report), keep `raw/`/`record.json`/the studio edit/notes untouched and
+// serialise byte-identically on a repeat run (except `generatedAt`).
+TEST_CASE ("mentor context: export reads the session read-only and is deterministic")
+{
+    auto dir = scratchDirectory ("mentor-context");
+    const juce::String markersJson =
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" },"
+        "{ \"id\": \"m-2\", \"kind\": \"region\", \"frame\": 9600, \"endFrame\": 24000, "
+        "\"label\": \"Song A\" }";
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l", "room_r" },
+                               markersJson, true);
+    SourceSnapshot rawSnapshot (dir);
+
+    auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    int regionMarkerId = 0;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project, /*persist*/ true));
+
+        for (const auto& marker : session.getMarkers())
+            if (marker.isRegion)
+                regionMarkerId = marker.markerId;
+
+        REQUIRE (regionMarkerId > 0);
+
+        // M2: -100 dB is the fader mute detent (Session clamps -100..+12).
+        REQUIRE (session.setTrackGainDb (0, -100.0f));
+        REQUIRE (session.setTrackPan (0, -0.25f));
+        REQUIRE (session.setTrackMute (0, true));
+
+        juce::String error;
+        REQUIRE (session.insertBuiltinPlugin (0, "eq", error));
+        REQUIRE (session.setMasterGainDb (-100.0f));
+
+        // m4/M1: cue buses with non-empty buses[]/sends[]; the return tracks are
+        // listed under buses[] and excluded from tracks[].
+        const int cueBus2 = session.createCueMix ("Bus 2");
+        REQUIRE (cueBus2 >= 0);
+        const int cueBus10 = session.createCueMix ("Bus 10");
+        REQUIRE (cueBus10 >= 0);
+
+        const auto cueBus2Info = session.getCueMix (cueBus2);
+        const auto cueBus10Info = session.getCueMix (cueBus10);
+        REQUIRE (cueBus2Info.returnTrackIndex >= 0);
+        REQUIRE (cueBus10Info.returnTrackIndex >= 0);
+        REQUIRE (session.setTrackGainDb (cueBus2Info.returnTrackIndex, -100.0f));
+        REQUIRE (session.setTrackGainDb (cueBus10Info.returnTrackIndex, -6.0f));
+
+        REQUIRE (session.setCueSendEnabled (0, cueBus10, true));
+        REQUIRE (session.setCueSendLevelDb (0, cueBus10, -10.0f, true, true));
+        REQUIRE (session.setCueSendEnabled (1, cueBus2, true));
+        REQUIRE (session.setCueSendLevelDb (1, cueBus2, -20.0f, true, true));
+
+        const auto sceneJson =
+            "{ \"version\": 1, \"tracks\": [ { \"index\": 1, \"gainDb\": -12.0 } ] }";
+        REQUIRE (session.setMixScene (regionMarkerId, sceneJson, error));
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    // A synthetic render report (what `--export-regions` writes next to a WAV).
+    const auto rendersDir = dir.getChildFile ("studio").getChildFile ("Renders");
+    REQUIRE (rendersDir.createDirectory());
+    REQUIRE (rendersDir.getChildFile ("01_Song A.report.json").replaceWithText (
+        "{ \"file\": \"01_Song A.wav\", \"ok\": true, \"measured\": { "
+        "\"integratedLufs\": -13.5, \"truePeakDb\": -1.0, \"samplePeakDb\": -1.2, "
+        "\"monoSumIntegratedLufs\": -13.9, \"monoSumTruePeakDb\": -1.1, "
+        "\"deltaStereoMonoLu\": -0.4 } }"));
+
+    const auto editFile = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    const auto editBefore = fileFingerprint (editFile);
+    const auto notesBefore = fileFingerprint (notesFile);
+
+    auto reloaded = StudioProject::load (dir);
+    REQUIRE (reloaded.success);
+
+    AudioEngine audio (false);
+    Session readSession (audio);
+    REQUIRE (readSession.openConcertSession (*reloaded.project, /*persist*/ false));
+
+    rrs::mentor::Context context;
+    REQUIRE (rrs::mentor::buildContext (readSession, *reloaded.project, context));
+
+    CHECK (context.schemaVersion == 1);
+    CHECK (context.toolName == "raw-radio-studio");
+    CHECK (context.toolVersion.isNotEmpty());
+    CHECK (context.generatedAt.length() == 20);
+    CHECK (context.generatedAt.endsWithChar ('Z'));
+
+    CHECK (context.session.slug == "lissa-day-041226");
+    CHECK (context.session.name == reloaded.project->getConcert());
+    CHECK (context.session.name.isNotEmpty());
+    CHECK (context.session.root == ".");
+    CHECK (context.session.editFile == "studio/session.tracktionedit");
+    CHECK (context.session.studioDir == "studio");
+    CHECK (context.session.sampleRate == 48000);
+    CHECK (context.session.channels == 3);
+    CHECK (context.session.source == "concert-project");
+    CHECK (context.session.editLengthSeconds > 0.0);
+
+    // Return tracks of the two cue buses are excluded from tracks[].
+    REQUIRE (context.tracks.size() == 3);
+
+    const auto& t1 = context.tracks[0];
+    CHECK (t1.index == 1);
+    CHECK (t1.name == "mic_1");
+    CHECK (t1.hasRole);
+    CHECK (t1.role == "mic_1");
+    CHECK (t1.gainDb == doctest::Approx (-100.0));
+    CHECK (t1.pan == doctest::Approx (-0.25));
+    CHECK (t1.muted);
+    CHECK (t1.clipsCount == 1);
+    REQUIRE (t1.plugins.size() == 1);
+    CHECK (t1.plugins[0].builtin);
+    CHECK (t1.plugins[0].builtinId == "eq");
+    CHECK_FALSE (t1.plugins[0].params.empty());
+
+    for (const auto& track : context.tracks)
+    {
+        if (track.index == 2 || track.index == 3)
+        {
+            CHECK (track.hasLinkedGroup);
+            CHECK (track.linkedGroup == "pair_room");
+        }
+    }
+
+    REQUIRE (context.buses.size() == 2);
+
+    for (const auto& bus : context.buses)
+    {
+        if (bus.name == "Bus 2")
+            CHECK (bus.returnGainDb == doctest::Approx (-100.0));
+        else if (bus.name == "Bus 10")
+            CHECK (bus.returnGainDb == doctest::Approx (-6.0));
+        else
+            CHECK_MESSAGE (false, "unexpected bus: " << bus.name);
+    }
+
+    REQUIRE (context.sends.size() == 2);
+
+    for (const auto& send : context.sends)
+    {
+        if (send.trackIndex == 1)
+        {
+            CHECK (send.bus == "Bus 10");
+            CHECK (send.levelDb == doctest::Approx (-10.0));
+            CHECK (send.enabled);
+        }
+        else if (send.trackIndex == 2)
+        {
+            CHECK (send.bus == "Bus 2");
+            CHECK (send.levelDb == doctest::Approx (-20.0));
+            CHECK (send.enabled);
+        }
+        else
+        {
+            CHECK_MESSAGE (false, "unexpected send track: " << send.trackIndex);
+        }
+    }
+
+    CHECK (context.masterGainDb == doctest::Approx (-100.0));
+    CHECK (context.masteringTargets.normaliseByLUFS);
+    CHECK (context.masteringTargets.normaliseToLevelDb == doctest::Approx (-13.5));
+    CHECK (context.masteringTargets.truePeakCeilingDb == doctest::Approx (-1.0));
+
+    REQUIRE (context.regions.size() == 1);
+    CHECK (context.regions[0].label == "Song A");
+    CHECK (context.regions[0].hasScene);
+    CHECK (context.regions[0].startSeconds == doctest::Approx (0.2).epsilon (0.001));
+    CHECK (context.regions[0].endSeconds == doctest::Approx (0.5).epsilon (0.001));
+
+    REQUIRE (context.markers.size() == 1);
+    CHECK (context.markers[0].label == "Start");
+
+    REQUIRE (context.metrics.size() == 1);
+    CHECK (context.metrics[0].file == "01_Song A.wav");
+    CHECK (context.metrics[0].integratedLufs == doctest::Approx (-13.5));
+    CHECK (context.metrics[0].truePeakDb == doctest::Approx (-1.0));
+    CHECK (context.metrics[0].samplePeakDb == doctest::Approx (-1.2));
+    CHECK (context.metrics[0].hasMonoSumIntegratedLufs);
+    CHECK (context.metrics[0].monoSumIntegratedLufs == doctest::Approx (-13.9));
+    CHECK (context.metrics[0].hasDeltaStereoMonoLu);
+    CHECK (context.metrics[0].deltaStereoMonoLu == doctest::Approx (-0.4));
+
+    // M3: the guide hash is compiled in at configure time (same value as the
+    // CMake `file(SHA256 docs/MIXING_GUIDE.md)` define), never located at runtime.
+    CHECK (context.guide.path == "docs/MIXING_GUIDE.md");
+    CHECK (context.guide.sha256.length() == 64);
+    CHECK (context.guide.sha256 == juce::String (RAW_RADIO_STUDIO_GUIDE_SHA256).toLowerCase());
+    CHECK_FALSE (context.guide.sha256.isEmpty());
+
+    // Read-only: raw/, the studio edit and notes.json are untouched.
+    CHECK (rawSnapshot.unchanged (dir));
+    CHECK (fileFingerprint (editFile) == editBefore);
+    CHECK (fileFingerprint (notesFile) == notesBefore);
+
+    // Default destination and repeatability (byte-identical except generatedAt).
+    juce::String error;
+    const auto defaultFile = rrs::mentor::defaultContextFile (*reloaded.project);
+    CHECK (defaultFile == dir.getChildFile ("studio").getChildFile ("mentor")
+                                .getChildFile ("context.json"));
+
+    REQUIRE (rrs::mentor::exportContext (readSession, *reloaded.project, juce::File(), error));
+    REQUIRE (defaultFile.existsAsFile());
+    const auto text1 = defaultFile.loadFileAsString();
+
+    REQUIRE (rrs::mentor::exportContext (readSession, *reloaded.project, juce::File(), error));
+    const auto text2 = defaultFile.loadFileAsString();
+
+    auto withoutTimestamp = [] (const juce::String& text)
+    {
+        auto parsed = juce::JSON::parse (text);
+
+        if (auto* object = parsed.getDynamicObject())
+            object->setProperty ("generatedAt", "X");
+
+        return juce::JSON::toString (parsed, true);
+    };
+
+    CHECK (withoutTimestamp (text1) == withoutTimestamp (text2));
+
+    const auto parsedVar = juce::JSON::parse (text1);
+    auto* parsed = parsedVar.getDynamicObject();
+    REQUIRE (parsed != nullptr);
+    CHECK ((int) parsed->getProperty ("schemaVersion") == 1);
+    CHECK (parsed->getProperty ("tracks").getArray()->size() == 3);
+    CHECK (parsed->getProperty ("buses").getArray()->size() == 2);
+    CHECK (parsed->getProperty ("sends").getArray()->size() == 2);
+    CHECK (parsed->getProperty ("regions").getArray()->size() == 1);
+    CHECK (parsed->getProperty ("metrics").getArray()->size() == 1);
+
+    // M1: canonical code-point order in the JSON: "Bus 10" < "Bus 2".
+    auto* busArray = parsed->getProperty ("buses").getArray();
+    REQUIRE (busArray != nullptr);
+    CHECK ((*busArray)[0].getDynamicObject()->getProperty ("name").toString() == "Bus 10");
+    CHECK ((*busArray)[1].getDynamicObject()->getProperty ("name").toString() == "Bus 2");
+
+    // A custom destination is honoured as well.
+    const auto customFile = dir.getChildFile ("studio").getChildFile ("mentor").getChildFile ("alt.json");
+    REQUIRE (rrs::mentor::exportContext (readSession, *reloaded.project, customFile, error));
+    CHECK (customFile.existsAsFile());
+    CHECK (withoutTimestamp (customFile.loadFileAsString()) == withoutTimestamp (text1));
+
+    readSession.close();
+}
+
+// R7 review m2/m3: warning text has absolute paths scrubbed to `<path>` (the
+// bare-recording warning carries the absolute studio path), and the recording
+// root is reported as `source: "recording-root"`.
+TEST_CASE ("mentor context: warning absolute paths are scrubbed and recording-root source is reported")
+{
+    auto dir = scratchDirectory ("mentor-context-recording-root");
+    ConcertFixtureDir fixture (
+        dir, juce::StringArray { "mic_1", "room_l" },
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" }",
+        /*asProject*/ false);
+
+    auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project, /*persist*/ false));
+
+    rrs::mentor::Context context;
+    REQUIRE (rrs::mentor::buildContext (session, *loaded.project, context));
+
+    CHECK (context.session.source == "recording-root");
+    CHECK (context.guide.sha256.length() == 64);
+
+    const auto rootPath = dir.getFullPathName();
+    const auto joined = context.warnings.joinIntoString ("\n");
+    REQUIRE (joined.isNotEmpty());
+    CHECK (joined.contains ("<path>"));
+    CHECK (joined.contains ("next to the recording"));
+    CHECK_FALSE (joined.contains (rootPath));
+    CHECK_FALSE (joined.contains ("/Users/"));
+    CHECK_FALSE (joined.contains ("/tmp/"));
+    CHECK_FALSE (joined.contains ("/var/"));
+    CHECK_FALSE (joined.contains ("/private/"));
+
+    const auto json = rrs::mentor::toJson (context, true);
+    CHECK_FALSE (json.contains (rootPath));
+    CHECK_FALSE (json.contains ("/private/"));
+
+    // m7: writing the context into the read-only source is refused by the library.
+    juce::String error;
+    CHECK_FALSE (rrs::mentor::exportContext (session, *loaded.project,
+                                             dir.getChildFile ("raw").getChildFile ("ctx.json"),
+                                             error));
+    CHECK (error.contains ("read-only session source"));
+
+    session.close();
 }
