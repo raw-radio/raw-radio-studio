@@ -1,0 +1,132 @@
+{
+    "schemaVersion": 1,
+    "generatedAt": "2026-12-24T12:00:00Z",
+    "tool": {
+        "name": "raw-radio-studio",
+        "version": "0.1.3"
+    },
+    "session": {
+        "slug": "sample-session",
+        "name": "Sample Session",
+        "root": ".",
+        "editFile": "studio/session.tracktionedit",
+        "studioDir": "studio",
+        "sampleRate": 48000,
+        "channels": 2,
+        "editLengthSeconds": 12.5,
+        "source": "concert-project"
+    },
+    "tracks": [
+        {
+            "index": 1,
+            "name": "mic_1",
+            "role": "mic_1",
+            "gainDb": -3.0,
+            "pan": 0.0,
+            "muted": false,
+            "plugins": [
+                {
+                    "kind": "builtin",
+                    "builtin": "eq",
+                    "name": "4-band EQ",
+                    "enabled": true,
+                    "params": {
+                        "low shelf freq": 80.0,
+                        "low shelf gain": -1.5
+                    }
+                },
+                {
+                    "kind": "external",
+                    "format": "AudioUnit",
+                    "vendor": "Apple",
+                    "name": "AUPeakLimiter",
+                    "enabled": true,
+                    "missing": false
+                }
+            ],
+            "clipsCount": 1
+        },
+        {
+            "index": 2,
+            "name": "room_r",
+            "role": "room_r",
+            "gainDb": 0.0,
+            "pan": 1.0,
+            "muted": false,
+            "linkedGroup": "pair_room",
+            "plugins": [],
+            "clipsCount": 1
+        }
+    ],
+    "buses": [
+        {
+            "name": "Reverb",
+            "returnGainDb": -8.0,
+            "plugins": [
+                {
+                    "kind": "builtin",
+                    "builtin": "reverb",
+                    "name": "Reverb",
+                    "enabled": true,
+                    "params": {
+                        "room size": 0.65,
+                        "mix proportion": 1.0
+                    }
+                }
+            ]
+        }
+    ],
+    "sends": [
+        {
+            "trackIndex": 1,
+            "bus": "Reverb",
+            "levelDb": -10.0,
+            "enabled": true
+        }
+    ],
+    "master": {
+        "gainDb": -1.0,
+        "plugins": [],
+        "masteringTargets": {
+            "normaliseByLUFS": true,
+            "normaliseToLevelDb": -13.5,
+            "limitTruePeak": true,
+            "truePeakCeilingDb": -1.0,
+            "dither": false
+        }
+    },
+    "regions": [
+        {
+            "label": "Song A",
+            "startSeconds": 0.0,
+            "endSeconds": 10.0,
+            "markerId": 1,
+            "hasScene": true
+        }
+    ],
+    "markers": [
+        {
+            "label": "Start",
+            "seconds": 0.0,
+            "markerId": 2
+        }
+    ],
+    "metrics": [
+        {
+            "file": "01_Song A.wav",
+            "measured": {
+                "integratedLufs": -13.5,
+                "truePeakDb": -1.0,
+                "samplePeakDb": -1.2,
+                "monoSumIntegratedLufs": -13.9,
+                "monoSumTruePeakDb": -1.1,
+                "deltaStereoMonoLu": -0.4
+            }
+        }
+    ],
+    "warnings": [],
+    "guide": {
+        "path": "docs/MIXING_GUIDE.md",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+}

@@ -23,6 +23,8 @@
 #include "studio/MixRecipeApply.h"
 #include "studio/ExportCli.h"
 #include "studio/ExportSelection.h"
+#include "studio/MentorContext.h"
+#include "studio/MentorContextExport.h"
 #include "studio/MultitrackExport.h"
 #include "studio/PluginHost.h"
 #include "studio/TimeStretch.h"
@@ -119,6 +121,12 @@ namespace
     //                                         `exported: n/N <path> <s>s` line each,
     //                                         then `regions exported: N` (exit 1 if a
     //                                         region failed; never with `--verify`).
+    //     `--export-context [<file>]`         with `--open-project`: export the read-only
+    //                                         mentor context JSON (R7-1, FR-MM-16) to
+    //                                         <file> (default `<root>/studio/mentor/context.json`);
+    //                                         standalone (refused with --verify/--apply-mix/
+    //                                         authoring/render flags), never mutates the
+    //                                         session or `raw/`.
     //
     // They deliberately reuse `rrs::AudioEngine` (the same Tracktion
     // Engine + DeviceManager path the GUI uses), so a green self-test means the
@@ -1023,6 +1031,10 @@ namespace
 
         // `--no-scenes`: do not apply region mix scenes during region/stems export.
         bool applyScenes = true;
+
+        // `--export-context [<file>]` (R7-1): standalone read-only mentor context export.
+        bool exportContext = false;
+        juce::File contextFile;
     };
 
     int runOpenConcertProject (const juce::String& path, bool verify,
@@ -1045,10 +1057,38 @@ namespace
         rrs::AudioEngine audio (false);
         rrs::Session session (audio);
 
-        if (! session.openConcertSession (project, /*persist=*/! verify))
+        // `--export-context` is a read-only export like `--verify`: the session is
+        // opened with `persist = false` (no studio edit/notes write, no `raw/` writes);
+        // its only output is the context JSON file.
+        const bool readOnlyRun = verify || request.exportContext;
+
+        if (! session.openConcertSession (project, /*persist=*/! readOnlyRun))
         {
             std::cerr << "error: " << session.getLastError() << std::endl;
             return 1;
+        }
+
+        if (request.exportContext)
+        {
+            const auto destination = request.contextFile != juce::File()
+                                         ? request.contextFile
+                                         : rrs::mentor::defaultContextFile (project);
+            juce::String contextError;
+
+            if (! rrs::mentor::exportContext (session, project, destination, contextError))
+            {
+                std::cerr << "error: " << contextError << std::endl;
+                return 1;
+            }
+
+            for (const auto& warning : project.getWarnings())
+                std::cout << "  warning: " << warning << std::endl;
+
+            for (const auto& warning : session.getStudioWarnings())
+                std::cout << "  warning: " << warning << std::endl;
+
+            std::cout << "context exported: " << destination.getFullPathName() << std::endl;
+            return 0;
         }
 
         // A region scene naming an external plugin needs the scanned list, exactly
@@ -3072,6 +3112,19 @@ int main (int argc, char* argv[])
         }
     }
 
+    // R7-1: `--export-context` is a standalone read-only export of the open
+    // project; without `--open-project` (or mixed with another mode) it is a
+    // usage error (exit 2) BEFORE `--version` and every early headless mode.
+    {
+        const auto validation = rrs::exportcli::validateExportContextFromArgs (args);
+
+        if (! validation.ok)
+        {
+            std::cerr << "error: " << validation.error << std::endl;
+            return 2;
+        }
+    }
+
     // `--version` is handled first and unconditionally (see note above).
     if (args.contains ("--version"))
     {
@@ -3255,6 +3308,7 @@ int main (int argc, char* argv[])
             "                [--true-peak <x>] [--plain-render]\n"
             "                [--export-multitrack <dir>] [--export-stems <dir> [--include-master]]\n"
             "                [--region <n|label> | --range <a:b>] [--tracks 1,2,7] [--no-scenes]\n"
+            "                [--export-context [<file>]]\n"
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
             "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
@@ -3276,7 +3330,9 @@ int main (int argc, char* argv[])
             "                               (needs --open-project); --tracks 1,2,7 picks tracks\n"
             "                               for --export-multitrack/--stems/--export-session/\n"
             "                               --export-regions (cue returns are always kept)\n"
-            "  --no-scenes:                 do not apply region mix scenes during export\n";
+            "  --no-scenes:                 do not apply region mix scenes during export\n"
+            "  --export-context [<file>]:   read-only mentor context JSON export (standalone;\n"
+            "                               default <root>/studio/mentor/context.json)\n";
 
         // The path must be a value, not the next flag (`--open-project --verify` used to
         // be treated as the path "--verify" and failed deeper with exit 1).
@@ -3382,6 +3438,19 @@ int main (int argc, char* argv[])
                 exportRegionsDir = juce::File::getCurrentWorkingDirectory().getChildFile (dir);
         }
 
+        const bool exportContext = args.contains ("--export-context");
+        juce::File contextFile;
+
+        if (exportContext)
+        {
+            // Conflicts with --verify/--apply-mix/authoring/render flags are
+            // refused by `validateExportContextFromArgs` before this point.
+            const auto path = valueAfter ("--export-context");
+
+            if (path.isNotEmpty())
+                contextFile = juce::File::getCurrentWorkingDirectory().getChildFile (path);
+        }
+
         if (verify && (exportSession || plainRender || hasNormalise || hasTruePeak))
         {
             std::cerr << "error: --verify cannot be combined with a render/mastering flag "
@@ -3452,6 +3521,8 @@ int main (int argc, char* argv[])
         request.applyMixPath = applyMixPath;
         request.exportSessionFile = exportSessionFile;
         request.masteringOverrides = masteringOverrides;
+        request.exportContext = exportContext;
+        request.contextFile = contextFile;
 
         const bool exportMultitrack = args.contains ("--export-multitrack");
         const bool exportStems = args.contains ("--export-stems");

@@ -45,6 +45,7 @@
 #include "studio/RegionSceneController.h"
 #include "studio/ExportSelection.h"
 #include "studio/ExportCli.h"
+#include "studio/MentorContext.h"
 #include "studio/MasteringTargets.h"
 #include "ui/MasteringSettingsModel.h"
 #include "ui/ActionRowLayout.h"
@@ -19122,5 +19123,285 @@ TEST_CASE ("action row: mastering button keeps the 1100x820 minimum a single row
         const auto tiny = actionrow::layout (0, 320, 100, entries);
         CHECK (tiny.rows > narrow.rows);
         checkLayout (tiny, 320);
+    }
+}
+
+//==============================================================================
+// R7-1 (FR-MM-16 / NG12): the mentor context document is a pure, deterministic
+// read-only export. The agent only ever sees this file, so it must never carry a
+// plugin state chunk, a secret/env value or an absolute path — and the same
+// session must serialise byte-identically (except `generatedAt`).
+TEST_CASE ("mentor context: schema, determinism and no secrets")
+{
+    using namespace rrs::mentor;
+
+    // --- small pure helpers ------------------------------------------------
+    CHECK (sha256HexBytes ("abc", 3)
+           == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK (sha256HexBytes ("", 0)
+           == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK (sha256HexBytes (nullptr, 4).isEmpty());
+    CHECK (sha256Hex (juce::File ("/definitely/not/a/guide.html")).isEmpty());
+
+    CHECK (relativeInsideRoot (juce::File ("/a/b"),
+                               juce::File ("/a/b/studio/session.tracktionedit"))
+           == "studio/session.tracktionedit");
+    CHECK (relativeInsideRoot (juce::File ("/a/b"), juce::File ("/a/b")) == ".");
+    CHECK (relativeInsideRoot (juce::File ("/a/b"), juce::File ("/a/other/secret.txt"))
+           == "secret.txt"); // outside the root: no absolute path leaks
+    CHECK (fileNameOf ("/x/y/01_song.wav") == "01_song.wav");
+    CHECK (fileNameOf ("plain.wav") == "plain.wav");
+    CHECK (fileNameOf ("") == "");
+    CHECK (roundDecimal (-0.0000001, 3) == 0.0);
+    CHECK (roundDecimal (1.23456, 3) == doctest::Approx (1.235));
+
+    // --- a non-trivial context, with out-of-order inputs -------------------
+    Context context;
+    context.generatedAt = "2026-12-24T12:00:00Z";
+    context.toolVersion = "0.1.3-test";
+    context.session.slug = "session-1";
+    context.session.name = "Test Session";
+    context.session.root = ".";
+    context.session.editFile = "studio/session.tracktionedit";
+    context.session.studioDir = "studio";
+    context.session.sampleRate = 48000;
+    context.session.channels = 2;
+    context.session.editLengthSeconds = 12.3456789;
+    context.session.source = "concert-project";
+
+    TrackEntry second;
+    second.index = 2;
+    second.name = "room_r";
+    second.role = "room_r";
+    second.hasRole = true;
+    second.gainDb = -2.5;
+    second.pan = 1.0;
+    second.muted = true;
+    second.linkedGroup = "pair_room";
+    second.hasLinkedGroup = true;
+    second.clipsCount = 1;
+
+    PluginEntry builtinEq;
+    builtinEq.builtin = true;
+    builtinEq.builtinId = "eq";
+    builtinEq.name = "4-band EQ";
+    builtinEq.enabled = false;
+    builtinEq.params.push_back ({ "gain 2", 0.25 });
+    builtinEq.params.push_back ({ "low shelf freq", 80.0 });
+    second.plugins.push_back (builtinEq);
+
+    PluginEntry externalLimiter;
+    externalLimiter.builtin = false;
+    externalLimiter.format = "AudioUnit";
+    externalLimiter.vendor = "Apple";
+    externalLimiter.name = "AUPeakLimiter";
+    externalLimiter.enabled = true;
+    externalLimiter.missing = false;
+    second.plugins.push_back (externalLimiter);
+
+    TrackEntry first;
+    first.index = 1;
+    first.name = "mic_1";
+    first.gainDb = -3.5;
+    first.pan = -0.25;
+    first.muted = false;
+    first.clipsCount = 2;
+
+    context.tracks = { second, first }; // out of order on purpose
+
+    context.buses.push_back ({ "Reverb", -8.0, { builtinEq } });
+    context.sends.push_back ({ 2, "Reverb", -10.0, true });
+    context.sends.push_back ({ 1, "Reverb", -12.0, false });
+    context.masterGainDb = -1.5;
+    context.masterPlugins.push_back (externalLimiter);
+    context.masteringTargets.normaliseByLUFS = true;
+    context.masteringTargets.normaliseToLevelDb = -13.5;
+    context.masteringTargets.limitTruePeak = true;
+    context.masteringTargets.truePeakCeilingDb = -1.0;
+    context.masteringTargets.dither = false;
+
+    context.regions.push_back ({ "Song B", 30.0, 60.0, 9, true });
+    context.regions.push_back ({ "Song A", 5.0, 20.0, 3, false });
+    context.markers.push_back ({ "End", 65.0, 12 });
+    context.markers.push_back ({ "Start", 0.5, 11 });
+
+    MetricEntry metric;
+    metric.file = "01_Song A.wav";
+    metric.integratedLufs = -13.5123;
+    metric.truePeakDb = -1.0044;
+    metric.samplePeakDb = -1.23;
+    metric.hasMonoSumIntegratedLufs = true;
+    metric.monoSumIntegratedLufs = -13.9;
+    metric.hasMonoSumTruePeakDb = true;
+    metric.monoSumTruePeakDb = -1.1;
+    metric.hasDeltaStereoMonoLu = true;
+    metric.deltaStereoMonoLu = -0.3877;
+    context.metrics.push_back (metric);
+
+    context.warnings.add ("b warning");
+    context.warnings.add ("a warning");
+    context.warnings.add ("a warning");
+
+    context.guide.path = guideRelativePath;
+    context.guide.sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    const auto json = toJson (context, true);
+    const auto jsonAgain = toJson (context, true);
+    CHECK (json == jsonAgain); // deterministic byte-for-byte
+
+    // Only `generatedAt` may change between two exports of the same session.
+    Context later = context;
+    later.generatedAt = "2026-12-25T00:00:00Z";
+    const auto jsonLater = toJson (later, true);
+    CHECK (jsonLater != json);
+    CHECK (jsonLater.replace ("2026-12-25T00:00:00Z", "2026-12-24T12:00:00Z") == json);
+
+    const auto parsed = juce::JSON::parse (json);
+    auto* root = parsed.getDynamicObject();
+    REQUIRE (root != nullptr);
+    CHECK ((int) root->getProperty ("schemaVersion") == 1);
+    CHECK (root->getProperty ("generatedAt").toString() == "2026-12-24T12:00:00Z");
+
+    auto* tool = root->getProperty ("tool").getDynamicObject();
+    REQUIRE (tool != nullptr);
+    CHECK (tool->getProperty ("name").toString() == "raw-radio-studio");
+    CHECK (tool->getProperty ("version").toString() == "0.1.3-test");
+
+    auto* session = root->getProperty ("session").getDynamicObject();
+    REQUIRE (session != nullptr);
+    CHECK (session->getProperty ("slug").toString() == "session-1");
+    CHECK (session->getProperty ("root").toString() == ".");
+    CHECK (session->getProperty ("editFile").toString() == "studio/session.tracktionedit");
+    CHECK (session->getProperty ("studioDir").toString() == "studio");
+    CHECK (session->getProperty ("source").toString() == "concert-project");
+
+    // Tracks sorted by index; plugins carry identity + params + enabled only.
+    auto* tracks = root->getProperty ("tracks").getArray();
+    REQUIRE (tracks != nullptr);
+    REQUIRE (tracks->size() == 2);
+    auto* track0 = (*tracks)[0].getDynamicObject();
+    auto* track1 = (*tracks)[1].getDynamicObject();
+    REQUIRE (track0 != nullptr);
+    REQUIRE (track1 != nullptr);
+    CHECK ((int) track0->getProperty ("index") == 1);
+    CHECK (track0->getProperty ("name").toString() == "mic_1");
+    CHECK_FALSE (track0->hasProperty ("role"));
+    CHECK_FALSE (track0->hasProperty ("linkedGroup"));
+    CHECK ((int) track1->getProperty ("index") == 2);
+    CHECK (track1->getProperty ("linkedGroup").toString() == "pair_room");
+    CHECK (track1->getProperty ("role").toString() == "room_r");
+    CHECK ((bool) track1->getProperty ("muted") == true);
+
+    auto* plugins = track1->getProperty ("plugins").getArray();
+    REQUIRE (plugins != nullptr);
+    REQUIRE (plugins->size() == 2);
+    auto* builtin = (*plugins)[0].getDynamicObject();
+    auto* external = (*plugins)[1].getDynamicObject();
+    REQUIRE (builtin != nullptr);
+    REQUIRE (external != nullptr);
+    CHECK (builtin->getProperty ("kind").toString() == "builtin");
+    CHECK (builtin->getProperty ("builtin").toString() == "eq");
+    CHECK ((bool) builtin->getProperty ("enabled") == false);
+    auto* params = builtin->getProperty ("params").getDynamicObject();
+    REQUIRE (params != nullptr);
+    CHECK ((double) params->getProperty ("low shelf freq") == doctest::Approx (80.0));
+    CHECK ((double) params->getProperty ("gain 2") == doctest::Approx (0.25));
+    CHECK_FALSE (builtin->hasProperty ("state"));
+    CHECK (external->getProperty ("kind").toString() == "external");
+    CHECK (external->getProperty ("vendor").toString() == "Apple");
+    CHECK (external->getProperty ("format").toString() == "AudioUnit");
+    CHECK_FALSE (external->hasProperty ("state"));
+
+    // Regions sorted by start, markers by time, metrics by file, warnings unique.
+    auto* regions = root->getProperty ("regions").getArray();
+    REQUIRE (regions != nullptr);
+    REQUIRE (regions->size() == 2);
+    CHECK ((*regions)[0].getDynamicObject()->getProperty ("label").toString() == "Song A");
+    CHECK ((*regions)[1].getDynamicObject()->getProperty ("hasScene") == true);
+
+    auto* markers = root->getProperty ("markers").getArray();
+    REQUIRE (markers != nullptr);
+    REQUIRE (markers->size() == 2);
+    CHECK ((*markers)[0].getDynamicObject()->getProperty ("label").toString() == "Start");
+
+    auto* metrics = root->getProperty ("metrics").getArray();
+    REQUIRE (metrics != nullptr);
+    REQUIRE (metrics->size() == 1);
+    auto* metricNode = (*metrics)[0].getDynamicObject();
+    auto* measured = metricNode->getProperty ("measured").getDynamicObject();
+    REQUIRE (measured != nullptr);
+    CHECK ((double) measured->getProperty ("integratedLufs") == doctest::Approx (-13.512));
+    CHECK ((double) measured->getProperty ("deltaStereoMonoLu") == doctest::Approx (-0.388));
+
+    auto* warnings = root->getProperty ("warnings").getArray();
+    REQUIRE (warnings != nullptr);
+    REQUIRE (warnings->size() == 2);
+    CHECK ((*warnings)[0].toString() == "a warning");
+
+    auto* guide = root->getProperty ("guide").getDynamicObject();
+    REQUIRE (guide != nullptr);
+    CHECK (guide->getProperty ("path").toString() == "docs/MIXING_GUIDE.md");
+    CHECK (guide->getProperty ("sha256").toString().length() == 64);
+
+    // No opaque plugin state, no secrets/endpoints, no absolute paths anywhere.
+    CHECK_FALSE (json.contains ("\"state\""));
+    CHECK_FALSE (json.contains ("base64"));
+    CHECK_FALSE (json.contains ("http://"));
+    CHECK_FALSE (json.contains ("https://"));
+    CHECK_FALSE (json.contains ("ollama"));
+    CHECK_FALSE (json.contains ("/Users/"));
+    CHECK_FALSE (json.contains (juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getFullPathName()));
+
+    // --- empty session still yields a valid, link-stable document ----------
+    Context empty;
+    empty.generatedAt = "2026-12-24T12:00:00Z";
+    empty.toolVersion = "0.1.3-test";
+    empty.guide.sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    const auto emptyParsed = juce::JSON::parse (toJson (empty, false));
+    auto* emptyRoot = emptyParsed.getDynamicObject();
+    REQUIRE (emptyRoot != nullptr);
+    CHECK ((int) emptyRoot->getProperty ("schemaVersion") == 1);
+    CHECK (emptyRoot->getProperty ("tracks").getArray()->isEmpty());
+    CHECK (emptyRoot->getProperty ("buses").getArray()->isEmpty());
+    CHECK (emptyRoot->getProperty ("sends").getArray()->isEmpty());
+    CHECK (emptyRoot->getProperty ("regions").getArray()->isEmpty());
+    CHECK (emptyRoot->getProperty ("markers").getArray()->isEmpty());
+    CHECK (emptyRoot->getProperty ("metrics").getArray()->isEmpty());
+    CHECK (emptyRoot->getProperty ("warnings").getArray()->isEmpty());
+    CHECK (emptyRoot->getProperty ("master").getDynamicObject() != nullptr);
+}
+
+// R7-1: `--export-context` is a standalone read-only export of an open project.
+TEST_CASE ("export CLI: --export-context is standalone and needs --open-project")
+{
+    using namespace rrs::exportcli;
+
+    CHECK (validateExportContextFromArgs (juce::StringArray { "--version" }).ok);
+    CHECK (validateExportContextFromArgs (
+        juce::StringArray { "--open-project", "dir", "--export-context" }).ok);
+    CHECK (validateExportContextFromArgs (
+        juce::StringArray { "--open-project", "dir", "--export-context", "out.json" }).ok);
+    CHECK (validateExportContextFromArgs (
+        juce::StringArray { "--export-context", "out.json", "--open-project", "dir" }).ok);
+
+    {
+        const auto result = validateExportContextFromArgs (
+            juce::StringArray { "--export-context" });
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--export-context needs --open-project"));
+    }
+
+    for (const auto& conflicting : { "--verify", "--apply-mix", "--add-marker", "--add-region",
+                                     "--export-session", "--export-regions", "--export-multitrack",
+                                     "--export-stems", "--plain-render", "--tracks",
+                                     "--no-scenes" })
+    {
+        const auto result = validateExportContextFromArgs (
+            juce::StringArray { "--open-project", "dir", "--export-context", conflicting });
+        CHECK_FALSE (result.ok);
+        CHECK (result.error.contains ("--export-context cannot be combined with"));
+        CHECK (result.error.contains (conflicting));
     }
 }

@@ -212,6 +212,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/InputTrackModel.cpp
     src/studio/RoutingModel.cpp
     src/studio/LastDirectoryStore.cpp
+    src/studio/MentorContextExport.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/MixRecipeApply.cpp
@@ -299,7 +300,10 @@ target_compile_definitions(raw_radio_studio PRIVATE
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:raw_radio_studio,JUCE_VERSION>"
     # Version banner (see src/main.cpp).
     RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}"
-    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}")
+    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}"
+    # R7-1 (FR-MM-16): the mentor context export hashes docs/MIXING_GUIDE.md; the
+    # build tree locates it via this source directory (never written to the JSON).
+    RAW_RADIO_STUDIO_DOCS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/docs")
 
 if(APPLE)
     target_compile_definitions(raw_radio_studio PRIVATE JUCE_PLUGINHOST_AU=1)
@@ -426,6 +430,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/MixRecipeApply.cpp
+    src/studio/MentorContextExport.cpp
     src/studio/MultitrackExport.cpp
     src/studio/RegionSceneController.cpp
     src/studio/AbReference.cpp
@@ -481,7 +486,9 @@ target_compile_definitions(raw_radio_studio_integration_tests PRIVATE
     RRS_STUDIO_TEST_HOOKS=1
     # Session::writeStudioNotes stamps the sidecar; keep it in step with the app.
     RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}"
-    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}")
+    RAW_RADIO_STUDIO_TRACKTION_VERSION="${RAW_RADIO_STUDIO_TRACKTION_VERSION}"
+    # R7-1: the mentor context export hashes docs/MIXING_GUIDE.md (see the app).
+    RAW_RADIO_STUDIO_DOCS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/docs")
 
 if(APPLE)
     target_compile_definitions(raw_radio_studio_integration_tests PRIVATE JUCE_PLUGINHOST_AU=1)
