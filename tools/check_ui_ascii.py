@@ -239,6 +239,74 @@ UI_CALL_RE = re.compile (
     r'|withMessage|withButton|setTextToShowWhenEmpty|setValueSuffix|setValue'
     r'|addTextEditor|addComboBox|drawText|drawFittedText)\s*\(')
 
+KEY_MACRO_DEFINE_RE = re.compile (
+    r'^\s*#define\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*X\s*\)\s*\\?\s*$')
+KEY_MACRO_REF_RE = re.compile (
+    r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*X\s*\)\s*\\?\s*$')
+
+
+def collect_key_macros (header_text: str, errors: list) -> dict:
+    """Collects `#define NAME(X) ...` key lists under UiText.h.
+
+    Entries are `("key", name)` for `X(name)` rows or `("ref", macro)` for a
+    nested key-list macro such as `RRS_ENGINE_TEXT_KEYS(X)`."""
+    macros = {}
+    current = None
+
+    for line in header_text.splitlines():
+        if current is None:
+            match = KEY_MACRO_DEFINE_RE.match (line)
+            if match and match.group (1).endswith ("_KEYS"):
+                current = match.group (1)
+                if current in macros:
+                    errors.append ("UiText.h: duplicate key macro " + current)
+                    current = None
+                else:
+                    macros[current] = []
+            continue
+
+        match = KEY_MACRO_RE.match (line)
+        if match:
+            macros[current].append (("key", match.group (1)))
+        else:
+            ref = KEY_MACRO_REF_RE.match (line)
+            if ref:
+                macros[current].append (("ref", ref.group (1)))
+            elif line.strip():
+                errors.append ("UiText.h: unexpected line in " + current + ": " + line.strip())
+                current = None
+                continue
+            else:
+                current = None
+                continue
+
+        if not line.rstrip().endswith ("\\"):
+            current = None
+
+    return macros
+
+
+def expand_key_macro (macros: dict, name: str, errors: list, stack=None) -> list:
+    stack = [] if stack is None else stack
+
+    if name in stack:
+        errors.append ("UiText.h: recursive key macro " + name)
+        return []
+
+    if name not in macros:
+        errors.append ("UiText.h: missing key macro " + name)
+        return []
+
+    keys = []
+
+    for kind, value in macros[name]:
+        if kind == "key":
+            keys.append (value)
+        else:
+            keys.extend (expand_key_macro (macros, value, errors, stack + [name]))
+
+    return keys
+
 # Technical literal allowlist (exact strings / patterns). Lowercase identifiers
 # below cover settings keys (`ui.fxWindowWidth`), JSON/placeholder names,
 # Phosphor icon names and file extensions (`wav`).
@@ -303,22 +371,12 @@ def scan_catalog (root: str):
     except OSError as error:
         return ["cannot read " + header + ": " + str (error)]
 
-    # Macro list keys.
-    in_macro = False
-    keys = []
-
-    for line in header_text.splitlines():
-        if line.startswith ("#define RRS_UI_TEXT_KEYS(X)"):
-            in_macro = True
-            continue
-        if in_macro:
-            match = KEY_MACRO_RE.match (line)
-            if match:
-                keys.append (match.group (1))
-                if not line.rstrip().endswith ("\\"):
-                    in_macro = False
-            elif not line.strip():
-                in_macro = False
+    # Macro list keys (`RRS_UI_TEXT_KEYS`, including nested engine sublists).
+    macro_errors = []
+    macros = collect_key_macros (header_text, macro_errors)
+    errors.extend (macro_errors)
+    keys = expand_key_macro (macros, "RRS_UI_TEXT_KEYS", errors) \
+        if "RRS_UI_TEXT_KEYS" in macros else []
 
     if not keys:
         errors.append ("UiText.h: RRS_UI_TEXT_KEYS key list is empty or missing")

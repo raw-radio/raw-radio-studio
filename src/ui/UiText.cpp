@@ -19,6 +19,20 @@ namespace rrs::detail
     {
         switch (key)
         {
+            // P0.5b engine messages: verbatim `src/studio` canonical English.
+            case TextKey::Engine_ChannelLocked: return "During a concert take every channel records until Stop; stopping one channel would trim the others.";
+            case TextKey::Engine_NoOpenSession: return "No open session.";
+            case TextKey::Engine_OpenSessionFirst: return "Open a session first.";
+            case TextKey::Engine_OpenSessionBeforeAddingTracks: return "Open a session before adding tracks.";
+            case TextKey::Engine_NoSuchTrack: return "No such track.";
+            case TextKey::Engine_NoSuchRegion: return "No such region.";
+            case TextKey::Engine_NoSuchMarker: return "No such marker.";
+            case TextKey::Engine_NoSuchPlugin: return "No such plugin.";
+            case TextKey::Engine_CannotRemoveLastTrack: return "Cannot remove the last track.";
+            case TextKey::Engine_CouldNotCreatePlugin: return "Could not create plugin: {name}";
+            case TextKey::Engine_MissingAudio: return "Missing audio: {path}";
+            case TextKey::Engine_CouldNotCreateTrackForChannel: return "Could not create a track for channel \"{name}\".";
+            case TextKey::Engine_CouldNotArm: return "Could not arm \"{name}\": {reason}";
             case TextKey::Common_Ok: return "OK";
             case TextKey::Common_Cancel: return "Cancel";
             case TextKey::Common_Close: return "Close";
