@@ -17226,15 +17226,33 @@ TEST_CASE ("mastering render: LUFS target, true-peak ceiling and the render repo
         const auto lufs = (double) prop (measured, "integratedLufs");
         const auto truePeak = (double) prop (measured, "truePeakDb");
         const auto samplePeak = (double) prop (measured, "samplePeakDb");
+        const auto monoLufs = (double) prop (measured, "monoSumIntegratedLufs");
+        const auto monoPeak = (double) prop (measured, "monoSumTruePeakDb");
+        const auto delta = (double) prop (measured, "deltaStereoMonoLu");
 
         CHECK (lufs == doctest::Approx (-13.5).epsilon (0.03));       // within ~0.4 LU
         CHECK (truePeak <= -1.0 + 0.1);
         CHECK (samplePeak <= truePeak + 0.1);
 
+        // FR-MM-17 (docs/MONO_CHECK.md §5): the additive mono-fold fields are in
+        // the report's `measured`, delta = monoSum - integrated.
+        CHECK (prop (measured, "monoSumIntegratedLufs").isDouble());
+        CHECK (prop (measured, "monoSumTruePeakDb").isDouble());
+        CHECK (prop (measured, "deltaStereoMonoLu").isDouble());
+        CHECK (std::isfinite (monoLufs));
+        CHECK (std::isfinite (monoPeak));
+        CHECK (delta == doctest::Approx (monoLufs - lufs).epsilon (0.001));
+
         // The CLI `--measure` path reads the same engine meter.
         const auto measuredAgain = rrs::WavExport::measureFile (dest);
         REQUIRE (measuredAgain.valid);
         CHECK (measuredAgain.integratedLufs == doctest::Approx ((float) lufs).epsilon (0.001));
+        CHECK (measuredAgain.monoSumIntegratedLufs
+               == doctest::Approx ((float) monoLufs).epsilon (0.001));
+        CHECK (measuredAgain.monoSumTruePeakDb
+               == doctest::Approx ((float) monoPeak).epsilon (0.001));
+        CHECK (measuredAgain.deltaStereoMonoLu
+               == doctest::Approx ((float) delta).epsilon (0.001));
         CHECK (measuredAgain.sampleRate == doctest::Approx (48000.0));
         CHECK (measuredAgain.bitDepth == 24);
         CHECK_FALSE (rrs::WavExport::measureFile (dir.getChildFile ("nope.wav")).valid);
@@ -29117,6 +29135,179 @@ TEST_CASE ("mastering render: measurement failure writes an explicit report erro
     CHECK (leftovers.isEmpty());
 
     session.close();
+    dir.deleteRecursively();
+}
+
+// FR-MM-17 (P5-3.1, docs/MONO_CHECK.md): the mono-fold readability contract —
+// the engine's own `te::LoudnessMeter` on `0.5*(L+R)` gives additive
+// monoSumIntegratedLufs / monoSumTruePeakDb / deltaStereoMonoLu alongside the
+// existing stereo readings (no second pass, no analyser of our own — NG9).
+TEST_CASE ("mono check: engine meter on folded mono and delta contract (FR-MM-17, P5-3.1)")
+{
+    auto dir = scratchDirectory ("mono-check");
+    const double sampleRate = 48000.0;
+    const double seconds = 1.5;
+
+    // Anti-phase, wide stereo, 4-channel and silent files need custom buffers
+    // (writeSineWav writes the same sine in every channel).
+    auto writeCustom = [&dir, sampleRate, seconds] (const juce::String& name, int numChannels,
+                                                    auto&& fill) -> juce::File
+    {
+        auto file = dir.getChildFile (name);
+        file.deleteFile();
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream,
+                                           juce::AudioFormatWriterOptions{}
+                                               .withSampleRate (sampleRate)
+                                               .withNumChannels (numChannels)
+                                               .withBitsPerSample (24));
+
+        if (writer == nullptr)
+            return {};
+
+        const auto numSamples = (int) (sampleRate * seconds);
+        juce::AudioBuffer<float> buffer (numChannels, numSamples);
+        buffer.clear();
+        fill (buffer, numSamples);
+
+        if (! writer->writeFromAudioSampleBuffer (buffer, 0, numSamples))
+            return {};
+
+        writer.reset();
+        return file;
+    };
+
+    auto sineSample = [sampleRate] (int i, double frequency, float amplitude)
+    {
+        return amplitude
+               * (float) std::sin (2.0 * juce::MathConstants<double>::pi
+                                   * frequency * (double) i / sampleRate);
+    };
+
+    // --- correlated stereo (L == R): fold is the channel itself; the stereo meter
+    //     sums both BS.1770 channels (+3.01 LU), so the mono sum reads 3.01 LU
+    //     lower; true peak of the fold matches (same amplitude). ---------------
+    const auto correlated = writeSineWav (dir.getChildFile ("correlated.wav"),
+                                          sampleRate, seconds, 0.5f, 440.0, 2);
+    REQUIRE (correlated.existsAsFile());
+
+    const auto corr = rrs::WavExport::measureFile (correlated);
+    REQUIRE (corr.valid);
+    CHECK (corr.numChannels == 2);
+    CHECK (std::isfinite (corr.monoSumIntegratedLufs));
+    CHECK (std::isfinite (corr.monoSumTruePeakDb));
+    CHECK (corr.monoSumTruePeakDb == doctest::Approx (corr.truePeakDb).epsilon (0.01));
+    CHECK (corr.deltaStereoMonoLu
+           == doctest::Approx (corr.monoSumIntegratedLufs - corr.integratedLufs).epsilon (0.001));
+    CHECK (corr.deltaStereoMonoLu == doctest::Approx (-3.0103f).epsilon (0.02));
+
+    // --- anti-phase (L == -R): the fold cancels to silence; the mono meter sits
+    //     at its silence floor and the delta is strongly negative -------------
+    const auto antiFile = writeCustom ("anti-phase.wav", 2,
+        [&] (juce::AudioBuffer<float>& buffer, int numSamples)
+        {
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const auto s = sineSample (i, 440.0, 0.5f);
+                buffer.setSample (0, i, s);
+                buffer.setSample (1, i, -s);
+            }
+        });
+    REQUIRE (antiFile.existsAsFile());
+
+    const auto anti = rrs::WavExport::measureFile (antiFile);
+    REQUIRE (anti.valid);
+    CHECK (anti.integratedLufs > -70.0f);                  // stereo sums both channels
+    CHECK (anti.monoSumIntegratedLufs <= -70.0f);          // folded sum is silent
+    CHECK (anti.monoSumTruePeakDb <= -70.0f);
+    CHECK (anti.deltaStereoMonoLu
+           == doctest::Approx (anti.monoSumIntegratedLufs - anti.integratedLufs).epsilon (0.001));
+    CHECK (anti.deltaStereoMonoLu < -20.0f);
+
+    // --- wide/uncorrelated stereo (different tones per channel): fold loses the
+    //     two channels' mutual energy (about -6 LU vs stereo) ----------------
+    const auto wideFile = writeCustom ("wide.wav", 2,
+        [&] (juce::AudioBuffer<float>& buffer, int numSamples)
+        {
+            for (int i = 0; i < numSamples; ++i)
+            {
+                buffer.setSample (0, i, sineSample (i, 440.0, 0.5f));
+                buffer.setSample (1, i, sineSample (i, 660.0, 0.5f));
+            }
+        });
+    REQUIRE (wideFile.existsAsFile());
+
+    const auto wide = rrs::WavExport::measureFile (wideFile);
+    REQUIRE (wide.valid);
+    CHECK (wide.deltaStereoMonoLu
+           == doctest::Approx (wide.monoSumIntegratedLufs - wide.integratedLufs).epsilon (0.001));
+    CHECK (wide.deltaStereoMonoLu < -4.0f);
+    CHECK (wide.deltaStereoMonoLu > -8.0f);
+    CHECK (wide.deltaStereoMonoLu < corr.deltaStereoMonoLu);
+
+    // --- mono file: no fold; the mono-sum fields are exact copies of the existing
+    //     readings and the delta is exactly 0 ----------------------------------
+    const auto monoFile = writeSineWav (dir.getChildFile ("mono.wav"),
+                                        sampleRate, seconds, 0.5f, 440.0, 1);
+    REQUIRE (monoFile.existsAsFile());
+
+    const auto mono = rrs::WavExport::measureFile (monoFile);
+    REQUIRE (mono.valid);
+    CHECK (mono.numChannels == 1);
+    CHECK (mono.integratedLufs > -70.0f);
+    CHECK (mono.monoSumIntegratedLufs == mono.integratedLufs);
+    CHECK (mono.monoSumTruePeakDb == mono.truePeakDb);
+    CHECK (mono.deltaStereoMonoLu == 0.0f);
+
+    // --- >2 channels: only the first two are folded as L/R (v1 contract) ------
+    const auto surroundFile = writeCustom ("four-channel.wav", 4,
+        [&] (juce::AudioBuffer<float>& buffer, int numSamples)
+        {
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const auto lr = sineSample (i, 440.0, 0.5f);
+                buffer.setSample (0, i, lr);
+                buffer.setSample (1, i, lr);
+                buffer.setSample (2, i, sineSample (i, 220.0, 0.25f));
+                buffer.setSample (3, i, sineSample (i, 330.0, 0.25f));
+            }
+        });
+    REQUIRE (surroundFile.existsAsFile());
+
+    const auto surround = rrs::WavExport::measureFile (surroundFile);
+    REQUIRE (surround.valid);
+    CHECK (surround.numChannels == 4);
+    // Fold 0.5*(L+R) equals the mono 0.5-amplitude 440 Hz signal: the mono sum is
+    // the same reading as the mono file above, independent of channels 3 and 4.
+    CHECK (surround.monoSumIntegratedLufs
+           == doctest::Approx (mono.integratedLufs).epsilon (0.001));
+    CHECK (surround.monoSumTruePeakDb
+           == doctest::Approx (mono.truePeakDb).epsilon (0.001));
+    CHECK (surround.deltaStereoMonoLu
+           == doctest::Approx (surround.monoSumIntegratedLufs - surround.integratedLufs)
+                  .epsilon (0.001));
+
+    // --- valid silent stereo: numbers are what the meter returns (silence floor),
+    //     delta 0 (equal readings) — no special "silence" value is invented -----
+    const auto silentFile = writeCustom ("silence.wav", 2,
+        [] (juce::AudioBuffer<float>&, int) {});
+    REQUIRE (silentFile.existsAsFile());
+
+    const auto silent = rrs::WavExport::measureFile (silentFile);
+    REQUIRE (silent.valid);
+    CHECK (silent.integratedLufs == doctest::Approx (-100.0f));
+    CHECK (silent.monoSumIntegratedLufs == doctest::Approx (-100.0f));
+    CHECK (silent.truePeakDb == doctest::Approx (-100.0f));
+    CHECK (silent.monoSumTruePeakDb == doctest::Approx (-100.0f));
+    CHECK (silent.deltaStereoMonoLu == 0.0f);
+
+    // --- missing file: existing invalid contract untouched --------------------
+    const auto missing = rrs::WavExport::measureFile (dir.getChildFile ("nope.wav"));
+    CHECK_FALSE (missing.valid);
+    CHECK (missing.error.isNotEmpty());
+
     dir.deleteRecursively();
 }
 

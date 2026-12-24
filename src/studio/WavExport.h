@@ -88,6 +88,14 @@ namespace rrs
         float truePeakDb = 0.0f;
         float samplePeakDb = 0.0f;
         float loudnessRangeLu = 0.0f;
+        /** FR-MM-17 (P5-3.1, docs/MONO_CHECK.md): the engine meter run on the
+            folded mono signal `0.5*(L+R)` (mono file: the signal itself; >2
+            channels: the first two as L/R). Additive fields. */
+        float monoSumIntegratedLufs = 0.0f;
+        float monoSumTruePeakDb = 0.0f;
+        /** `monoSumIntegratedLufs - integratedLufs` in LU; 0.0 for a mono file
+            or when either reading is non-finite. Informational — no gate. */
+        float deltaStereoMonoLu = 0.0f;
         juce::String error;
     };
 
