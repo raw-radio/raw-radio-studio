@@ -4,6 +4,7 @@
 
 #include "BrandColours.h"
 #include "BrandFonts.h"
+#include "InputMeterPairs.h"
 #include "MeterBallistics.h"
 #include "MixerStripMeter.h"
 #include "ui/UiText.h"
@@ -23,6 +24,11 @@ namespace rrs
 
         constexpr float silentDb = -100.0f;
         constexpr float silentGain = 1.0e-4f;
+
+        /** Left column holding the hardware pair numbers ("15/16" / "14"). */
+        constexpr int pairColumnWidth = 34;
+        constexpr int stereoBarLabelWidth = 16;
+        constexpr int monoBarLabelWidth = 40;
     }
 
     MeterPanel::MeterPanel (Session& s) : session (s)
@@ -71,33 +77,23 @@ namespace rrs
         if (! isShowing())
             return;
 
-        // IN mode shows the ENABLED model inputs (XR18: all of them), each read by
-        // its own hardware slot (`hardwareInput - 1`). The old code derived 1-2 bars
-        // from track 0's layout and read slots 0/1 only, so a signal on 14/15/16
-        // never appeared — the owner's "input meters dead without Monitor".
-        std::vector<int> inputChannels;   // 0-based device slots
+        // Epic 8 phase 3b: IN mode shows ONLY the active input channels, grouped
+        // into stable hardware L/R pairs (a pair with one active channel is mono;
+        // inactive channels are hidden). Active = enabled model inputs in use
+        // (bound to a track or armed), filtered to the channels the open device
+        // exposes; with nothing assigned yet the enabled inputs are shown (setup
+        // metering). `activeChannelCount == 0` (offline / output-only) -> no pairs.
+        const auto& model = session.getInputTrackModel();
+        const int activeChannelCount = juce::jmax (0, session.getNumInputChannels());
+        auto pairs = input_meters::buildInputMeterPairs (model, activeChannelCount);
 
-        {
-            // Show only inputs that are actually in use (bound to a track or armed),
-            // so strips for removed/unbound channels do not linger. When nothing is
-            // assigned yet, fall back to every enabled input (setup metering).
-            auto inUse = session.getInputTrackModel().inputsInUse();
-
-            if (inUse.empty())
-                for (auto* input : session.getInputTrackModel().enabledInputs())
-                    if (input != nullptr)
-                        inUse.push_back (input->hardwareInput);
-
-            inputChannels = meterpanel::inputSlotsForHardware (inUse,
-                                                               InputLevels::maxChannels);
-        }
-
-        // No model input list (playback-only session): keep the previous 1-2 bar
-        // fallback so the panel is never empty.
-        if (inputChannels.empty())
+        // No model input list at all (legacy/playback-only session): keep the
+        // previous 1-2 bar fallback (clamped to the device's active channels), so
+        // such a session still meters instead of showing an empty panel.
+        if (pairs.empty() && activeChannelCount > 0 && model.enabledInputs().empty())
         {
             const bool concert = session.isConcertRecordingSession();
-            auto count = 2;
+            int count = 2;
 
             if (! concert && session.getNumAudioTracks() > 0)
                 count = session.getTrackInputMapping (0).layout == InputLayout::Mono ? 1 : 2;
@@ -105,19 +101,44 @@ namespace rrs
                 count = juce::jmax (1, juce::jmin (session.getNumAudioTracks(),
                                                    InputLevels::maxChannels));
 
-            for (int i = 0; i < count; ++i)
-                inputChannels.push_back (i);
+            std::vector<int> hardware;
+
+            for (int i = 1; i <= juce::jmin (count, activeChannelCount); ++i)
+                hardware.push_back (i);
+
+            pairs = input_meters::pairsForHardwareInputs (model, hardware);
         }
 
-        float inputPeak = 0.0f;
-        std::vector<float> inputPeaks;
-        inputPeaks.reserve (inputChannels.size());
-
-        for (int slot : inputChannels)
+        struct PairReadout
         {
-            const auto reading = session.peekInputMeter (slot);
-            inputPeaks.push_back (reading.peak);
-            inputPeak = juce::jmax (inputPeak, reading.peak);
+            input_meters::Pair pair;
+            float leftPeak = 0.0f;
+            float rightPeak = 0.0f;
+        };
+
+        std::vector<PairReadout> readouts;
+        readouts.reserve (pairs.size());
+
+        float inputPeak = 0.0f;
+
+        for (const auto& pair : pairs)
+        {
+            PairReadout readout;
+            readout.pair = pair;
+
+            if (pair.left.slot >= 0)
+            {
+                readout.leftPeak = session.peekInputMeter (pair.left.slot).peak;
+                inputPeak = juce::jmax (inputPeak, readout.leftPeak);
+            }
+
+            if (pair.stereo && pair.right.slot >= 0)
+            {
+                readout.rightPeak = session.peekInputMeter (pair.right.slot).peak;
+                inputPeak = juce::jmax (inputPeak, readout.rightPeak);
+            }
+
+            readouts.push_back (std::move (readout));
         }
 
         limiterGrDb = session.peekMonitorLimiterGainReductionDb();
@@ -137,30 +158,71 @@ namespace rrs
         // only the user's collapse button changes the layout.
         source = decided;
 
-        bars.clear();
+        groups.clear();
 
         if (source == meterpanel::Source::input)
         {
-            for (size_t i = 0; i < inputChannels.size(); ++i)
+            if (readouts.empty())
             {
+                // Offline / output-only device (or no active channel): one quiet
+                // '--' bar, never a fake zero (UX spec §6.4).
+                Group group;
                 Bar bar;
-                bar.caption = juce::String (inputChannels[i] + 1);   // hardware number
-                const auto db = juce::Decibels::gainToDecibels (inputPeaks[i], silentDb);
-                bar.peak = clampDb (db);
-                bar.hold = clampDb (juce::jmax (db, bar.peak - 1.0f));
-                bars.push_back (bar);
+                bar.caption = tr (TextKey::Diag_ValueUnavailable);
+                bar.peak = clampDb (MeterBallistics::meterFloorDb);
+                bar.hold = bar.peak;
+                group.bars.push_back (bar);
+                groups.push_back (std::move (group));
+            }
+            else
+            {
+                const auto monoLabel = tr (TextKey::InputMeter_Mono);
+
+                for (const auto& readout : readouts)
+                {
+                    Group group;
+                    group.caption = input_meters::pairCaption (readout.pair);
+
+                    auto addBar = [&group] (const juce::String& caption, float peak,
+                                            int labelWidth)
+                    {
+                        Bar bar;
+                        bar.caption = caption;
+                        const auto db = juce::Decibels::gainToDecibels (peak, silentDb);
+                        bar.peak = clampDb (db);
+                        bar.hold = clampDb (juce::jmax (db, bar.peak - 1.0f));
+                        bar.labelWidth = labelWidth;
+                        group.bars.push_back (std::move (bar));
+                    };
+
+                    if (readout.pair.stereo)
+                    {
+                        addBar ("L", readout.leftPeak, stereoBarLabelWidth);
+                        addBar ("R", readout.rightPeak, stereoBarLabelWidth);
+                    }
+                    else
+                    {
+                        addBar (monoLabel, readout.leftPeak, monoBarLabelWidth);
+                    }
+
+                    groups.push_back (std::move (group));
+                }
             }
         }
         else if (source == meterpanel::Source::master)
         {
+            Group group;
+
             for (int ch = 0; ch < 2; ++ch)
             {
                 Bar bar;
                 bar.caption = ch == 0 ? "L" : "R";
                 bar.peak = clampDb (master.peakDb[ch]);
                 bar.hold = bar.peak;
-                bars.push_back (bar);
+                group.bars.push_back (std::move (bar));
             }
+
+            groups.push_back (std::move (group));
         }
 
         repaint();
@@ -182,19 +244,52 @@ namespace rrs
         g.setFont (brand::uiMedium (12.0f));
         g.drawText (meterpanel::labelFor (source), titleRow, juce::Justification::centredLeft);
 
-        if (bars.empty())
+        int totalRows = 0;
+
+        for (const auto& group : groups)
+            totalRows += (int) group.bars.size();
+
+        if (totalRows == 0)
             return;
 
-        const auto rowHeight = juce::jmax (3, bounds.getHeight() / (int) bars.size());
+        const auto rowHeight = juce::jmax (3, bounds.getHeight() / totalRows);
 
-        auto summaryRow = bounds.getHeight() > rowHeight * (int) bars.size() + 14
+        auto summaryRow = bounds.getHeight() > rowHeight * totalRows + 14
                               ? bounds.removeFromBottom (12)
                               : juce::Rectangle<int>();
 
-        for (auto& bar : bars)
+        for (const auto& group : groups)
         {
-            auto row = bounds.removeFromTop (rowHeight);
-            drawBar (g, row.reduced (0, 1), bar.caption, bar.peak, bar.hold);
+            const int groupHeight = juce::jmin ((int) group.bars.size() * rowHeight,
+                                                bounds.getHeight());
+
+            if (groupHeight <= 0)
+                break;
+
+            auto groupArea = bounds.removeFromTop (groupHeight);
+            auto barsArea = groupArea;
+
+            if (group.caption.isNotEmpty())
+            {
+                auto captionArea = groupArea.removeFromLeft (juce::jmin (pairColumnWidth,
+                                                                         groupArea.getWidth()));
+                barsArea = groupArea;
+                g.setColour (brand::textSecondary);
+                g.setFont (brand::monoRegular (9.0f));
+                g.drawFittedText (group.caption, captionArea, juce::Justification::centredLeft,
+                                  1, 0.7f);
+            }
+
+            for (const auto& bar : group.bars)
+            {
+                auto row = barsArea.removeFromTop (juce::jmin (rowHeight, barsArea.getHeight()));
+
+                if (row.isEmpty())
+                    break;
+
+                drawBar (g, row.reduced (0, 1), bar.caption, bar.peak, bar.hold,
+                         bar.labelWidth);
+            }
         }
 
         if (! summaryRow.isEmpty() && source == meterpanel::Source::master)
@@ -224,9 +319,10 @@ namespace rrs
     }
 
     void MeterPanel::drawBar (juce::Graphics& g, juce::Rectangle<int> area,
-                              const juce::String& caption, float peakDb, float holdDb) const
+                              const juce::String& caption, float peakDb, float holdDb,
+                              int labelWidth) const
     {
-        auto label = area.removeFromLeft (28);
+        auto label = area.removeFromLeft (juce::jmin (labelWidth, area.getWidth()));
         g.setColour (brand::textSecondary);
         g.setFont (brand::monoRegular (10.0f));
         g.drawText (caption, label, juce::Justification::centredLeft);

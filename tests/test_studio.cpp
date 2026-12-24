@@ -72,6 +72,7 @@
 #include "studio/WavRepair.h"
 #include "ui/BrandFonts.h"
 #include "ui/ClipSnap.h"
+#include "ui/InputMeterPairs.h"
 #include "ui/MeterPanelSource.h"
 #include "ui/ClipWaveform.h"
 #include "ui/StemSelection.h"
@@ -7848,6 +7849,252 @@ TEST_CASE ("IN meter bars map hardware inputs 14/15/16 to slots 13/14/15")
     REQUIRE (mixed.size() == 2);
     CHECK (mixed[0] == 0);
     CHECK (mixed[1] == 1);
+}
+
+//==============================================================================
+// Epic 8 phase 3b: active input channels -> stable L/R pairs. Pure model tests
+// (no device, no GUI).
+namespace
+{
+    rrs::InputTrackModel makeEnabledModel (std::initializer_list<int> hardwareInputs)
+    {
+        rrs::InputTrackModel model;
+        std::vector<rrs::InputSource> sources;
+
+        for (int hardwareInput : hardwareInputs)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hardwareInput;
+            source.enabled = true;
+            source.role = "mic_" + juce::String (hardwareInput);
+            sources.push_back (source);
+        }
+
+        model.setInputs (sources);
+        return model;
+    }
+
+    /** The active hardware channels in display order (L then R per stereo pair,
+        the single channel per mono pair). */
+    std::vector<int> shownHardwareInputs (const std::vector<rrs::input_meters::Pair>& pairs)
+    {
+        std::vector<int> shown;
+
+        for (const auto& pair : pairs)
+        {
+            shown.push_back (pair.left.hardwareInput);
+
+            if (pair.stereo)
+                shown.push_back (pair.right.hardwareInput);
+        }
+
+        return shown;
+    }
+}
+
+TEST_CASE ("input meters: only active channels are shown")
+{
+    using namespace rrs::input_meters;
+
+    auto model = makeEnabledModel ({ 1, 2, 3, 4, 5, 6, 7, 8 });
+    REQUIRE (model.addTrack (1) > 0);
+    REQUIRE (model.addTrack (2) > 0);
+    REQUIRE (model.addTrack (4) > 0);
+
+    // In use = bound to a track (1, 2, 4). Inactive channels (3, 5, 6, 7, 8)
+    // are hidden completely — no strips for them.
+    const auto pairs = buildInputMeterPairs (model, 8);
+    CHECK (shownHardwareInputs (pairs) == std::vector<int> { 1, 2, 4 });
+    REQUIRE (pairs.size() == 2);
+    CHECK (pairs[0].id == 0);
+    CHECK (pairs[0].stereo);
+    CHECK (pairs[1].id == 1);
+    CHECK_FALSE (pairs[1].stereo);
+    CHECK (pairs[1].left.hardwareInput == 4);
+    CHECK (pairs[1].left.slot == 3);
+
+    // A channel the device does not expose is hidden too (device exposes 2 in).
+    const auto narrow = buildInputMeterPairs (model, 2);
+    CHECK (shownHardwareInputs (narrow) == std::vector<int> { 1, 2 });
+    REQUIRE (narrow.size() == 1);
+    CHECK (narrow[0].stereo);
+
+    // Offline / output-only device (0 active input channels): nothing to show.
+    CHECK (buildInputMeterPairs (model, 0).empty());
+    CHECK (buildInputMeterPairs (model, -1).empty());
+
+    // Armed inputs are in use even without a track binding.
+    {
+        auto armed = makeEnabledModel ({ 1, 2, 3, 4 });
+        REQUIRE (armed.setInputArmed (3, true));
+        CHECK (shownHardwareInputs (buildInputMeterPairs (armed, 4)) == std::vector<int> { 3 });
+    }
+
+    // Nothing assigned yet: enabled inputs are shown (setup metering fallback).
+    {
+        const auto setup = makeEnabledModel ({ 1, 2, 3, 4 });
+        CHECK (shownHardwareInputs (buildInputMeterPairs (setup, 4))
+               == std::vector<int> { 1, 2, 3, 4 });
+        CHECK (shownHardwareInputs (buildInputMeterPairs (setup, 2))
+               == std::vector<int> { 1, 2 });
+    }
+
+    // A disabled input is hidden even when a track still points at it.
+    {
+        auto disabled = makeEnabledModel ({ 1, 2 });
+        REQUIRE (disabled.addTrack (1) > 0);
+        REQUIRE (disabled.addTrack (2) > 0);
+        REQUIRE (disabled.setInputEnabled (2, false));
+        CHECK (shownHardwareInputs (buildInputMeterPairs (disabled, 2))
+               == std::vector<int> { 1 });
+    }
+}
+
+TEST_CASE ("input meters: channels form L/R pairs; lone channel is mono")
+{
+    using namespace rrs::input_meters;
+
+    auto model = makeEnabledModel ({ 1, 2, 3, 4, 5 });
+
+    for (int hardwareInput = 1; hardwareInput <= 5; ++hardwareInput)
+        REQUIRE (model.addTrack (hardwareInput) > 0);
+
+    const auto pairs = buildInputMeterPairs (model, 5);
+    REQUIRE (pairs.size() == 3);
+
+    // 1/2 and 3/4 are stereo L/R pairs: odd hardware -> L, next even -> R.
+    CHECK (pairs[0].id == 0);
+    CHECK (pairs[0].stereo);
+    CHECK (pairs[0].channelCount() == 2);
+    CHECK (pairs[0].left.hardwareInput == 1);
+    CHECK (pairs[0].left.slot == 0);
+    CHECK (pairs[0].left.role == "mic_1");
+    CHECK (pairs[0].right.hardwareInput == 2);
+    CHECK (pairs[0].right.slot == 1);
+    CHECK (pairCaption (pairs[0]) == "1/2");
+
+    CHECK (pairs[1].id == 1);
+    CHECK (pairs[1].stereo);
+    CHECK (pairs[1].left.hardwareInput == 3);
+    CHECK (pairs[1].right.hardwareInput == 4);
+
+    // The lone 5th channel is MONO: one bar, not half of a stereo pair.
+    CHECK (pairs[2].id == 2);
+    CHECK_FALSE (pairs[2].stereo);
+    CHECK (pairs[2].channelCount() == 1);
+    CHECK (pairs[2].left.hardwareInput == 5);
+    CHECK (pairs[2].left.slot == 4);
+    CHECK (pairs[2].right.hardwareInput == 0);
+    CHECK (pairCaption (pairs[2]) == "5");
+
+    // A lone even channel (its odd partner is inactive) is mono too.
+    {
+        auto lone = makeEnabledModel ({ 1, 2 });
+        REQUIRE (lone.addTrack (2) > 0);
+        const auto lonePairs = buildInputMeterPairs (lone, 2);
+        REQUIRE (lonePairs.size() == 1);
+        CHECK_FALSE (lonePairs[0].stereo);
+        CHECK (lonePairs[0].channelCount() == 1);
+        CHECK (lonePairs[0].left.hardwareInput == 2);
+        CHECK (lonePairs[0].left.slot == 1);
+        CHECK (pairCaption (lonePairs[0]) == "2");
+    }
+
+    // The owner's XR18 patch (14/15/16): 14 is the R of pair 6 (its 13 is
+    // inactive) -> mono; 15/16 is a real hardware pair -> stereo.
+    {
+        auto xr = makeEnabledModel ({ 14, 15, 16 });
+        REQUIRE (xr.addTrack (14) > 0);
+        REQUIRE (xr.addTrack (15) > 0);
+        REQUIRE (xr.addTrack (16) > 0);
+        const auto xrPairs = buildInputMeterPairs (xr, 18);
+        REQUIRE (xrPairs.size() == 2);
+        CHECK (xrPairs[0].id == 6);
+        CHECK_FALSE (xrPairs[0].stereo);
+        CHECK (xrPairs[0].left.hardwareInput == 14);
+        CHECK (xrPairs[0].left.slot == 13);
+        CHECK (pairCaption (xrPairs[0]) == "14");
+        CHECK (xrPairs[1].id == 7);
+        CHECK (xrPairs[1].stereo);
+        CHECK (xrPairs[1].left.hardwareInput == 15);
+        CHECK (xrPairs[1].left.slot == 14);
+        CHECK (xrPairs[1].right.hardwareInput == 16);
+        CHECK (xrPairs[1].right.slot == 15);
+        CHECK (pairCaption (xrPairs[1]) == "15/16");
+
+        // Optional level attachment reads the hardware slot (`hardwareInput - 1`).
+        rrs::InputLevels levels;
+        levels.pushValue (13, 0.25f);
+        levels.pushValue (14, 0.50f);
+        levels.pushValue (15, 0.75f);
+        const auto metered = buildInputMeterPairs (xr, 18, &levels);
+        REQUIRE (metered.size() == 2);
+        CHECK (metered[0].left.peak == doctest::Approx (0.25f));
+        CHECK (metered[1].left.peak == doctest::Approx (0.50f));
+        CHECK (metered[1].right.peak == doctest::Approx (0.75f));
+        CHECK (metered[1].left.rms == doctest::Approx (0.50f));
+    }
+}
+
+TEST_CASE ("input meters: inactive channels disappear without changing pairs")
+{
+    using namespace rrs::input_meters;
+
+    auto model = makeEnabledModel ({ 1, 2, 3, 4 });
+
+    for (int hardwareInput = 1; hardwareInput <= 4; ++hardwareInput)
+        REQUIRE (model.addTrack (hardwareInput) > 0);
+
+    const auto before = buildInputMeterPairs (model, 4);
+    REQUIRE (before.size() == 2);
+    CHECK (before[0].id == 0);
+    CHECK (before[0].stereo);
+    CHECK (before[1].id == 1);
+    CHECK (before[1].stereo);
+    const Pair pair34Before = before[1];
+
+    // Channel 2 goes inactive: pair 0 becomes MONO (channel 1), pair 1 (3/4)
+    // is byte-for-byte unchanged — no re-pairing of 1 with 3, no reordering.
+    REQUIRE (model.setInputEnabled (2, false));
+    const auto after2 = buildInputMeterPairs (model, 4);
+    REQUIRE (after2.size() == 2);
+    CHECK (after2[0].id == 0);
+    CHECK_FALSE (after2[0].stereo);
+    CHECK (after2[0].left.hardwareInput == 1);
+    CHECK (after2[0].channelCount() == 1);
+    CHECK (after2[1] == pair34Before);
+
+    // Channel 1 goes inactive too: pair 0 disappears, pair 1 keeps its stable
+    // id (1) and position; the list does not renumber the pairs.
+    REQUIRE (model.setInputEnabled (1, false));
+    const auto after1 = buildInputMeterPairs (model, 4);
+    REQUIRE (after1.size() == 1);
+    CHECK (after1[0].id == 1);
+    CHECK (after1[0] == pair34Before);
+
+    // Channel 4 goes inactive: pair 1 becomes mono channel 3 (same id).
+    REQUIRE (model.setInputEnabled (4, false));
+    const auto after4 = buildInputMeterPairs (model, 4);
+    REQUIRE (after4.size() == 1);
+    CHECK (after4[0].id == 1);
+    CHECK_FALSE (after4[0].stereo);
+    CHECK (after4[0].left.hardwareInput == 3);
+
+    // Two active channels that are NOT a hardware pair (2 and 3) stay two
+    // separate mono pairs — they are never paired across the hardware boundary.
+    {
+        auto split = makeEnabledModel ({ 1, 2, 3, 4 });
+        REQUIRE (split.addTrack (2) > 0);
+        REQUIRE (split.addTrack (3) > 0);
+        const auto splitPairs = buildInputMeterPairs (split, 4);
+        REQUIRE (splitPairs.size() == 2);
+        CHECK (splitPairs[0].id == 0);
+        CHECK_FALSE (splitPairs[0].stereo);
+        CHECK (splitPairs[0].left.hardwareInput == 2);
+        CHECK (splitPairs[1].id == 1);
+        CHECK_FALSE (splitPairs[1].stereo);
+        CHECK (splitPairs[1].left.hardwareInput == 3);
+    }
 }
 
 
