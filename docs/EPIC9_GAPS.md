@@ -3143,6 +3143,51 @@ duplicated logic in `planPlugin`; all documented here.
 - **Docs/checklist:** [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) unchanged (no behaviour change);
   [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.24/§1.
 
+### 5.4z10 P2-1e verification / extra tests — **delivered (FR-AUT-7; merge `fdf16e6`, 2026-12-24)**
+
+> **Status (2026-12-24): delivered in `main`; P2-1 (1a–1e) fully delivered in code.** Branch
+> `feat/p2-1e-verification` from `main` `762f4da`: `e9672f3` (`test(studio): P2-1e verification —
+> track/pair renders, reopen/relocation, master/pair orphan, master mute pan…`) + review-minor fix
+> `2c9a180` → **merged `fdf16e6`** (`merge: P2-1e verification — render, relocation, orphan and
+> mute/solo audio tests (FR-AUT-7)`; `--no-ff --signoff`; only `tests/test_integration.cpp`,
+> **+655**). Review `code-reviewer`: **`approve with comments`** on `e9672f3` (no blockers/majors;
+> minors m1–m4 closed by `2c9a180`: structural `notes.json` audit — rewritten via marker, `REQUIRE`
+> existence/non-empty, JSON `routing`/`markers`/`linkGroups`, no `points`/`paramID`/`paramId`
+> recursively; repeated reopen of orphan ghosts — third open, both ghosts + `count==2` + valid
+> curves; pair-pan margin comment ~7.2 dB; pair volume `Approx(12.0).epsilon(0.15)`). **ASan gate
+> on `2c9a180` (105, incremental):** `ctest` **12/12**, **`521.51 s`** (integration `471.41 s`,
+> unit `3.50 s`); targeted ASan `automation:*` **42/42 (2 272)**. **Numbers (Release, 105):** unit
+> **271 / 193 303**; new P2-1e **5/5 (262 assertions)**; `automation:*` **42/42 (2 273)**; regress
+> **80/80 (7 497)** (`mix recipe*`, `mix scenes*`, `clipEdits:*`/`clip edits:*`, `plugin transfer*`,
+> `WavExport*`, `A/B reference:*`, `reference A/B UI panel:*`); Mac fast-set 3/3; `--i18n` OK;
+> `add_test=12`. **Manual acceptance of P2 on the installed `f52f156` — pending with the owner; a
+> new dmg — by owner decision.**
+
+- **Five new integration tests (`automation:*`, P2-1e):**
+  1. `automation: track volume and linked pair curves change the render (measured >= 1 dB RMS,
+     P2-1e)` — real render + RMS: track volume **12.00 dB** (`Approx(12.0).epsilon(0.15)`), pair
+     volume **12.00 dB**, pair pan ±1 shift **7.23 dB** (members at different levels).
+  2. `automation: curves and modes survive reopen and a moved session directory (FR-AUT-7,
+     P2-1e)` — vocal volume/pan, pair volume/pan, master volume/pan, track `touch`/master `latch`;
+     save → reopen; copy the whole project folder → delete the original → open from the new path
+     (`sourceFile.existsAsFile()` re-points audiofiles) → change master pan + `write` → save →
+     reopen again; `notes.json` without a second copy of the curves (structural check).
+  3. `automation: orphan curves on the master and a linked pair still open, warn and are preserved
+     (FR-AUT-7, P2-1e)` — ghosts written straight into the ValueTree (pair member + master), both
+     warnings `ignored orphan automation curve for missing parameter '…'`,
+     `getIgnoredOrphanAutomationCount()==2`, valid curves alive; after save + a third reopen both
+     ghosts on disk + `count==2`.
+  4. `automation: master mute silences the render with a master pan curve (P2-1e)` — audible →
+     mute → peak < 0.001 → unmute → audible; the curve is untouched.
+  5. `automation: a muted track renders silent with a volume curve and solo keeps the curve
+     (P2-1e)` — explicit mute + volume curve → silent render, curve intact; solo of another track
+     does not touch the explicit mute/curve; un-solo restores the level.
+- **Audit:** no production bugs found; the new test first crashed with SIGSEGV because a
+  `VolumeAndPanPlugin::Ptr` was held across `session.close()` — fixed by the test scope (like
+  P2-2a). Existing tests not weakened (0 deleted lines).
+- **Docs/checklist:** [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) `[1e]`/статус; [`STUDIO_SPEC.md`](STUDIO_SPEC.md)
+  1.34.0; [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.30.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -3184,10 +3229,15 @@ duplicated logic in `planPlugin`; all documented here.
 > `448.98 s`; unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174),
 > `automation fx picker:*` 1/1 (41), `mix recipe v5:*` 5/5 (368), `plugin transfer*`
 > 13/13 (462)) — see §5.4z8.** **P2-2 is complete in its 2a–2d scope (`a666dee` /
-> `56ca1ba` / `8ea56b9` / `4735bd4`); 2e (docs/sync) is this package.** Decomposition:
-> **1a** core API/model (delivered) → **1c** recipe v4 (delivered) → **1b** modes/write-on-move
-> (delivered) → **1d** lane UI + `Auto_*` keys (delivered) → **1e** verification/acceptance;
-> **P2-2** plugin parameters — phase 2 (2a–2d delivered, 2e docs).
+> `56ca1ba` / `8ea56b9` / `4735bd4`; 2e docs `584ca0c`). **P2-1 (1a–1e) is fully delivered in
+> `main`**: **P2-1e verification — delivered (merge `fdf16e6`; `feat/p2-1e-verification` from
+> `main` `762f4da`: `e9672f3` + fix `2c9a180`; review `approve with comments` on `e9672f3`; ASan
+> gate on `2c9a180` 12/12 `521.51 s`, targeted `automation:*` 42/42 (2 272); Release unit 271 /
+> 193 303, new P2-1e 5/5 (262 assertions), `automation:*` 42/42 (2 273), regress 80/80 (7 497))**
+> — see §5.4z10; manual acceptance of P2 on the installed `f52f156` is owner-pending.
+> Decomposition: **1a** core API/model (delivered) → **1c** recipe v4 (delivered) → **1b**
+> modes/write-on-move (delivered) → **1d** lane UI + `Auto_*` keys (delivered) → **1e**
+> verification (delivered, tests); **P2-2** plugin parameters — phase 2 (2a–2d delivered, 2e docs).
 >
 > **Partial delivery (2026-12-14, §5.4j C11):** **track volume** automation exists as a `Session` API
 > and a recipe field — `setTrackVolumeAutomation` / `clearTrackVolumeAutomation` /
@@ -3202,9 +3252,9 @@ duplicated logic in `planPlugin`; all documented here.
 | R5-1 — automation model in `Session` | FR-MM-6, **FR-AUT-1/2** | **delivered (partial) — merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; review `approve with comments` on `b8fd611`; gate 2 on `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §5.4z: track volume + pan, master volume/pan, linked-pair curves, converter `AutomationMap.h`, master mute wins, static setter guards, orphan warning, undo/redo fix; modes/write-on-move — **P2-1b**; recipe v4 — **P2-1c**; install new build — dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) (facts in a separate docs commit) |
 | R5-2 — read/touch/latch/write + write-on-move | FR-MM-6, **FR-AUT-3/4/5** | **delivered — merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + fix `5e77759`; review `approve with comments` on `5e77759`; gate 2 on `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §5.4z3: per-track modes persist in Edit, write-on-move pass = one undo `Automation pass` (dirty by open actions), touch/write punch-out, latch to stop, `write→latch` (master only when recorded), offline render resume, `isRecording` guard, pair refusal, offset gestures, WR badge; unit 233 / 84 450, `automation:*` 20/20 (737); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 | R5-3 — automation lane UI | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; review `approve with comments` on `553e40c`; gate 2 on `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §5.4z4: `AutomationLaneLayout.h`/`AutomationSnap.h`/`AutomationLaneModel.h`, lane in `MainComponent` (64 px, master lane, points/Bézier, modes, snap, live pass area, orphan hint, EditActionLock `"automation"`, pair lane via pair API), point API, `AUTO`/`WR` badges, all 39 `Auto_*` keys; unit 241 / 183 835, `automation:*` 24/24 (1006); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
-| R5-4 — persistence, tests, docs | FR-MM-6, **FR-AUT-7** | **delivered (partial) — merge `f95bbd2`** (1a): curves round-trip across save/open/relocation, orphan scan warns (`warning: ignored orphan automation curve for missing parameter '<paramID>'`, never fatal); UI `Auto_OrphanIgnored` and final acceptance — **P2-1d/1e** |
+| R5-4 — persistence, tests, docs | FR-MM-6, **FR-AUT-7** | **delivered — merge `f95bbd2`** (1a: curves round-trip across save/open/relocation, orphan scan warns `warning: ignored orphan automation curve for missing parameter '<paramID>'`, never fatal; UI `Auto_OrphanIgnored` — 1d `f52f156`) + **P2-1e verification merge `fdf16e6`** (`feat/p2-1e-verification` from `762f4da`: `e9672f3` + fix `2c9a180`; review `approve with comments`; ASan gate on `2c9a180` 12/12 `521.51 s`; five new tests: renders ≥ 1 dB RMS with track/pair curves, reopen + moved session directory without a second copy in `notes.json`, master/pair orphan ghosts warn + `count==2` + survive third reopen, master mute with a master pan curve, muted track with volume curve + solo; unit 271 / 193 303, new P2-1e 5/5 (262), `automation:*` 42/42 (2 273), regress 80/80 (7 497)); **manual acceptance pending (owner, `f52f156`)** |
 | R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | **delivered — merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §5.4z2: v4 fields/capture/apply/conflicts, duplicates rejected (`automation[]` tightening for v1–v3), cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
-| R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; далее **1e** verification/acceptance → P2-2; dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
+| R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; **P2-1e verification delivered merge `fdf16e6`** (§5.4z10); ручная приёмка P2 на установленной `f52f156` — pending у владельца; dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 | R5-7 — plugin parameter automation core (P2-2a) | FR-MM-6, **FR-AUT-8** | **delivered — merge `a666dee`** (`feat/p2-2a-plugin-automation-core`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`), §5.4z5: `PluginParameterMap.h`, listing builtin/external on tracks/master, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, orphan/render/reopen; scope v1 — effects on tracks/bus/master (clip plugins/instruments out); next **2b** write-on-move → **2c** recipe v5 → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
 | R5-8 — recipe v5 (`pluginAutomation[]`, P2-2c) | FR-MM-6, **FR-AUT-7/8** | **delivered — merge `56ca1ba`** (`feat/p2-2c-recipe-v5` from `main` `11fed4f` (code base `a666dee`): `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`), §5.4z6: `MixRecipe` v5 `pluginAutomation[]` (scope track/bus/master; builtin or external identity; 10 000 points/1000 entries), minimal writer (v1–v4 byte-identical), capture, apply (phase 1 + deferred planned-external `paramId` check, keep-set), scenes v5, `--apply-mix`/`MixFileModel` v1..v5; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `automation:*` 29/29 (1 451); next **2b** write-on-move → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
 | R5-9 — plugin parameter write-on-move (P2-2b) | FR-MM-6, **FR-AUT-3/4/5/8** | **delivered — merge `8ea56b9`** (`feat/p2-2b-plugin-write` from `main` `374a057`: `c355aee`; review `approve with comments` on `c355aee`; gate 2 on `c355aee` Release 12/12 `385.04 s` + ASan 12/12 `444.56 s`), §5.4z7: `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; pass = one undo `Automation pass`, one save, empty pass no undo/save; track plugin shares `Track::automationMode`; touch/write punch-out, latch to stop, play-start punch-in; master/clip/instrument/protected/inactive/missing/no-param refusal; second target and volume/pan↔plugin pass mutual exclusion; mutation API refused during an open pass; linked-pair member plugin write allowed (volume/pan pair refusal kept); unit 244 / 184 132, `automation:*` 33/33 (1 741); next **2d** UI lane picker/FX ParamRow → **2e**; install new build — after 2d / by decision |
@@ -3634,6 +3684,19 @@ duplicated logic in `planPlugin`; all documented here.
 | R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **delivered (P4-2 extended P4-1; P4-4 extends targets/report)** — report `<name>.report.json` next to every successful render (`ok`, `measured`, `targets`, `masterChain` **with `version`** — external `desc.version`, builtin studio version, fallback `"unknown"`, `studioVersion`, `utcDate`, `scene`, **`selection: { kind: "tracks", trackNumbers }` when tracks were selected**; NFC `region`/`scene` labels); **measurement error → WAV valid, `ok:false`, `measured:null`, `measureError`** (never silently skipped); WAV+report pair installed transactionally (`installPairAtomically`, rollback, `*.bak-<uuid>`; crash between renames leaves `.bak-*` — known limitation); dither off at 24-bit and recorded (**R6-9 resolved, P4-4**); `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app); CLI validation — mastering flags without a render flag → exit 2; **P4-4:** report `targets.*` = actual render values from the session settings/CLI override (stored targets quantised to 0.1 dB; `dither` always false) |
 | R6-8 — R6 tests + review | —, NFR-MST-2 | **partial** — tests exist (listed in §5.4k; P4-1 adds `mastering render*` 7/7 (168) and unit coverage; P4-2 adds `region export*, WavExport*` 13/13 (322) and regress 95/95 (4 843), unit 252 / 183 573; **P4-3a/3b add unit 258 / 185 834, `A/B reference:*` 16/4 753 (ASan `492.68 s`, 12/12 on `b3642ec`), verdict `approve with comments` on `b3642ec`**; **P4-3c adds unit 267 / 189 349, targeted 104 / 8 740, `A/B UI model:*` (8 `TEST_CASE`), `reference A/B UI panel:*` (3 `TEST_CASE`), B1 tests 2 / 43 (`meters: track deletion paths…`, `concert session: build failure…`), ASan `503.35 s` 12/12 on `c5bd920`, verdict `approve with comments` on `c5bd920`**; **P4-4 adds unit 271 / 193 303 (Mac 271 / 193 290), `mastering settings:*` 10/10 (454), regress 150/150 (10 131), ASan `513.82 s`, 12/12 on `57a6f4d`, verdict `approve with comments` on `57a6f4d`**); review verdict and gate 2 for the original R6 packages are not recorded (P4-1, P4-2, P4-3b, P4-3c and P4-4 verdicts/gates are recorded above); P4-3a verdict not recorded; manual acceptance of the A/B UI (`[4-3c]`) and of the mastering settings dialog (`[4-4]`) — owner-pending |
 | **R6-9 — dither policy decision** | **FR-MST-5** | **resolved (2026-12-24, owner decision, P4-4 `804fac8`) — off at 24-bit, fixed** — `ditheringEnabled = false` at 24-bit, reported as `targets.dither` (always false); no dither toggle in the dialog and no dither CLI flag in v1; the dialog shows a static line `Dither: off (24-bit)` |
+
+> **FR-MM-15 curated plugin set (P5-0/P5-1) — partial (2026-12-24).** Framework + **verified-by-docs
+> candidates** are in [`PLUGIN_SET.md`](PLUGIN_SET.md) §4 (research `scout`, docs/packages only —
+> no binaries bundled, NFR-L-5): #1 **x42-limiter / dpl.lv2 v0.7.3** (GPL-3.0, LV2, true-peak toggle
+> 4×, ceiling −10…0 dB step 0.1, macOS universal pkg / Linux tar.gz+apt; on-site check pending),
+> #2 **LSP Limiter `lsp-plugins` 1.2.38** (LGPL-3.0, True Peak modes since 1.2.24, Linux official
+> archive, macOS source-only; apt 1.2.14 lacks True Peak), **LoudMax v1.47** (closed freeware,
+> macOS-only, owner decision, no binaries), baseline **Apple AUPeakLimiter**; plugin-free path
+> `cm master`/ffmpeg (`PLUGIN_SET.md` §6). Rejected candidates and legal notes — §4.4. **LV2
+> hosting is on by default** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`). **Still open:** on-site
+> verification (state ≤ 2 MiB, scan/load, render −13.5 LUFS / TP, mono), integration and owner
+> approval — **P5-1**; stereo spread/width (FR-MM-17) candidates — TBD; **ADR 0006 planned** with
+> package P5.
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)
 

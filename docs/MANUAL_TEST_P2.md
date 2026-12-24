@@ -25,7 +25,7 @@
 | **P2-2b** | write-on-move plugin-параметров (FR-AUT-8 фаза 2): `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; пасс = одна undo `Automation pass`, один save, пустой пасс без undo/save; трек-плагин делит `Track::automationMode`; master plugin write запрещён; touch/write punch-out, latch до stop, play-start punch-in; refusals, linked-pair member plugin write разрешён | **доставлено merge `8ea56b9`** (ветка `feat/p2-2b-plugin-write` от `main` `374a057`: `c355aee`; ревью `approve with comments` на `c355aee`; гейт 2 на `c355aee`: Release 12/12 `385.04 s` (build 132 s) + ASan 12/12 `444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1741), `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1831), `plugin transfer*` 13/13 (462)); в установленную `f52f156` не входит |
 | **P2-2d** | plugin parameter UI (FR-AUT-6/8 фаза 2): FX-чип `FX ▾`/поповер, plugin-лейн (ось 0..1, gutter 2-строк., readout), master-plugin без write, builtin `ParamRow` `AUTO`/`WR` + write-on-move drag, external `Editor`/`Automation` + строки 28 px, микшер `AUTO` 24/54, 10 ключей (#40–#49, всего 49) | **доставлено merge `4735bd4`** (ветка `feat/p2-2d-plugin-ui` от `main` `e5ec6f4`: `added2b` + `a727faf` + `e9cd17a` + `e9184eb`; ревью 1-й раунд `changes requested` на `a727faf` (B1, M1 54 px, миноры) → фикс `e9cd17a` → дельта `approve with comments` → фикс теста `e9184eb`; гейт 2 на `e9184eb` (105): Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`; unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx picker:*` 1/1 (41), `mix recipe v5:*` 5/5 (368), `plugin transfer*` 13/13 (462); Mac fast-set 3/3, `--i18n` OK, `add_test=12`); в установленную `f52f156` не входит |
 | **P2-2e** | docs-пакет: синхронизация `UX_AUTOMATION`/`MANUAL_TEST_P2`/`USAGE*`/`MIXING_GUIDE`/`STUDIO_SPEC`/`EPIC9_GAPS`/`HANDOFF*`/`PLAN_STUDIO_LEVEL`/`DEVELOPMENT` с P2-2a–2d; gate policy | **этот пакет** (P2-2e; код не меняется) |
-| **P2-1e** | верификация/приёмка: рендер ≥ 1 дБ RMS (часть уже в 1a-тестах), reopen/relocation, orphan, master mute, прохождение чек-листа | **pending** (добор тестов/верификация; **приёмка — на установленной сборке `f52f156`** — бинарь `51fd6e04…`, dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance; владелец ещё не принимал) |
+| **P2-1e** | верификация/добор тестов: рендер ≥ 1 дБ RMS (track/pair/pair-pan), reopen/relocation, master/pair orphan ghost'ы, master mute при pan-кривой, mute трека + volume curve + solo | **доставлено в коде merge `fdf16e6`** (ветка `feat/p2-1e-verification` от `main` `762f4da`: `e9672f3` + фикс `2c9a180`; только `tests/test_integration.cpp`, +655; ревью `approve with comments` на `e9672f3`; ASan-гейт на `2c9a180` 12/12 `521.51 s`; 5 новых тестов, `automation:*` 42/42 (2 273), unit 271 / 193 303) — **P2-1 (1a–1e) полностью в коде**; **ручная приёмка P2 — на установленной сборке `f52f156`** (`51fd6e04…`, dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance; владелец ещё не принимал) или новой сборке |
 
 Пункты чек-листа помечены пакетом `[1a]`/`[1b]`/`[1c]`/`[1d]` **по исходной разбивке UX-спеки**
 (`1b` — лейн, `1c` — write-on-move, `1d` — верификация/рендер). В актуальной нумерации
@@ -814,7 +814,31 @@ lifts and restores the monitoring bypass` (`test_integration.cpp:27295`) — н�
 на базе/старом 105). **Гейт 2 на `85f0e63`:** Release **12/12** (`363.30 s`), ASan **12/12**
 (`415.24 s`) на 105.
 
-Планируемые к 1b/1d/1e (ещё не в коде): `AutomationLaneLayout` — регрессия против
+**Факт P2-1e (`e9672f3` + фикс `2c9a180`, ветка `feat/p2-1e-verification` от `main` `762f4da`,
+доставлено merge `fdf16e6`; автор `[прогон]`):** только `tests/test_integration.cpp` (+655);
+ревью `code-reviewer`: **`approve with comments`** на `e9672f3` (блокеров/мажоров нет; миноры
+m1–m4 закрыты `2c9a180`: структурная проверка `notes.json` — перезапись через маркер, `REQUIRE`
+existence/non-empty, JSON `routing`/`markers`/`linkGroups`, рекурсивно нет
+`points`/`paramID`/`paramId`; повторный reopen orphan-ghost'ов — третий open, оба ghost'а +
+`count==2` + валидные кривые; комментарий pair-pan margin ~7.2 дБ; pair volume
+`Approx(12.0).epsilon(0.15)`). **ASan-гейт на `2c9a180` (105, инкрементально):** `ctest`
+**12/12**, **`521.51 s`** (integration `471.41 s`, unit `3.50 s`); targeted ASan `automation:*`
+**42/42 (2 272)**. Release (105): unit **271 / 193 303**; новые P2-1e **5/5 (262 assertions)**;
+`automation:*` **42/42 (2 273)**; регресс **80/80 (7 497)**; Mac fast-set 3/3; `--i18n` OK;
+`add_test=12`. **5 новых тестов:** (1) `track volume and linked pair curves change the render
+(measured >= 1 dB RMS, P2-1e)` — track volume 12.00 дБ, pair volume 12.00 дБ, pair pan ±1 shift
+7.23 дБ; (2) `curves and modes survive reopen and a moved session directory (FR-AUT-7, P2-1e)` —
+копия каталога, удаление оригинала, open с нового пути (`sourceFile.existsAsFile()`),
+`notes.json` без второй копии кривых; (3) `orphan curves on the master and a linked pair still
+open, warn and are preserved (FR-AUT-7, P2-1e)` — оба warning, `count==2`, переживают третий
+reopen; (4) `master mute silences the render with a master pan curve (P2-1e)` — peak < 0.001,
+кривая не тронута; (5) `a muted track renders silent with a volume curve and solo keeps the
+curve (P2-1e)` — un-solo возвращает уровень. Прод-багов нет; новый тест падал SIGSEGV из-за
+удержания `VolumeAndPanPlugin::Ptr` через `session.close()` — исправлено тестовым скоупом (как
+P2-2a); существующие тесты не ослаблены (0 удалений). **Приёмка P2** — ручная, на установленной
+`f52f156` (позже/новой сборке); чек-лист `[1a]`–`[1e]` + `[2-2a]`–`[2-2d]` остаётся в силе.
+
+Планируемые к 1b/1d/1e (ещё не в коде) — **историческая запись; 1b/1d/1e доставлены (`1fdc21e`/`f52f156`/`fdf16e6`)**: `AutomationLaneLayout` — регрессия против
 `computeLaneRects`/`laneIndexAtY` без флагов, вставка строки 64 px, `maxScrollOffset`,
 `rowAtY`, `minGap`, snap-формат, форматеры readout (`-6.2 dB`/`-inf`/`L 35`/`C`/`R 40`),
 `EditActionLock::lockedPanels` содержит `"automation"`, бюджеты RU новых ключей `Auto_*`;

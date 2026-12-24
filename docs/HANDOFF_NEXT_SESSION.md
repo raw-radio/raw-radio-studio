@@ -4,12 +4,30 @@
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
 §7.7–§7.29, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z9`, `§5.6`);
 план — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §2, §2b, §4, §3, §5); канон
-требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.33.0; P2-1 1a `f95bbd2` — 1d `f52f156`, P2-2a
-`a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2 dedup `0c91e0c`, P4-1
-`efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c `922a110`, P4-4 `804fac8`
-delivered; FR-CAP-30/31 delivered `5bec73a`).
+требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.34.0; P2-1 1a `f95bbd2` — 1d `f52f156`, **1e
+`fdf16e6`**, P2-2a `a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2 dedup
+`0c91e0c`, P4-1 `efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c `922a110`,
+P4-4 `804fac8` delivered; FR-CAP-30/31 delivered `5bec73a`; FR-MM-15 — partial, кандидаты
+`PLUGIN_SET.md` §4, on-site pending).
 
-## 0. Снимок 2026-12-24 — P4-4 per-session mastering settings и диалог доставлены; P4 (1–4) полностью в коде
+## 0. Снимок 2026-12-24 — P2-1e verification доставлено; P2-1 (1a–1e) и P4 в коде; PLUGIN_SET кандидаты
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `fdf16e6`** — `merge: P2-1e verification — render, relocation, orphan and mute/solo audio tests (FR-AUT-7)` (`--no-ff --signoff`; ветка `feat/p2-1e-verification` от `main` `762f4da`: `e9672f3` + минор-фикс `2c9a180`; только `tests/test_integration.cpp`, +655) + текущий docs-коммит (локальный, не запушен). До этого `804fac8` — P4-4. В `main`: P2-1a `f95bbd2`, P2-1c `08f37c4`, P2-1b `1fdc21e`, P2-1d `f52f156`, P2-2a `a666dee`, P2-2c `56ca1ba`, P2-2b `8ea56b9`, P2-2d `4735bd4`, P2-2e docs `584ca0c`, dedup `0c91e0c`, P4-1 `efd5a36`, P4-2 `36f2f9a`, P4-3a `d94d6c8`, P4-3b `bf40b03`, P4-3c `922a110`, P4-4 `804fac8`, **P2-1e `fdf16e6`** — **P2-1 (1a–1e) полностью доставлен в коде; P4 (P4-1..P4-4) полностью доставлен в коде** |
+| Ревью P2-1e | `code-reviewer`: **`approve with comments`** на `e9672f3` (блокеров/мажоров нет; миноры m1–m4 закрыты `2c9a180`: структурная проверка `notes.json`, повторный reopen orphan-ghost'ов, комментарий pair-pan margin ~7.2 дБ, pair volume `Approx(12.0).epsilon(0.15)`) |
+| Гейт 2 (P2-1e) | **ASan на `2c9a180` (105, инкрементально): `ctest` 12/12, `521.51 s`** (integration `471.41 s`, unit `3.50 s`); targeted ASan `automation:*` 42/42 (2 272) |
+| Числа P2-1e | Release (105): unit **271 / 193 303**; новые P2-1e **5/5 (262 assertions)**; `automation:*` **42/42 (2 273)**; регресс **80/80 (7 497)** (`mix recipe*`, `mix scenes*`, `clipEdits:*`/`clip edits:*`, `plugin transfer*`, `WavExport*`, `A/B reference:*`, `reference A/B UI panel:*`); Mac fast-set 3/3; `--i18n` OK; `add_test=12` |
+| Что вошло (5 тестов) | (1) рендер: track volume 12.00 дБ (`Approx(12.0).epsilon(0.15)`), pair volume 12.00 дБ, pair pan ±1 shift 7.23 дБ; (2) кривые и режимы переживают reopen и перемещённый каталог (`sourceFile.existsAsFile()`, `notes.json` без второй копии); (3) orphan ghost'ы master + linked pair: оба warning, `count==2`, живы валидные кривые, после save + третьего reopen оба ghost'а + `count==2`; (4) master mute при master pan curve: peak < 0.001, кривая не тронута; (5) замьюченный трек с volume curve: рендер тихий, solo сохраняет mute/кривую, un-solo возвращает уровень. Аудит: прод-багов нет; SIGSEGV в новом тесте (удержание `VolumeAndPanPlugin::Ptr` через `session.close()`) исправлен тестовым скоупом; 0 удалённых строк |
+| PLUGIN_SET (FR-MM-15) | **partial** — `docs/PLUGIN_SET.md` §4 заполнен кандидатами по докам/пакетам (`scout`, on-site pending, P5-1; бинарники не бандлятся): #1 x42-limiter / dpl.lv2 v0.7.3 (GPL-3.0, LV2, true-peak toggle 4×, ceiling −10…0 дБ шаг 0.1, macOS universal pkg, Linux tar.gz/apt); #2 LSP Limiter `lsp-plugins` 1.2.38 (LGPL-3.0, True Peak-режимы с **1.2.24**; Linux офиц. архив, macOS только сборка; apt 1.2.14 True Peak не имеет); LoudMax v1.47 (closed freeware, macOS-only, решение владельца — без бинарников); baseline `AUPeakLimiter`; отклонённые — §4; путь без плагина `cm master`/ffmpeg (§6) |
+| Факт LV2 | **LV2 включён по умолчанию** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`, `JUCE_PLUGINHOST_LV2=1` на всех таргетах вкл. macOS; отключается `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`); VST3 всегда, AU — только macOS; VST2/CLAP не поддерживаются. «opt-in/OFF» исправлено в `AGENTS.md`, `PLUGIN_SET.md`, `USAGE*`, `README.md`(уже ON), `PLAN_MIX_MASTERING.md`, `STUDIO_SPEC.md` |
+| Приёмка | ручная приёмка **P2** (`MANUAL_TEST_P2.md` `[1a]`–`[1e]` + `[2-2*]`) и **P4** (`MANUAL_TEST_P4.md`) на установленной сборке `f52f156` — **pending у владельца**; новая dmg — по решению владельца; установленная `f52f156` не менялась (P2-2a–2d, P4-1–4, P2-1e в неё не входят) |
+| Очередь | **P5-0.1 scout done → P5-1** on-site проверка/выбор кандидатов (state ≤ 2 MiB, скан/загрузка, рендер −13.5/TP, mono) → **P5-3** интеграция → P0.5b → пакет R → агент; приёмка P2/P4 у владельца; ADR 0006 planned; фикс macOS-раннера — отдельной строкой |
+| Детали | `EPIC9_GAPS.md` §5.4z10/§5.5/§5.6; `HANDOFF_MIX_MASTERING.md` §7.30/§7.31; `STUDIO_SPEC.md` **1.34.0**; `PLAN_STUDIO_LEVEL.md` §3/§5.5; `MANUAL_TEST_P2.md`; `PLUGIN_SET.md`; `MIXING_GUIDE.md` §8.3–8.4/§9.2 |
+
+---
+
+## 0a. Снимок 2026-12-24 — P4-4 per-session mastering settings и диалог доставлены; P4 (1–4) полностью в коде
 
 | Что | Значение |
 |---|---|
@@ -26,7 +44,7 @@ delivered; FR-CAP-30/31 delivered `5bec73a`).
 
 ---
 
-## 0a. Снимок 2026-12-24 — P4-3c reference A/B panel UI доставлено; P4-3 полностью в коде (история)
+## 0b. Снимок 2026-12-24 — P4-3c reference A/B panel UI доставлено; P4-3 полностью в коде (история)
 
 | Что | Значение |
 |---|---|

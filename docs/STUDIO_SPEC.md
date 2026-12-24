@@ -5,8 +5,40 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.33.0
-> **Last updated:** 2026-12-24 (Epic 9 — **delivery note: P4-4 per-session mastering settings and
+> **Document version:** 1.34.0
+> **Last updated:** 2026-12-24 (Epic 9 — **delivery note: P2-1e verification/extra tests delivered**
+> in `main` — merge `fdf16e6` (`merge: P2-1e verification — render, relocation, orphan and mute/solo
+> audio tests (FR-AUT-7)`; `--no-ff --signoff`; branch `feat/p2-1e-verification` from `main`
+> `762f4da`: `e9672f3`
+> (`test(studio): P2-1e verification — track/pair renders, reopen/relocation, master/pair orphan,
+> master mute pan…`) + review-minor fix `2c9a180`; only `tests/test_integration.cpp`, +655).
+> Review `code-reviewer`: **`approve with comments`** on `e9672f3` (no blockers/majors; minors
+> m1–m4 closed by `2c9a180` — structural `notes.json` audit, repeated orphan reopen, pair-pan
+> margin comment ~7.2 dB, pair volume `Approx(12.0).epsilon(0.15)`). ASan gate on `2c9a180` (105,
+> incremental): `ctest` **12/12**, **`521.51 s`** (integration `471.41 s`, unit `3.50 s`);
+> targeted ASan `automation:*` **42/42 (2 272)**. Numbers (Release, 105): unit **271 / 193 303**;
+> new P2-1e **5/5 (262 assertions)**; `automation:*` **42/42 (2 273)**; regress **80/80 (7 497)**;
+> Mac fast-set 3/3; `--i18n` OK; `add_test=12`. Five new integration tests (`automation:*`,
+> FR-AUT-7): (1) track volume / pair volume / pair pan curves change the render (track volume
+> **12.00 dB**, pair volume **12.00 dB**, pair pan ±1 shift **7.23 dB**); (2) curves and modes
+> survive reopen and a moved session directory (`sourceFile.existsAsFile()` re-points audiofiles;
+> `notes.json` without a second copy of curves); (3) orphan curves on the master and a linked
+> pair still open, warn (`ignored orphan automation curve for missing parameter '…'`),
+> `getIgnoredOrphanAutomationCount()==2`, are preserved and survive a third reopen; (4) master
+> mute silences the render even with a master pan curve (peak < 0.001, curve untouched);
+> (5) a muted track with a volume curve renders silent, solo keeps the explicit mute/curve,
+> un-solo restores. **P2-1 (1a–1e) fully delivered in code**; manual acceptance of P2 on the
+> installed `f52f156` stays owner-pending; a new dmg — by owner decision.
+> **FR-MM-15 curated set (P5-0 scout research, docs-only; on-site checks pending):**
+> `docs/PLUGIN_SET.md` §4 lists doc-verified candidates (no binaries bundled) — #1
+> **x42-limiter / dpl.lv2 v0.7.3** (GPL-3.0, LV2, true-peak toggle, ceiling −10…0 dB step 0.1,
+> macOS universal pkg, Linux tar.gz/apt; on-site check pending), #2 **LSP Limiter `lsp-plugins`
+> 1.2.38** (LGPL-3.0, True Peak modes since 1.2.24, Linux official archive, macOS source-only;
+> apt 1.2.14 lacks True Peak), **LoudMax v1.47** (closed freeware, macOS-only, owner decision),
+> baseline **Apple AUPeakLimiter**; plugin-free path `cm master`/ffmpeg. **LV2 hosting is on by
+> default** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`, opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`);
+> on-site verification (state ≤ 2 MiB, scan/load, render −13.5/TP) — P5-1; ADR 0006 planned.
+> Previously — **delivery note: P4-4 per-session mastering settings and
 > dialog is delivered** in `main` — merge `804fac8` (`merge: P4-4 per-session mastering settings
 > and dialog (FR-MM-10, FR-MST-2/5/7)`; `--no-ff --signoff`; branch `feat/p4-4-mastering` from
 > `main` `b707f37` (UX spec `docs/UX_MASTERING_SETTINGS.md`): `40a3902`
@@ -664,7 +696,8 @@ The engineer needs a dependable capture tool, not a beat-making environment.
 - **NG3 — No closed-source builds.** This project is not offered in a proprietary/closed build.
   Downstream users may not use the free-tier Tracktion Engine or JUCE in closed-source paid builds;
   see [§7.5](#75-commercial--closed-source-build-constraints).
-- **NG4 — No CLAP plugin support.** CLAP is explicitly out of scope. (VST3, LV2 opt-in, and AU on
+- **NG4 — No CLAP plugin support.** CLAP is explicitly out of scope. (VST3, LV2 — on by default in
+  the build, opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF` — and AU on
   macOS are in scope; VST2 is not shipped — see decision D24.)
 - **NG5 — No commercial time-stretch/pitch libraries.** No Elastique (commercial), no RubberBand
   (GPLv2+ — avoided for AGPL compatibility). Free libraries only (Signalsmith Stretch / SoundTouch).
@@ -834,7 +867,7 @@ Requirements are tagged:
 | FR-MIX-1 | Multitrack mixer: fader, pan, mute per track **and master**; solo per track (master solo **N/A**). | [hard] | Epic 2/3 |
 | FR-MIX-2 | Flexible routing: track → bus/group → master; sends (at least one aux/cue send). | [hard] | **✅ Epic 3** |
 | FR-MIX-3 | Metring per track and master (peak/RMS), clip indication. | [hard] | Epic 2/3 |
-| FR-MIX-4 | Plugin hosting: **VST3** (default), **LV2 opt-in**, **AU on macOS only**. | [hard] | **✅ Epic 3** |
+| FR-MIX-4 | Plugin hosting: **VST3** (default), **LV2** (on by default; opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`), **AU on macOS only**. | [hard] | **✅ Epic 3** |
 | FR-MIX-5 | VST2 support. | **EXCLUDED** (decision D24 — no VST2 hosting in releases) | — |
 | FR-MIX-6 | Plugin state save/restore with the project; plugin preset management. | [hard] | **✅ Epic 3** |
 | FR-MIX-7 | **Out-of-process plugin scanning** (crash isolation during scan). | [hard] | **✅ Epic 3**, hardened Epic 7 |
@@ -849,7 +882,8 @@ Requirements are tagged:
 
 > **FR-MIX-2 / FR-MIX-4 / FR-MIX-6 / FR-MIX-7 — delivered in Epic 3.** Flexible routing is
 > implemented (per-track output assignment, submix folder tracks, and aux sends — FR-MIX-2). Plugin
-> hosting covers **VST3 (default), LV2 (opt-in), and AU (macOS only)** with no VST2 (FR-MIX-4);
+> hosting covers **VST3 (default), LV2 (on by default since Epic 8/LV-1, opt-out), and AU (macOS
+> only)** with no VST2 (FR-MIX-4);
 > plugin state round-trips with the project and **named user presets** are supported (FR-MIX-6);
 > plugin **scanning is out-of-process** (FR-MIX-7). The task shorthand **“FR-PLG-1/2/3”** corresponds
 > to these FR-MIX IDs. Preset management is **basic** and crash-during-scan has not been exercised
@@ -1020,7 +1054,7 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
 | FR-MM-1 | This application is the studio's **only** mixing/mastering host; no "export to an external DAW" step exists in the workflow. | [hard] | planned (M2) |
-| FR-MM-2 | **No bespoke DSP in the studio core.** EQ/compressor/gate/reverb/etc. are Tracktion built-in effects or third-party **VST3 / LV2 (opt-in) / AU (macOS)** plugins in the existing host (§5.5) through public APIs; the studio core implements no processors of its own. **Clarified 2026-12-19 (owner decision, NG9):** **own plugins** are developed as **separate plugin projects** (own repository and licence, VST3/AU/LV2), hosted through the same public host path as third-party plugins and **never bundled** (NFR-L-5) — they are not studio-core DSP. ADR 0006 is planned with package P5 (`FR-MM-17`). | [hard] | planned M2 |
+| FR-MM-2 | **No bespoke DSP in the studio core.** EQ/compressor/gate/reverb/etc. are Tracktion built-in effects or third-party **VST3 / LV2 (on by default, opt-out) / AU (macOS)** plugins in the existing host (§5.5) through public APIs; the studio core implements no processors of its own. **Clarified 2026-12-19 (owner decision, NG9):** **own plugins** are developed as **separate plugin projects** (own repository and licence, VST3/AU/LV2), hosted through the same public host path as third-party plugins and **never bundled** (NFR-L-5) — they are not studio-core DSP. ADR 0006 is planned with package P5 (`FR-MM-17`). | [hard] | planned M2 |
 | FR-MM-3 | **"Mix as data", best effort.** Mix state round-trips via `.tracktionedit` (including plugin states) + the sidecar JSON. Bit-exact / null-test reproducibility across plugin versions or CPUs is **not** guaranteed and is not a requirement (NG10). | [hard] | planned M2 |
 | FR-MM-4 | **Region = scope.** A named region is the unit of **focus/solo, metering, A/B and render**: a region can be focused (others dimmed), soloed, and rendered; metering and the A/B reference evaluate over the region. Navigation is marker-based (next/prev marker, zoom to region). | [hard] | planned M2 |
 | FR-MM-5 | Track model: **mono**, **stereo** (first-class, for board feeds and mastering), and **linked mono pair** (two mono tracks driven by one control set: fader, pan, mute, solo, automation). | [hard] | planned M2 |
@@ -1467,9 +1501,12 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 > (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), builtin `ParamRow` `AUTO`/`WR` +
 > write-on-move drag (B1 refusal never falls into static), external `Editor`/`Automation`
 > view with preserved editor + 28 px rows, mixer `AUTO` min 24 px / hidden < 54 px, 10 new
-> keys #40–#49 (49 `Auto_*` total). **P2-2a–2d delivered, 2e — docs package.** Still open:
-> verification/acceptance (**P2-1e**); install of a new build and owner acceptance (P2-2 is
-> not in `f52f156`). Contract of stage
+> keys #40–#49 (49 `Auto_*` total). **P2-2a–2d delivered, 2e — docs package. P2-1e verification
+> delivered (2026-12-24, merge `fdf16e6`: `e9672f3` + fix `2c9a180`; review `approve with
+> comments`; ASan gate on `2c9a180` 12/12 `521.51 s`; `automation:*` 42/42 (2 273), unit 271 /
+> 193 303; five new render/reopen/relocation/orphan/mute/solo tests).** Still open:
+> manual acceptance of P2 on the installed `f52f156` (owner-pending) and install of a new build
+> (P2-2 is not in `f52f156`). Contract of stage
 > **R5** ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R5»), implementing the
 > fader/pan slice of **FR-MM-6**. The engine API is present upstream in the pinned Tracktion
 > Engine (`AutomatableParameter`, `AutomationCurve` — one curve per parameter, obtained through
@@ -1496,7 +1533,7 @@ grid 0/0.5/1, 2-line gutter `AUTO TRK n` / `FX <param>`, readout from
 curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and the mixer
 `AUTO` badge min 24 px / hidden on strips < 54 px (`autoBadgeMinStripWidth = 54`) with
 `WR` on any track plugin recording — §5.4z8. |
-| FR-AUT-7 | **Persistence and format compatibility.** Curves live **inside** `.tracktionedit` (the engine-native, documented place) and round-trip on save / open / relocation; R5 writes **no second copy** into `notes.json`. A project whose curve references a parameter that no longer exists (renamed track, removed plugin) must still **open**: the orphan curve is ignored and reported, not fatal, and playback falls back to the static value. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — dmg/install DONE (devops, 2026-12-21): build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI not launched — installed — awaiting owner acceptance) — **partial:** curves in `.tracktionedit` round-trip on save/open/relocation (tests); `warnAboutOrphanAutomationCurves()` at open scans `AUTOMATIONCURVE` in `edit->state` (including clip-plugin parameters and the legacy `name` property fallback) and adds the studio warning `warning: ignored orphan automation curve for missing parameter '<paramID>'` — never fatal, never deletes (the ghost state survives save); UI key `Auto_OrphanIgnored` — P2-1d (delivered merge `f52f156` (`ef80e71` + fix `553e40c`): `getIgnoredOrphanAutomationCount()` + lane hint/status `Auto_OrphanIgnored`/`Auto_OrphanLane`); no second copy in `notes.json`. Earlier: open/reopen round-trip only (2026-12-15). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** v4 fields in `MixRecipe`/scenes, strict parser (v1..v4), minimal writer (old files stay v3), duplicate `automation[]` now rejected for all versions (was last-wins); reopen master-mute fail-closed — §3.9. **P2-2c recipe v5 — delivered (merge `56ca1ba`, 2026-12-22; `feat/p2-2c-recipe-v5` from `main` `11fed4f`: `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368)):** `MixRecipe` v5 adds `pluginAutomation[]` (root and scenes; builtin or external identity; `paramId`; normalised 0..1 `value`; 10 000 points / 1000 entries), the parser accepts v1..v5 and keeps v1–v4 byte-identical on write; scenes v5 use the same parse/apply; `--apply-mix`/`MixFileModel` accept v1..v5 — §3.9. |
+| FR-AUT-7 | **Persistence and format compatibility.** Curves live **inside** `.tracktionedit` (the engine-native, documented place) and round-trip on save / open / relocation; R5 writes **no second copy** into `notes.json`. A project whose curve references a parameter that no longer exists (renamed track, removed plugin) must still **open**: the orphan curve is ignored and reported, not fatal, and playback falls back to the static value. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — dmg/install DONE (devops, 2026-12-21): build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI not launched — installed — awaiting owner acceptance) — **partial:** curves in `.tracktionedit` round-trip on save/open/relocation (tests); `warnAboutOrphanAutomationCurves()` at open scans `AUTOMATIONCURVE` in `edit->state` (including clip-plugin parameters and the legacy `name` property fallback) and adds the studio warning `warning: ignored orphan automation curve for missing parameter '<paramID>'` — never fatal, never deletes (the ghost state survives save); UI key `Auto_OrphanIgnored` — P2-1d (delivered merge `f52f156` (`ef80e71` + fix `553e40c`): `getIgnoredOrphanAutomationCount()` + lane hint/status `Auto_OrphanIgnored`/`Auto_OrphanLane`); no second copy in `notes.json`. Earlier: open/reopen round-trip only (2026-12-15). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** v4 fields in `MixRecipe`/scenes, strict parser (v1..v4), minimal writer (old files stay v3), duplicate `automation[]` now rejected for all versions (was last-wins); reopen master-mute fail-closed — §3.9. **P2-2c recipe v5 — delivered (merge `56ca1ba`, 2026-12-22; `feat/p2-2c-recipe-v5` from `main` `11fed4f`: `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368)):** `MixRecipe` v5 adds `pluginAutomation[]` (root and scenes; builtin or external identity; `paramId`; normalised 0..1 `value`; 10 000 points / 1000 entries), the parser accepts v1..v5 and keeps v1–v4 byte-identical on write; scenes v5 use the same parse/apply; `--apply-mix`/`MixFileModel` accept v1..v5 — §3.9. **P2-1e verification — delivered (2026-12-24, merge `fdf16e6`; `feat/p2-1e-verification` from `main` `762f4da`: `e9672f3` + fix `2c9a180`; review `approve with comments` on `e9672f3`; ASan gate on `2c9a180` (105, incremental) 12/12 `521.51 s`, targeted `automation:*` 42/42 (2 272); Release unit 271 / 193 303, new P2-1e 5/5 (262 assertions), `automation:*` 42/42 (2 273), regress 80/80 (7 497), `add_test=12`):** five new integration tests — track/pair volumes and pair pan change the render (12.00 dB / 12.00 dB / 7.23 dB RMS); curves and modes survive reopen and a moved session directory with no second copy of curves in `notes.json`; ghost curves on the master and a linked pair open, warn, keep `getIgnoredOrphanAutomationCount()==2` and survive a third reopen; master mute silences the render with a master pan curve; a muted track with a volume curve renders silent and solo keeps the mute/curve. |
 | FR-AUT-8 | **Boundaries.** **No plugin-parameter automation** in v1 (the FR-MM-6 note; plan §9 п.13), no trim/relative mode (the engine exposes none), no MIDI-learn / control-surface automation arming, no tempo-mapped curves, and no automation of the monitoring limiter or any monitoring-path control (FR-MX-6). | [hard] | **partial — P2-2a core delivered (2026-12-21, merge `a666dee`)** (`0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1 450), regression 100/100 (4 846); ASan on `0ee88b9`/`dcb3063` failed on a test UAF — not production code): effects on tracks (incl. return/bus) and master via `getTrackPluginAutomatableParameters`/`getMasterPluginAutomatableParameters`, `get/set/clearPluginParameterAutomation` (normalized 0..1, undo `Plugin parameter automation`/`Clear plugin parameter automation`, `persist=false`, `bypass=false`, `updateToFollowCurve`, `restartPlayback`, save), point CRUD through the plugin kind of `AutomationCurveTarget`, static guards (`setPluginParameterValue`, `ExternalPluginParameterUndoAction`); `PluginParameterMap.h` (normalized ↔ native via `NormalisableRange`, `validatePoints`, max 10 000 points); protected `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter` and instruments/clip plugins excluded; track plugin shares `Track::automationMode` with volume/pan; master plugin curves/read/recipe without write/mode (**P2-2b**); orphan tests (paramID gone/plugin removed/clip-plugin ghost); render builtin/external/master ≥ 1 dB RMS (measured ~8.5/8.5/9.54 dB); state+curve/reopen/relocation. **Out of v1:** clip plugins and instruments. **P2-2c recipe v5 — delivered (2026-12-22, merge `56ca1ba`; `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*` 29/29 (1 451), `plugin transfer*` 13/13 (462)):** `pluginAutomation[]` in the recipe (root and scenes) — `scope` track/bus/master, one plugin identity branch (builtin `builtin`+`index`, or external `vendor`+`name`+`ordinal`), `paramId`, required `points` (empty = clear; `value` normalised 0..1, `curve` −1..1, 10 000 points / 1000 entries), unknown keys/duplicates refused; phase-1 validation/resolve against planned inserts and exact removals, keep-set for `pluginsExact`, deferred `paramId` check for a planned external (structural writes suppressed until success), missing plugin/parameter `optional` → warning + skip / required → error, protected/instrument/clip refused; phase 2 `persist=false`, `sameCurve` skip only with `pluginsExact`, sparse repeat as a form record, `pluginAutomationChanged` in `anythingChanged`, `onlyExternalRecipe` accounts for it; scenes v5; `--apply-mix`/`MixFileModel` v1..v5. **P2-2b plugin parameter write-on-move — delivered (2026-12-22, merge `8ea56b9`; `feat/p2-2b-plugin-write` from `main` `374a057`: `c355aee`; review `approve with comments` on `c355aee`; gate 2 on `c355aee` Release 12/12 `385.04 s` + ASan 12/12 `444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1 741), `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `plugin transfer*` 13/13 (462)):** `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue` (normalised 0..1); pass = one undo `Automation pass`, one save, empty pass no undo/save, `persist=false` no write; engine gesture begin/end + `setParameter(pluginparam::normalisedToNative(...), sendNotification)`, 10 Hz flush; NaN/±Inf / outside 0..1 refused (EN error, no clamp); track plugin shares `Track::automationMode`, `read`/not-playing/`isRecording`/`isRendering` refused, mode change keeps points; **master plugin write refused**; touch/write punch-out, latch until stop, plugin-carrying play-start punch-in; refusals master/clip/instrument/protected/inactive/missing/no param, second target, volume/pan↔plugin pass, mutation API during an open pass; linked-pair member plugin write allowed (pair API only volume/pan; separate test), volume/pan pair refusal kept. **P2-2d plugin parameter UI — delivered (2026-12-22, merge `4735bd4`; `feat/p2-2d-plugin-ui` from `main` `e5ec6f4`: `added2b` + `a727faf` + `e9cd17a` + `e9184eb`; review `changes requested` on `a727faf` (B1, M1 54 px, minors) → delta `approve with comments` on `e9cd17a`; gate 2 on `e9184eb` Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`; unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx picker:*` 1/1 (41)):** FX chip `FX ▾` + popover, plugin lane (normalised 0..1, 2-line gutter, readout cache), master plugin read/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), builtin `ParamRow` `AUTO`/`WR` + write-on-move drag (B1 refusal never falls into static), external `Editor`/`Automation` view (editor hidden, not destroyed) + 28 px rows, mixer `AUTO` min 24 px / hidden < 54 px, 10 new keys #40–#49 (49 `Auto_*` total); clip plugins/instruments remain out of v1, pair lane has no `FX` chip — §5.4z8. **P2-2a–2d delivered, 2e docs; next — P2-1e + owner acceptance.** |
 
 > **Delivery note (2026-12-21 — P2-1a automation core DELIVERED; branch
@@ -2136,7 +2173,7 @@ path": the studio writes in parallel, `cm-record` remains the production capture
 | Engine | **Tracktion Engine** | Multitrack audio, clips, comping, MIDI, automation, render/export, plugin hosting. **No UI.** |
 | Framework / UI toolkit | **JUCE 9** | `juce_gui_basics` components; audio device I/O; plugin hosting. |
 | UI | **JUCE GUI** (from scratch) | Tracktion provides no UI — this is the main project cost. |
-| Plugin formats | VST3, LV2 (opt-in), AU (macOS) | No CLAP (NG4); no VST2 (D24). |
+| Plugin formats | VST3, LV2 (on by default, opt-out), AU (macOS) | No CLAP (NG4); no VST2 (D24). |
 | Time-stretch/pitch | Signalsmith Stretch / SoundTouch | Free libraries only (NG5). |
 | Project format | Tracktion native | + autosave + crash recovery. |
 
@@ -2206,7 +2243,7 @@ path": the studio writes in parallel, `cm-record` remains the production capture
 ### 5.5 Plugin host
 
 - Hosting is provided through JUCE's plugin facilities, surfaced by Tracktion Engine.
-- **Formats:** VST3 (default), LV2 (opt-in — requires `JUCE_PLUGINHOST_LV2=1`), AU (macOS only).
+- **Formats:** VST3 (default), LV2 (**on by default** — `RAW_RADIO_STUDIO_ENABLE_LV2=ON` maps to `JUCE_PLUGINHOST_LV2=1`; opt out with `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`), AU (macOS only).
   **No CLAP.** **No VST2** — VST2 hosting is not shipped in releases (decision D24).
 - **Scanning:** must be **out-of-process** to survive crashes
   (`PluginScanHelpers::PluginScanChildProcess`). A crashed scanner must not crash the host.
@@ -2487,7 +2524,7 @@ components; Tracktion Engine supplies no UI.
   Engine exact `develop` commit `2d2d452f`), initialised **non-recursively** — Tracktion's nested
   `modules/juce` SSH submodule is not used ([§5.8](#58-pinned-dependency-strategy)).
 - Single-command local build (e.g. `cmake -B build && cmake --build build`) that mirrors CI.
-- Options include enabling LV2 hosting (`JUCE_PLUGINHOST_LV2=1`) as opt-in.
+- LV2 hosting is **on by default** (`RAW_RADIO_STUDIO_ENABLE_LV2=ON` → `JUCE_PLUGINHOST_LV2=1` on all targets, macOS included; opt out with `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`).
 
 ### 8.2 CI — GitHub Actions
 
@@ -2646,7 +2683,7 @@ preset management, transient region selection) are tracked in
 **Deliverables**
 - ✅ **Routing:** track → bus/group → master; per-track output assignment, submix folder tracks, and
   aux sends (at least one aux/cue send) — **FR-MIX-2**.
-- ✅ **Plugin hosting:** VST3 (default), LV2 (opt-in via `JUCE_PLUGINHOST_LV2=1`), AU (macOS).
+- ✅ **Plugin hosting:** VST3 (default), LV2 (on by default via `RAW_RADIO_STUDIO_ENABLE_LV2=ON` → `JUCE_PLUGINHOST_LV2=1`; opt-out `OFF`), AU (macOS).
   **No VST2** (decision D24); no CLAP (NG4) — **FR-MIX-4**.
 - ✅ **Plugin state save/restore; named user preset management** — **FR-MIX-6**.
 - ✅ **Out-of-process plugin scan** (`PluginScanHelpers::PluginScanChildProcess`); hosting in-process
@@ -2662,7 +2699,7 @@ preset management, transient region selection) are tracked in
 - [x] Insert a VST3 plugin, process audio, save project, reopen → plugin state restored. *(verified
       headlessly with a deterministic stand-in plugin through a fresh save/reopen; no VST3 required
       on the machine)*
-- [x] LV2 hosting works when `JUCE_PLUGINHOST_LV2=1` build is used. *(opt-in flag verified; LV2
+- [x] LV2 hosting works on the default build (`RAW_RADIO_STUDIO_ENABLE_LV2=ON` → `JUCE_PLUGINHOST_LV2=1`; opt-out flag verified; on the 105 box the default build scans 447 LV2 plugins with an empty `$HOME`;
       runtime hosting is exercised when a system LV2 host is available)*
 - [x] AU hosting works on macOS only; absence on Linux is graceful. *(macOS scan found AU plugins with
       out-of-process scanning enabled; other platforms report the format absent)*
@@ -3193,7 +3230,7 @@ See [§10.9](#109-decisions--open-questions): resolved decisions in §10.9.1, op
 | **Journal (`journal.jsonl`)** | Append-only capture log — one JSON object per line (`header`/`frames`/`xrun`/`warning`/`rf64.begin`/`rf64.commit`/`stop`); the source of truth for channel lengths after a crash. |
 | **Linked pair** | Two mono tracks driven by **one** fader/pan/mute/solo/automation set — how a cm stereo role pair (`room_l`+`room_r`) is mixed (FR-MM-5). |
 | **LUFS** | Loudness Units relative to Full Scale (EBU R128). The master render normalises to it (default **−13.5**). |
-| **LV2** | LADSPA version 2 — open Linux plugin format (opt-in here). |
+| **LV2** | LADSPA version 2 — open Linux plugin format (hosted on by default since Epic 8 / LV-1). |
 | **Maonocaster E2 Gen2** | Maono USB audio device; exposes **only a stereo mixdown** (2-in/2-out, 48 kHz/16-bit, class-compliant). |
 | **Fifine Ampli1** | Fifine SC1 USB audio interface — the **Epic 1 test device**: 2-in/2-out, UAC1 class-compliant, 16-bit/48 kHz; 1 mic (XLR/TRS, 48 V) + 1 instrument input, direct monitor; no loopback/ASIO; not ≥4-in/24-bit. |
 | **Monitoring latency** | Round-trip time from input to monitored output. |
@@ -3241,7 +3278,7 @@ decision and the rationale.
 | D8 | Auto-update | **Sparkle (macOS) / AppImageUpdate (Linux)** — Epic 6 | Standard free updaters per platform. |
 | D9 | Audio I/O | **Device-agnostic; CoreAudio / ALSA `hw` no-fallback** | Universal channel counts; JUCE lacks PipeWire. Owner accepts EBUSY. |
 | D10 | Audio format | **24-bit; 44.1/48 default, up to 96 kHz; float32 internal** | Standard studio quality with headroom. |
-| D11 | Plugin hosting | **VST3 + LV2 (opt-in) + AU (macOS); NO CLAP; NO VST2** | Covers Linux/macOS ecosystems; CLAP and VST2 out of scope (D24). |
+| D11 | Plugin hosting | **VST3 + LV2 (on by default, opt-out) + AU (macOS); NO CLAP; NO VST2** | Covers Linux/macOS ecosystems; CLAP and VST2 out of scope (D24). |
 | D12 | Time-stretch/pitch | **Free libs only (Signalsmith Stretch / SoundTouch)** | Avoid commercial (Elastique) and GPLv2+ (RubberBand) AGPL issues. |
 | D13 | Project format | **Tracktion native + autosave/crash recovery** | Engine-native round-trip; reliability. |
 | D14 | Performance | **16 tracks, ~32 plugins, < 10 ms monitoring** | Realistic small-studio envelope. |
@@ -3301,6 +3338,73 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.34.0] — 2026-12-24 — Epic 9: P2-1e verification delivered; FR-MM-15 candidates (PLUGIN_SET §4)
+
+- **Delivered (FR-AUT-7 verification/extra tests; P2-1 complete in code — no requirement text
+  amended, no ID added).** Branch `feat/p2-1e-verification` from `main` `762f4da`: `e9672f3`
+  (`test(studio): P2-1e verification — track/pair renders, reopen/relocation, master/pair orphan,
+  master mute pan…`) + review-minor fix `2c9a180` → **merged `fdf16e6`** (`merge: P2-1e
+  verification — render, relocation, orphan and mute/solo audio tests (FR-AUT-7)`; `--no-ff
+  --signoff`; only `tests/test_integration.cpp`, +655). Review `code-reviewer`: **`approve with
+  comments`** on `e9672f3` (no blockers/majors; m1–m4 closed by `2c9a180`: structural `notes.json`
+  audit — rewritten via marker, `REQUIRE` existence/non-empty, JSON `routing`/`markers`/
+  `linkGroups`, no `points`/`paramID`/`paramId` recursively; repeated reopen of orphan ghosts —
+  third open, both ghosts + `count==2` + valid curves; pair-pan margin comment ~7.2 dB; pair
+  volume `Approx(12.0).epsilon(0.15)`). **ASan gate on `2c9a180` (105, incremental):** `ctest`
+  **12/12**, **`521.51 s`** (integration `471.41 s`, unit `3.50 s`); targeted ASan `automation:*`
+  **42/42 (2 272)**. **Numbers (Release, 105):** unit **271 / 193 303**; new P2-1e **5/5 (262
+  assertions)**; `automation:*` **42/42 (2 273)**; regress **80/80 (7 497)** (`mix recipe*`,
+  `mix scenes*`, `clipEdits:*`/`clip edits:*`, `plugin transfer*`, `WavExport*`, `A/B
+  reference:*`, `reference A/B UI panel:*`); Mac fast-set 3/3; `--i18n` OK; `add_test=12`.
+- **Delivered — five new integration tests (`automation:*`, P2-1e):**
+  1. `automation: track volume and linked pair curves change the render (measured >= 1 dB RMS,
+     P2-1e)` — real render + RMS: track volume **12.00 dB** (`Approx(12.0).epsilon(0.15)`), pair
+     volume **12.00 dB**, pair pan ±1 shift **7.23 dB** (members at different levels).
+  2. `automation: curves and modes survive reopen and a moved session directory (FR-AUT-7,
+     P2-1e)` — vocal volume/pan, pair volume/pan, master volume/pan, track `touch`/master `latch`;
+     save → reopen; copy the whole project folder → delete the original → open from the new path
+     (`sourceFile.existsAsFile()` re-points audiofiles) → change master pan + `write` → save →
+     reopen again; `notes.json` without a second copy of the curves (structural check).
+  3. `automation: orphan curves on the master and a linked pair still open, warn and are
+     preserved (FR-AUT-7, P2-1e)` — ghosts written straight into the ValueTree (pair member +
+     master), both warnings `ignored orphan automation curve for missing parameter '…'`,
+     `getIgnoredOrphanAutomationCount()==2`, valid curves alive; after save + a third reopen both
+     ghosts on disk + `count==2`.
+  4. `automation: master mute silences the render with a master pan curve (P2-1e)` — audible →
+     mute → peak < 0.001 → unmute → audible; the curve is untouched.
+  5. `automation: a muted track renders silent with a volume curve and solo keeps the curve
+     (P2-1e)` — explicit mute + volume curve → silent render, curve intact; solo of another track
+     does not touch the explicit mute/curve; un-solo restores the level.
+  Audit: no production bugs found; the new test first crashed with SIGSEGV because a
+  `VolumeAndPanPlugin::Ptr` was held across `session.close()` — fixed by the test scope (like
+  P2-2a). Existing tests not weakened (0 deleted lines).
+- **P2-1 (1a–1e) fully delivered in code.** Manual acceptance of P2 on the installed build
+  `f52f156` — owner-pending; a new dmg — by owner decision.
+- **FR-MM-15 curated plugin set — partial (P5-0 scout research, docs-only; on-site checks
+  pending).** `docs/PLUGIN_SET.md` §4 now carries doc-verified candidates with licences/formats
+  (no binaries bundled, NFR-L-5): **#1 x42-limiter / dpl.lv2 v0.7.3** (x42 / Robin Gareus,
+  GPL-3.0, LV2 mono+stereo, true-peak toggle 4×, ceiling = threshold −10…0 dB step 0.1 dB default
+  −1.0, release 1 ms…1 s, input gain, GR meter, latency 1.2 ms at 48 kHz, no lookahead/attack
+  control; macOS universal pkg → `/Library/Audio/Plug-Ins/LV2/dpl.lv2`; Linux official tar.gz +
+  apt `x42-plugins`; on-site check pending — state ≤ 2 MiB, scan/load, LV2 editor, identity,
+  render −13.5/TP, mono `dpl:mono`); **#2 LSP Limiter (lsp-plugins 1.2.38)** (Vladimir Sadovnikov,
+  LGPL-3.0, CLAP/LADSPA/LV2/VST2/VST3/standalone; Linux official archive; macOS source-only
+  (`gmake config FEATURES="lv2 ui"`, experimental platform); True Peak oversampling modes since
+  1.2.24 — apt 1.2.14 lacks them; lookahead 0.1…20 ms, 12 modes, stereo link, mono/stereo/
+  sidechain/multiband; the manual warns some settings can exceed the threshold); **LoudMax v1.47**
+  (Thomas Mundt, closed freeware, redistribution/modification forbidden without permission;
+  macOS universal AU/VST3, Linux LADSPA only — not hosted by the studio; macOS-only, owner
+  decision, no binaries in the repo); **Apple AUPeakLimiter** (stock macOS AU — current
+  baseline: sample-peak, ceiling fixed 0 dBFS, TP not guaranteed, measured +0.057 dBTP at
+  Pre-Gain +20 dB); rejected candidates listed with the reason (Calf, MDA, TDR Nova, D16
+  Frontier, Kilohearts, Melda MFreeFXBundle, ReaPlugs, Airwindows, calfNXT, zam-plugins
+  GPL-2.0-only incompatible with AGPLv3, zita-dpl1 standalone). **LV2 hosting is on by default**
+  (`RAW_RADIO_STUDIO_ENABLE_LV2=ON`, `JUCE_PLUGINHOST_LV2=1` on all targets incl. macOS; opt out
+  with `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`; VST3 always, AU macOS only; VST2/CLAP unsupported)
+  — the "opt-in / default OFF" wording is corrected in `AGENTS.md`, `PLUGIN_SET.md`, `README.md`,
+  `USAGE*.md`, `PLAN_MIX_MASTERING.md`, `STUDIO_SPEC.md`. Plugin-free path via `cm master`/ffmpeg
+  detailed in `PLUGIN_SET.md` §6. On-site verification and integration — P5-1; ADR 0006 planned.
 
 ### [1.33.0] — 2026-12-24 — Epic 9: P4-4 per-session mastering settings, mastering dialog and P4 completion
 
@@ -4999,7 +5103,7 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
   - piano-roll MIDI editor — add / move / resize / delete notes on a beat×pitch grid, each one an
     undoable `UndoManager` transaction — FR-MIDI-2;
   - virtual instrument hosting — a dedicated instrument slot on a MIDI track, separate from the
-    effect insert chain (VST3 default, LV2 opt-in, AU on macOS only); the built-in `4osc`/`sampler`
+    effect insert chain (VST3 default, LV2 on by default with opt-out, AU on macOS only); the built-in `4osc`/`sampler`
     act as deterministic stand-ins for headless tests — FR-MIDI-3;
   - MIDI + audio coexist in one `Edit` and export together — FR-EXP-1.
 - **Added [`docs/EPIC5_GAPS.md`](EPIC5_GAPS.md)** for the still-open Epic 5 items (real MIDI
@@ -5031,7 +5135,7 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [1.4.0] — 2026 — Epic 3 implemented: plugin hosting, routing, software cue mixes, stems, region export, presets
 
 - **Epic 3 (§9) marked as delivered.** Recorded as implemented: plugin hosting (VST3 default, LV2
-  opt-in, AU on macOS only — **FR-MIX-4**; the task shorthand “FR-PLG-1/2/3” maps to these FR-MIX
+  on by default with opt-out, AU on macOS only — **FR-MIX-4**; the task shorthand “FR-PLG-1/2/3” maps to these FR-MIX
   IDs), out-of-process plugin scanning (FR-MIX-7), flexible routing with per-track output assignment,
   submix folders, and aux sends (FR-MIX-2), and plugin preset management (FR-MIX-6).
 - **Software cue mixes delivered (FR-MON-3/FR-MON-4 [hard])**, closing the Epic 2 hard gap: aux-return

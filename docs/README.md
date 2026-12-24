@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.33.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.34.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -50,7 +50,10 @@ licensing/corresponding-source section).
 - [`EPIC8_GAPS.md`](EPIC8_GAPS.md) — Epic 8 (Arrangement UX) phase plan and live
   status; **phase 1a delivered**, phases 1b/2/3/4/5 open.
 - [`EPIC9_GAPS.md`](EPIC9_GAPS.md) — Epic 9 (concert pipeline: record → mix →
-  master) live status; **stage R1 (read-only concert-master session import)
+  master) live status; **P2-1 (1a–1e) fully delivered in code** (P2-1e verification/extra tests
+  merge `fdf16e6`; `EPIC9_GAPS.md` §5.4z10) and **P4 (P4-1..P4-4) fully delivered in code**
+  (P4-4 `804fac8`; manual acceptance owner-pending); **FR-MM-15 partial** — doc-verified candidate
+  list in `PLUGIN_SET.md` §4 (on-site checks pending, P5-1; ADR 0006 planned); **stage R1 (read-only concert-master session import)
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
   delivered (2026-12-06 … 2026-12-08)**, **the markup stage — authoring markers/regions
@@ -132,7 +135,9 @@ licensing/corresponding-source section).
 - [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) — manual acceptance checklist for P2 automation
   (1a core — delivered merge `f95bbd2`; 1c recipe v4 — delivered merge `08f37c4`; 1b
   modes/write-on-move — delivered merge `1fdc21e`; 1d lane UI — delivered merge `f52f156`;
-  2a plugin-parameter core — delivered merge `a666dee`; 1e/2b/2c/2d pending; dmg/install DONE
+  2a plugin-parameter core — delivered merge `a666dee`; 2b/2c/2d — `8ea56b9`/`56ca1ba`/`4735bd4`;
+  **1e verification — delivered in code merge `fdf16e6`** (`e9672f3` + fix `2c9a180`;
+  `automation:*` 42/42; manual acceptance on the installed build pending); dmg/install DONE
   (devops, 2026-12-21): build `f52f156` (P2 1a–1d installed) — dmg `3335bcd6…` 15 024 934 B,
   binary `51fd6e04…` 32 420 704 B — installed — awaiting owner acceptance).
 - [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) — manual acceptance checklist for P4 (P4-1 master
@@ -144,11 +149,14 @@ licensing/corresponding-source section).
 - [`UX_MASTERING_SETTINGS.md`](UX_MASTERING_SETTINGS.md) — **mastering settings dialog — UX spec
   (implemented, P4-4 `804fac8`)**: 440×330 dialog layout, fields/ranges/validation, states
   (default/dirty/plain/invalid/saving-failed/no-change), 28 EN/RU keys, manual checks (§9).
-- [`PLUGIN_SET.md`](PLUGIN_SET.md) — **curated free plugin set (FR-MM-15) — framework, candidates
-  TBD**: goals (NG9/D34, NFR-L-5 — binaries never bundled), admission criteria (licence,
-  macOS arm64 VST3/AU, Ubuntu 24.04 VST3/LV2, state ≤ 2 MiB, mono compatibility, out-of-process
-  scan / in-process host), verification procedure, «verified candidates — TBD» (research in
-  progress; no names/versions until checked), install/scan, plugin-free path via `cm`/ffmpeg.
+- [`PLUGIN_SET.md`](PLUGIN_SET.md) — **curated free plugin set (FR-MM-15) — framework + candidates
+  verified by docs/packages (on-site checks pending, P5-1; not approved yet)**: goals (NG9/D34,
+  NFR-L-5 — binaries never bundled), admission criteria (licence, macOS arm64 VST3/AU,
+  Ubuntu 24.04 VST3/LV2, state ≤ 2 MiB, mono compatibility, out-of-process scan / in-process
+  host), verification procedure + on-site checklist, §4 candidates (#1 x42-limiter / dpl.lv2
+  v0.7.3, #2 LSP Limiter 1.2.38, LoudMax v1.47 owner-only, baseline AUPeakLimiter; rejected list
+  and legal notes), install/scan, plugin-free path via `cm`/ffmpeg; **LV2 hosting is on by
+  default** (opt-out `-DRAW_RADIO_STUDIO_ENABLE_LV2=OFF`).
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
   `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
   `Ab_*` EN/RU keys with layout budgets, manual checks (§9).

@@ -6,16 +6,22 @@
 > concert-prep), **FR-MM-17** (стерео-спред/ширина + свои плагины, P5), уточнения NG9/FR-MM-2/
 > FR-MM-15 и **D34**; FR-CAP-28 / FR-MX-9 / FR-MET-1 — **delivered** merge `4f71621` (concert-prep);
 > FR-MM-17 / D34 — backlog P5.
-> **Дата:** 2026-12-24 (обновлено: **P4-4 per-session mastering settings и диалог — доставлено
-> merge `804fac8`** (ветка `feat/p4-4-mastering` от `main` `b707f37`, UX-спека
+> **Дата:** 2026-12-24 (обновлено: **P2-1e verification/добор тестов — доставлено merge `fdf16e6`**
+> (ветка `feat/p2-1e-verification` от `main` `762f4da`: `e9672f3` + фикс `2c9a180`; только
+> `tests/test_integration.cpp`, +655; ревью `approve with comments` на `e9672f3`; ASan-гейт на
+> `2c9a180` 12/12 `521.51 s`; unit 271 / 193 303; новые P2-1e 5/5 (262 assertions),
+> `automation:*` 42/42 (2 273), регресс 80/80 (7 497)); **P2-1 (1a–1e) полностью доставлен в
+> коде**; **P5-0.1 scout — кандидаты `PLUGIN_SET.md` §4 (проверено по докам/пакетам, on-site
+> pending)**, **LV2 включён по умолчанию**; **P4-4 per-session mastering settings и диалог —
+> доставлено merge `804fac8`** (ветка `feat/p4-4-mastering` от `main` `b707f37`, UX-спека
 > `docs/UX_MASTERING_SETTINGS.md`: `40a3902` + фиксы ревью `075f7c4`, `57a6f4d`; 21 файл,
 > +3 459/−121; новые `src/studio/MasteringTargets.h`, `src/ui/MasteringSettingsModel.h`,
 > `src/ui/MasteringSettingsDialog.{h,cpp}`, `src/ui/ActionRowLayout.h`,
 > `assets/icons/sliders-horizontal.svg`; ревью `changes requested` → `changes requested` →
 > `approve with comments` на `57a6f4d`; гейт ASan на `57a6f4d` 12/12 `513.82 s` (105; сборка
 > 1 377 s); unit 271 / 193 303; `mastering settings:*` 10/10 (454); регресс 150/150 (10 131);
-> **P4 (P4-1..P4-4) полностью доставлен в коде; ручная приёмка P4 pending у владельца**; §5;
-> `PLUGIN_SET.md` — кандидаты не утверждены); ранее — **P4-3c reference A/B panel UI — доставлено merge
+> **P4 (P4-1..P4-4) полностью доставлен в коде; ручная приёмка P2/P4 pending у владельца**; §5);
+> ранее — **P4-3c reference A/B panel UI — доставлено merge
 > `922a110`** (ветка `feat/p4-3c-ab-ui` от `main` `cd0da4f`, UX-спека `docs/UX_AB_REFERENCE.md`:
 > `6de5706` + фиксы ревью `c4384e9`, `9996aad`, `c5bd920`; 16 файлов, +4 053/−6; новые
 > `src/ui/AbReferenceUiModel.h`, `src/ui/ReferenceAbPanel.{h,cpp}`; ревью `changes requested` ×3 →
@@ -712,7 +718,14 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ## 3. Пакет P2 — автоматизация (базовый план)
 
-> **Статус (2026-12-22): P2-2d plugin parameter UI — доставлено merge `4735bd4`** (ветка
+> **Статус (2026-12-24): P2-1e verification — доставлено merge `fdf16e6`** (ветка
+> `feat/p2-1e-verification` от `main` `762f4da`: `e9672f3` + фикс `2c9a180`; только
+> `tests/test_integration.cpp`, +655; ревью `approve with comments` на `e9672f3`, миноры m1–m4
+> закрыты `2c9a180`; ASan-гейт на `2c9a180` (105, инкрементально) `ctest` 12/12 `521.51 s`,
+> targeted ASan `automation:*` 42/42 (2 272); Release unit **271 / 193 303**, новые P2-1e **5/5
+> (262 assertions)**, `automation:*` **42/42 (2 273)**, регресс 80/80 (7 497)). **P2-1 (1a–1e)
+> полностью доставлен в коде; ручная приёмка P2 на установленной `f52f156` — pending у
+> владельца.** Ранее (2026-12-22): P2-2d plugin parameter UI — доставлено merge `4735bd4`** (ветка
 > `feat/p2-2d-plugin-ui` от `main` `e5ec6f4` (UX-спека `docs/UX_AUTOMATION.md`): `added2b` +
 > `a727faf` + `e9cd17a` + `e9184eb` → merge `4735bd4` (`--no-ff --signoff`); ревью 1-й раунд
 > `changes requested` на `a727faf` (блокер B1 — отказ `beginPluginAutomationWrite` в FX-строке
@@ -1367,8 +1380,8 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
   - **Решения:** R6-9 dither — подтверждено **off at 24-bit** (фиксировано, без тумблера/CLI v1;
     `targets.dither=false`); brickwall/−13.5 LUFS — свой DSP не пишем (NG9/D34), внешний
     лимитер в мастер-цепи через существующий хост или `cm`/ffmpeg вне студии;
-    **FR-MM-15** — `docs/PLUGIN_SET.md` (цели, критерии допуска, процедура проверки, кандидаты
-    TBD — research `scout` в работе, имена не утверждены, бинарники не бандлятся).
+    **FR-MM-15** — `docs/PLUGIN_SET.md` (цели, критерии допуска, процедура проверки, §4
+    кандидаты по докам/пакетам — проверено `scout`, on-site pending P5-1, бинарники не бандлятся).
   - **Follow-up'ы (не блокеры):** один приватный хелпер лифта bypass/bus-listen; CLI-формат
     чисел в `USAGE`; мёртвая ветка `editFile == File()`/ранний выход `isWriteSuppressed()`;
     pre-existing флейка `bypass: autosave lifts and restores the monitoring bypass` (2/8 на Mac
@@ -1382,7 +1395,12 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ## 5.5 Пакет P5 — стерео-спред/ширина (Haas / doubler / widener) и внешние/свои плагины (backlog)
 
-> **Статус (2026-12-19): backlog / planned — после основных работ** (P3, concert-prep, P2,
+> **Статус (2026-12-24): P5-0.1 scout — сделано (docs-only):** `docs/PLUGIN_SET.md` §4 заполнен
+> кандидатами, проверенными по докам/пакетам (x42-limiter / dpl.lv2 v0.7.3, LSP Limiter 1.2.38,
+> LoudMax v1.47, baseline AuPeakLimiter; отклонённые + юр. заметки; on-site — pending); **LV2
+> включён по умолчанию** (факт исправлен в доках). **Следующий шаг — P5-1** (on-site проверка:
+> state ≤ 2 MiB, скан/загрузка, рендер −13.5/TP, mono) → **P5-3** интеграция; ADR 0006 planned.
+> Ранее (2026-12-19): backlog / planned — после основных работ** (P3, concert-prep, P2,
 > P4, P0.5b, пакет R). **Решение владельца 2026-12-19:** использовать **и внешние, и разрабатывать
 > свои плагины**; требование **FR-MM-17**, решение **D34**, уточнение **NG9 / FR-MM-2** и
 > расширение **FR-MM-15** — в `STUDIO_SPEC.md` (1.18.0); **ADR 0006** — планируется вместе с
@@ -1416,9 +1434,11 @@ mono-safe).
 1. **P5-1 — внешний плагин из курируемого набора (FR-MM-15 + категория stereo widener / Haas /
    doubler).** Найти и проверить кандидата (свободная лицензия, arm64 macOS / Linux, формат
    VST3/AU/LV2, state ≤ **2 MiB** — лимит recipe, моно-совместимость, наличие параметров
-   amount/delay/decay). Конкретные имена **не утверждать без проверки** (лицензия/сборка/формат/
-   state/моно). Интеграция — существующим хостом: трек/FX-окно, return-шина, мастер-цепь
-   (P3-2); state — в v2/v3 сценах/рецептах; руководство — в `MIXING_GUIDE.md`.
+   amount/delay/decay); по лимитерам кандидаты уже собраны по докам — `PLUGIN_SET.md` §4
+   (on-site-проверка pending — P5-1). Конкретные имена **не утверждать без проверки на месте**
+   (лицензия/сборка/формат/state/моно). Интеграция — существующим хостом: трек/FX-окно,
+   return-шина, мастер-цепь (P3-2); state — в v2/v3 сценах/рецептах; руководство — в
+   `MIXING_GUIDE.md`.
 2. **P5-2 — свой плагин (Haas / channel delay / doubler) как отдельный проект.**
    Отдельный репозиторий и лицензия (AGPLv3-совместимая), свой DSP — плагин VST3 (macOS AU/Linux
    LV2 по платформам), параметры **amount / delay / decay / mono compatibility** (моно-режим /
@@ -1475,7 +1495,7 @@ mono-safe).
 | Автоматизация pan/master + режимы + лейн; фаза 2 параметры плагинов | P2-1, P2-2 |
 | R6 follow-ups (`version`, фоновый замер, ошибки, прогресс/Cancel, ±1 мс/NFC, dither); живые метры | **P4-1** (доставлено `efd5a36`), **P4-2** (доставлено `36f2f9a`) |
 | A/B эталона (FR-AB-1…5): доставлен в коде (`d94d6c8` + `bf40b03` + `922a110`), ручная приёмка `[4-3c]` pending | **P4-3** (доставлено `922a110`) |
-| Per-session mastering settings, `MasteringSettingsDialog`, FR-MM-10 UI, путь −13.5 LUFS (hold-back caveat), R6-9 dither off at 24-bit; FR-MM-15 каркас `PLUGIN_SET.md` (кандидаты TBD) | **P4-4** (доставлено `804fac8`) |
+| Per-session mastering settings, `MasteringSettingsDialog`, FR-MM-10 UI, путь −13.5 LUFS (hold-back caveat), R6-9 dither off at 24-bit; FR-MM-15: каркас `PLUGIN_SET.md` + кандидаты §4 (on-site pending, P5-1) | **P4-4** (доставлено `804fac8`) |
 | Open — подготовка концертной сессии без старта записи (FR-CAP-28) | **concert-prep** (доставлено `4f71621`) |
 | Фейдеры: колесо/тонкий drag 0.1 дБ, один жест = undo/save (FR-MX-9) | **concert-prep** (доставлено `4f71621`) |
 | Моно-VU: одна колонка для моно-стрипа (дефект FR-MET-1) | **concert-prep** (доставлено `4f71621`) |
