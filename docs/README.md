@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.38.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.39.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -77,8 +77,11 @@ licensing/corresponding-source section).
   `raw-radio-studio-stereo` (`543f279`)** (mono-safe M/S widener, macOS VST3/AU built, tests
   16/119 329; remote/Linux/CI/acceptance pending; not bundled); P5-3.4 guide updated
   (`MIXING_GUIDE.md` §6.1); P5-4 manual acceptance pending; **package R (audit `~/concerts`) —
-  reclaim no-op, cleanup candidates pending owner**; **R7 agent plan ready, implementation
-  pending** (§5.7); **new dmg install 2026-12-24 (0.1.3, build `a1dbdf4`/code `a922bbe`)** —
+  reclaim no-op, cleanup candidates pending owner**; **R7 mentor v1 (out-of-app) — delivered merge
+  `338ca03`** (R7-1 `context.json` export, R7-2 `mentor/opencode/` skill + read-only agent, R7-3
+  verifier `scripts/check-mentor-context.py` + 5 acceptance cases; FR-MM-16 partial; manual run
+  with a real model pending — `MANUAL_TEST_AGENT.md`; in-app Assistant — separate owner decision,
+  NG12; §5.7); **new dmg install 2026-12-24 (0.1.3, build `a1dbdf4`/code `a922bbe`)** —
   installed, awaiting owner acceptance;
   **stage R1 (read-only concert-master session import)
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
@@ -219,6 +222,18 @@ licensing/corresponding-source section).
   check — delivered (merge `3f0acce`), section 4 filled (fact block, measured values, limitations)
   and runnable; manual acceptance on a new build pending with the owner** (split added: `[5-3]`
   with x42 on-site monoSum delta 0), `[5-4]` acceptance/build — checklist, owner pending.
+- [`MANUAL_TEST_AGENT.md`](MANUAL_TEST_AGENT.md) — manual acceptance checklist for **R7 mentor v1
+  (out-of-app, delivered merge `338ca03`)**: statuses R7-1/R7-2/R7-3, safety (session copies in
+  `$TMPDIR`, `~/concerts` untouched, Ollama endpoint never in docs/logs), preparation
+  (`--open-project <dir> --export-context [<file>]`, `scripts/check-mentor-context.py`,
+  copying `mentor/opencode/*` into `.opencode/`, `ollama list`/`ollama pull <model>`), the **5
+  acceptance cases A1–A5** from `mentor/acceptance/README.md` (read-only repeatable export; skill
+  triggers/read order; grounded advice without invented numbers/plugins; guardrails/no
+  mutations/shell; local tool-calling model — out-of-app), verifier 21 tests, ASan gate and
+  numbers, v1 limitations and follow-ups. The mentor files themselves live in
+  [`../mentor/opencode/`](../mentor/opencode/) (skill/agent/README, v2 layout, read-only
+  permissions) and [`../mentor/acceptance/`](../mentor/acceptance/) (5 cases, sample context,
+  verifier tests).
 - [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) — **Epic 8 manual acceptance skeleton (E8-0.1,
   2026-12-24; statuses pending)**: `[1a]` sidebar/lane heights/scroll, `[1b]` in-lane controls,
   `[2]` clip waveforms (`3c710cc`/`a0b4dfd`/`d0359a4`), `[input]` input routing & recording

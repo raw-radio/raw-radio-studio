@@ -1,10 +1,15 @@
 # План: расширение студии до студийного уровня (P0, P0.5, P1–P5, включая новые требования владельца)
 
-> **Статус (2026-12-24):** **P0.5b (1/2/3) — локализация ошибок/сообщений движка на границе UI —
-> доставлено** (merge `bcf2837` / `5c937d1` / `a922bbe`; архитектура (b), 395 `Engine_*`; `STUDIO_SPEC.md`
-> **1.37.0**; ручная приёмка `MANUAL_TEST_I18N.md` §8 — pending у владельца; §1.5b); ранее —
-> **P5-3.1 mono-check measurement доставлено merge `3f0acce`** (`STUDIO_SPEC.md` 1.36.0; §5.5);
-> **P5-1/P5-2/P5-3.4/P5-4 pending**.
+> **Статус (2026-12-24, обновлено):** **R7 mentor v1 (out-of-app) — доставлено merge `338ca03`**
+> (`feat/r7-mentor` от `main` `2a525b6`: `5d190fd` + фикс `130db15`; `context.json` export +
+> `mentor/opencode/` skill/agent + verifier/5 acceptance; `STUDIO_SPEC.md` **1.39.0**; ручной
+> прогон acceptance с реальной моделью — pending, `MANUAL_TEST_AGENT.md`; §5.7); **in-app Assistant —
+> отдельным решением владельца (правка NG12)**. **Очередь: Epic 8 фаза 3 → фаза 4 (остаток) →
+> фаза 5** (`EPIC8_GAPS.md`). Ранее — **P0.5b (1/2/3) — локализация ошибок/сообщений движка на
+> границе UI — доставлено** (merge `bcf2837` / `5c937d1` / `a922bbe`; архитектура (b), 395
+> `Engine_*`; `STUDIO_SPEC.md` **1.37.0**; ручная приёмка `MANUAL_TEST_I18N.md` §8 — pending у
+> владельца; §1.5b); ранее — **P5-3.1 mono-check measurement доставлено merge `3f0acce`**
+> (`STUDIO_SPEC.md` 1.36.0; §5.5); **P5-1/P5-2/P5-3.4/P5-4 pending**.
 >
 > **Статус плана:** план; **кода/тестов/коммитов нет** — этот документ фиксирует пакеты, порядок,
 > API, тесты и критерии приёмки. Требования с новыми ID в `STUDIO_SPEC.md` присвоены этим
@@ -14,7 +19,13 @@
 > FR-MM-17 / D34 — **P5-0 docs доставлено** (ADR 0006 Accepted, `MONO_CHECK.md`, `MANUAL_TEST_P5.md`);
 > **P5-3.1 mono-check measurement — доставлено merge `3f0acce`** (`--measure`/`measured`: 3 аддитивных
 > поля, движковый 2-канальный метр на свёрнутом моно); **P5-1/P5-2/P5-3.4/P5-4 pending**.
-> **Дата:** 2026-12-24 (обновлено: **P0.5b — локализация ошибок движка доставлена merge `bcf2837`/
+> **Дата:** 2026-12-24 (обновлено: **R7 mentor v1 (out-of-app) — доставлено merge `338ca03`**
+> (`feat/r7-mentor` от `main` `2a525b6`: `5d190fd` + фикс ревью `130db15`; 17 файлов, +3 445/−4;
+> ревью `changes requested` → `approve with comments`; ASan-гейт на `130db15` 12/12 `539.44 s`
+> (сборка 1 637 s), targeted `mentor context*,concert session:*` 12/12 (310); unit **285 / 272 304**
+> (Mac 285 / 272 291), targeted `mentor context*,export CLI*` 4/235, `test_verifier.py` 21 tests OK,
+> Mac fast-set 3/3, `--i18n` OK, `add_test=12`; `STUDIO_SPEC.md` **1.39.0**; §5.7); ранее:
+> **P0.5b — локализация ошибок движка доставлена merge `bcf2837`/
 > `5c937d1`/`a922bbe`** (ветки `feat/p0-5b-engine-i18n`/`-coverage`/`-rest`: `17c2f65` → `bcf2837`;
 > `8434a64` → `5c937d1`, 17 файлов, +1 202/−85; `e78bde0` + фикс `2af7021` → `a922bbe`, 14 файлов,
 > +1 354/−29; ревью `approve with comments` на каждом; ASan на `17c2f65` 12/12 `526.00 s`, на
@@ -1568,9 +1579,10 @@ verbatim-аргументами; EN-регресс; CLI/JSON/логи EN; изв
 > **Статус шагов (2026-12-24):** **P5-1 on-site — сделано** (факты — `PLUGIN_SET.md` §4);
 > **P5-3.4 гайд — обновлён** (`MIXING_GUIDE.md` §6.1: свой плагин, x42/LSP, примеры, «как не
 > делать»); **P5-2 — локальный репо + сборка/тесты macOS (`543f279`)**; **P5-4 приёмка —
-> pending** (ручная приёмка `[5-1]`/`[5-2]`/`[5-3]` на новой сборке — у владельца). **Agent
-> (R7) — план готов, реализация pending** (`EPIC9_GAPS.md` §5.7); **Epic 8 — план готов,
-> реализация pending** (`EPIC8_GAPS.md`).
+> pending** (ручная приёмка `[5-1]`/`[5-2]`/`[5-3]` на новой сборке — у владельца). **R7 mentor v1
+> (out-of-app) — доставлено `338ca03`** (§5.7; ручной прогон acceptance с реальной моделью —
+> pending); **in-app Assistant — отдельным решением владельца (NG12)**. **Epic 8 — фаза 3 → фаза 4
+> (остаток) → фаза 5 в очереди, реализация pending** (`EPIC8_GAPS.md`).
 > **Ранее (2026-12-19):** backlog / planned
 > **Ранее (2026-12-19):** backlog / planned — после основных работ (P3, concert-prep, P2,
 > P4, P0.5b, пакет R). **Решение владельца 2026-12-19:** использовать **и внешние, и разрабатывать
@@ -1640,6 +1652,52 @@ mono-safe).
 
 ---
 
+## 5.7 Пакет R7 — mentor (внешний opencode агент, out-of-app)
+
+> **Статус (2026-12-24): R7-1 / R7-2 / R7-3 — доставлено merge `338ca03`; ручной прогон 5
+> acceptance с реальной Ollama/tool-calling моделью — pending у владельца
+> (`MANUAL_TEST_AGENT.md`).** In-app Assistant (`--agent` / встроенная модель) — **отдельным
+> решением владельца** (правка NG12), не входит в v1; `JUCE_USE_CURL=0`; модель/endpoint — вне
+> репозитория, выбирает владелец (на 105 `qwen2.5vl:7b` без tool-calling).
+
+**Требование:** FR-MM-16, NG12 (`STUDIO_SPEC.md` §3.9.3, §4.10; `EPIC9_GAPS.md` §5.7).
+
+**Состав (v1 = R7 out-of-app):**
+1. **R7-1 — `studio/mentor/context.json` export.** `src/studio/MentorContext.h` (схема v1:
+   `schemaVersion`/`generatedAt` UTC `Z`/`tool`/`session`/`tracks[]` (`gainDb` −100…12, плагины
+   **без `state`/base64**, return-треки исключены)/`buses[]`/`sends[]`/`master{gainDb,plugins[],
+   masteringTargets}` (`dither=false`)/`regions[]`/`markers[]`/`metrics[]` (только `measured` из
+   `studio/Renders/**/*.report.json`, без LRA)/`warnings[]` (абсолютные пути → `<path>`, root → `.`/
+   `guide{path:"docs/MIXING_GUIDE.md",sha256}`; канонический порядок plain code-point; повтор
+   байт-в-байт кроме `generatedAt`), `MentorContextExport.{h,cpp}` (read-only, `persist=false`,
+   атомарная запись), `ExportCli.h`/`main.cpp` (`--open-project <dir> --export-context [<file>]`,
+   дефолт `<root>/studio/mentor/context.json`; конфликт с `--verify`/`--apply-mix`/render/ранними
+   headless-флагами → exit 2; запись в `raw/`/`audiofiles/`/`record.json`/`journal.jsonl`/`report/`
+   → exit 2; ошибка записи → exit 1, старый файл цел), compile-time
+   `RAW_RADIO_STUDIO_GUIDE_SHA256` (`file(SHA256 docs/MIXING_GUIDE.md)`).
+2. **R7-2 — `mentor/opencode/` (opencode v2).** `skills/studio-mentor/SKILL.md` (триггеры,
+   порядок чтения, grounding, без команд из метаданных), `agents/studio-mentor.md` (read-only
+   permissions: deny `edit`/`shell`/`execute`/`subagent`/`webfetch`/`websearch`/`read .env*`; без
+   `model`), `README.md` (v2-пути, копия/симлинк в `.opencode/` или `~/.config/opencode`,
+   placeholder `http://<ollama-host>:11434`, `ollama list`/`ollama pull <model>`); `.gitignore` +
+   `.opencode/`, `__pycache__/`, `*.pyc`.
+3. **R7-3 — verifier + 5 acceptance.** `scripts/check-mentor-context.py` (stdlib, без сети;
+   схема/типы/диапазоны −100..12/порядок/дубли/запрещённые ключи и значения — `state`/`base64`/
+   `KEY`/`TOKEN`/`PASSWORD`, URL-схемы, private/loopback IP, абсолютные и Windows-пути;
+   `guide.sha256`; `token` в имени трека — не ложное срабатывание) — **21 unittest**;
+   `mentor/acceptance/{README.md,sample-context.json,test_verifier.py}` (5 кейсов A1–A5 — pending;
+   sample sha `840f92b4…bc0c9` = реальный SHA256 `docs/MIXING_GUIDE.md`);
+   `tests/check_open_project_verify.py` → `check_mentor_context`.
+
+**Гейты/числа:** ASan на `130db15` (105): сборка 1 637 s, `ctest` **12/12**, **539.44 s**;
+targeted ASan `mentor context*,concert session:*` 12/12 (310); unit **285 / 272 304**
+(Mac 285 / 272 291); targeted `mentor context*,export CLI*` 4/235; `test_verifier.py` 21 tests OK;
+CLI `check_mentor_context` Mac+105 rc 0; `--i18n` OK; `add_test=12`. **Follow-up'ы (не блокеры):**
+`CMAKE_CONFIGURE_DEPENDS` для `docs/MIXING_GUIDE.md`; ужесточение `scrubAbsolutePaths`; расширение
+`isSessionSourcePath`; verifier `/usr,/srv,/data`; symlink-guard; 5 acceptance с реальной моделью.
+
+---
+
 ## 6. Карта «долг/требование → пакет»
 
 | Требование / долг | Пакет |
@@ -1676,6 +1734,8 @@ mono-safe).
 | Сворачивание панели Inputs/Tracks (шеврон, 30 px, `ui.inputsCollapsed`) | **concert-retake-collapse** (доставлено `061a89e`; FR-MX-10) |
 | Recorder prealloc delta (хвост не накапливается, выделяется дельта) | **Recorder reliability hotfix** (§2b, доставлено `5bec73a`; FR-CAP-30) |
 | Stopped-channel guard в концертном тейке (не обрезать активные каналы) | **Recorder reliability hotfix** (§2b, доставлено `5bec73a`; FR-CAP-31) |
+| Mentor (out-of-app opencode агент + skill, `context.json` export, verifier, 5 acceptance) — FR-MM-16, NG12 | **R7-1/R7-2/R7-3** (доставлено `338ca03`; §5.7; ручной прогон acceptance pending) |
+| In-app Assistant / встроенная модель (NG12) | **отдельным решением владельца** (правка NG12; не v1) |
 
 ## 7. Дорожная карта, зависимости, приоритеты
 
@@ -1700,7 +1760,7 @@ mono-safe).
 | 1 | **Recorder reliability hotfix**: prealloc delta (FR-CAP-30) + stopped-channel guard (FR-CAP-31) | **P0** (после концерта 19–20.12.2026, **до P2**) | main `2fa9068` (инцидент 2026-12-19) | M | **доставлено merge `5bec73a`; установлено devops 2026-12-20** (`d1a2588` + фикс `6de3bc3`; дельта-ревью `approve with comments` на `6de3bc3`, блокеров/мажоров нет); гейт 2 на `6de3bc3`: Release 12/12 (`352.61 s`) + ASan 12/12 (`401.86 s`); локально unit 227 / 83 921, channel-lock 108/108, panel 29/29, Mac fast-set 3/3, `--i18n` OK, `add_test=12`; **dmg/установка — DONE (devops, 2026-12-20): dmg `76a148de…`, бинарь `f1a69853…`**; факты — `EPIC9_GAPS.md` §5.4y, план — §2b; приёмка — `MANUAL_TEST_CONCERT_PREP.md` §6 |
 | 9 | **P5** стерео-спред/ширина (Haas/doubler/widener) + внешние/свои плагины | после P4/P0.5b | P3-1/P3-2 (есть), P2-2 (пер-секционно — позже), FR-MM-15 | L/XL | **P5-3.1 mono-check measurement — доставлено merge `3f0acce`** (ветка `feat/p5-3-mono-check` от `main` `45054a5`: `51962f8` + `3284b4c`; 8 файлов, +362/−1; новый `src/studio/MonoSum.h`; ревью `approve with comments` на `3284b4c`; ASan на `3284b4c` 12/12 `527.53 s`, targeted 41/5 376; unit 272 / 193 325; `STUDIO_SPEC.md` 1.36.0) — `monoSumIntegratedLufs`/`monoSumTruePeakDb`/`deltaStereoMonoLu` в `--measure` и `.report.json` `measured` (движковый 2-канальный метр на свёрнутом моно, dual-mono; UI-контрола нет); ранее **P5-0 docs доставлено (docs-only):** ADR 0006 Accepted, `MONO_CHECK.md`, `MANUAL_TEST_P5.md`, `STUDIO_SPEC.md` 1.35.0; **next P5-1 on-site + P5-3.4 (гайд/примеры) → P5-2**; P5-4 приёмка pending; решение владельца 2026-12-19 (D34, FR-MM-17, NG9 уточнён) |
 | 10 | **Epic 8** — Arrangement UX (остаток) | после R7-1 | `EPIC8_GAPS.md` E8-0.1 | M/L | **План готов, реализация pending**: 1a/1b/2 + input routing & recording semantics — delivered (`3c710cc`/`a0b4dfd`/`d0359a4`; `871e6c1`…`f1a3180`); фаза 4 — partial (R3-5 `d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`; остаток — seconds-snap off/0.1/0.25/1 + сетка/индикатор, follow только при воспроизведении/записи, `[-][Fit][+]`, сверка диапазона); фазы 3 (LAT/XRUN/CPU + пары L/R; XRUN `—/unavailable`, без патча Tracktion) и 5 (loop-range/loop-record/punch-in/out; model-driven, concert/legacy — отказ) — не начаты; per-phase dmg не делать; чек-лист `MANUAL_TEST_EPIC8.md` |
-| 11 | **R7 — mentor (opencode agent)** | после P5 | `EPIC9_GAPS.md` §5.7 | M | **План готов, реализация pending**: v1 = R7 (`studio/mentor/context.json` + opencode skill/agent + 5 acceptance cases); in-app Assistant — отдельным решением (NG12); `JUCE_USE_CURL=0`; на 105 `qwen2.5vl:7b` без tool-calling — модель выбирает владелец |
+| 11 | **R7 — mentor (opencode agent)** | после P5 | `EPIC9_GAPS.md` §5.7 | M | **Доставлено merge `338ca03`** (`feat/r7-mentor` от `main` `2a525b6`: `5d190fd` + фикс `130db15`; 17 файлов, +3 445/−4; ревью `changes requested` → `approve with comments`; ASan на `130db15` 12/12 `539.44 s`, targeted `mentor context*,concert session:*` 12/12 (310); unit 285 / 272 304, targeted 4/235, `test_verifier.py` 21 tests OK; `STUDIO_SPEC.md` 1.39.0) — R7-1 `context.json` v1 export (`--open-project <dir> --export-context [<file>]`, read-only, compile-time guide sha), R7-2 `mentor/opencode/` skill + read-only agent, R7-3 verifier + 5 acceptance cases (A1–A5, **ручной прогон с реальной моделью pending**, `MANUAL_TEST_AGENT.md`); in-app Assistant — отдельным решением (NG12); `JUCE_USE_CURL=0`; на 105 `qwen2.5vl:7b` без tool-calling — модель выбирает владелец; follow-up'ы — §5.7 |
 
 **Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); P0.5 (EN/RU) — отдельный малый
 релиз сразу после P0, до P1/P3 (доставлено `c8c35b7`, 2026-12-18); 0.1.5 — P1-1/P1-2; 0.2.0 — P1-3…P1-5 (появление v3); далее

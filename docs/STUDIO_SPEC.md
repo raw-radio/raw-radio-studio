@@ -5,8 +5,48 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.38.0
-> **Last updated:** 2026-12-24 (**delivery note: P5-1 on-site, P5-2 own-plugin repository, package
+> **Document version:** 1.39.0
+> **Last updated:** 2026-12-24 (**delivery note: Epic 9 R7 — mentor v1 (out-of-app) delivered; no
+> requirement text amended, no requirement IDs added — FR/NFR unchanged**): **R7-1** — `studio/mentor/context.json`
+> export (schema v1, read-only from `Session`/`StudioProject`, `persist=false`; `--open-project <dir>
+> --export-context [<file>]`, default `<root>/studio/mentor/context.json`; schema:
+> `schemaVersion`/`generatedAt` UTC Z/`tool`/`session`/`tracks[]` (`gainDb` −100…12, plugins without
+> `state`/base64, return tracks excluded)/`buses[]`/`sends[]`/`master{…,dither=false}`/`regions[]`/
+> `markers[]`/`metrics[]` (only `measured` from `studio/Renders/**/*.report.json`, no LRA)/
+> `warnings[]` (absolute paths scrubbed to `<path>`, root → `.`)/`guide{path:"docs/MIXING_GUIDE.md",
+> sha256}`; canonical plain code-point order; repeat byte-identical except `generatedAt`; conflicts
+> with `--verify`/`--apply-mix`/render/early headless flags → exit 2; forbidden destinations
+> `raw/`/`audiofiles/`/`record.json`/`journal.jsonl`/`report/` → exit 2; write error → exit 1, old
+> file intact; compile-time `RAW_RADIO_STUDIO_GUIDE_SHA256` (`file(SHA256 docs/MIXING_GUIDE.md)`, no
+> build-machine absolute path)). **R7-2** — `mentor/opencode/` (opencode v2): skill
+> `skills/studio-mentor/SKILL.md` (triggers, read order `context.json` → `docs/MIXING_GUIDE.md`/
+> USAGE, grounding rules, no metadata commands) and read-only agent `agents/studio-mentor.md`
+> (permissions deny `edit`/`shell`/`execute`/`subagent`/`webfetch`/`websearch`/read `.env*`; no
+> model pinned), `README.md` (v2 layout, copy/symlink into `.opencode/` or `~/.config/opencode`,
+> Ollama placeholder `http://<ollama-host>:11434`, `ollama list`/`ollama pull <model>`); `.gitignore`
+> adds `.opencode/`, `__pycache__/`, `*.pyc`. **R7-3** — `scripts/check-mentor-context.py`
+> (stdlib, no network: schema/types/ranges −100…12/code-point order/duplicates/forbidden keys and
+> values: `state`/`base64`/`KEY`/`TOKEN`/`PASSWORD`, `ftp`/`ws`/`wss`/`s3`/`file://` URLs, private/
+> loopback IPv4/IPv6, absolute and Windows paths; `guide.sha256` empty only with a guide warning) +
+> `mentor/acceptance/` (`README.md` 5 cases A1–A5 — pending, no claimed results; `sample-context.json`
+> with real guide sha `840f92b4…bc0c9`; `test_verifier.py`, 21 tests) + `check_mentor_context` in
+> `tests/check_open_project_verify.py`. **v1 = R7 out-of-app** (in-app Assistant/`--agent` — a
+> separate owner decision amending NG12; `JUCE_USE_CURL=0`; on 105 `qwen2.5vl:7b` lacks
+> tool-calling — model/endpoint chosen by the owner, outside the repo). Merge **`338ca03`**
+> (`feat/r7-mentor` from `main` `2a525b6`: `5d190fd` + review fix `130db15`; 17 files, +3 445/−4;
+> review `changes requested` → `approve with comments`, no blockers/majors). Gate 2 ASan on
+> `130db15` (105, incremental): build 1 637 s, `ctest` **12/12**, **539.44 s** (unit 11.49 s,
+> integration 477.93 s); targeted ASan `mentor context*,concert session:*` 12/12 (310). Numbers:
+> Mac fast-set 3/3; unit 285 / 272 291 (Mac), 285 / 272 304 (105); targeted
+> `mentor context*,export CLI*` 4/235; integration 105 `mentor context*,concert session:*` 12/12
+> (310); `test_verifier.py` 21 tests OK; CLI `check_mentor_context` rc 0 (Mac+105); `--i18n` OK;
+> `add_test=12`. **R7 status partial**: code delivered, manual 5-case acceptance with a real model
+> pending (`MANUAL_TEST_AGENT.md`); installed build `c167ee3d…`/`d0d09ea9…` does not contain R7.
+> Docs: `MANUAL_TEST_AGENT.md`, `EPIC9_GAPS.md` §5.7, `PLAN_STUDIO_LEVEL.md` §5.7/§6/§7,
+> `HANDOFF_MIX_MASTERING.md` §7.37, `HANDOFF_NEXT_SESSION.md`, `USAGE_RU.md`/`USAGE.md` §20,
+> `docs/README.md`; changelog `[1.39.0]`.
+>
+> **Last updated (previous),** 2026-12-24 (**delivery note: P5-1 on-site, P5-2 own-plugin repository, package
 > R audit, new dmg install and Epic 8 status sync (E8-0.1) + R7 agent plan; no requirement text
 > amended, no requirement IDs added — FR/NFR unchanged**): **P5-1 on-site** (105 fresh scratch
 > `$HOME`, removed; studio tree unchanged; macOS scan only) — `HOSTED_FORMATS LV2, VST3`,
@@ -1250,7 +1290,7 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-MM-13 | **Delivery format**: **24-bit WAV at the session rate (48 kHz)** only — session mix, region mix, per-track stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the existing `cm`/ffmpeg CLI; no encoder or distribution path ships in the app (NG11). | [hard] | planned M2 |
 | FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. | [hard] | **partial (R3, 2026-12-08)** — user zoom/pan/fit and follow are delivered and persisted (`src/ui/TimelineViewState.h`, `zoomToRange` exists); the window is expressed as `originSeconds` + `spanSeconds` rather than pixels-per-second, zoom-to-region is not wired to a UI action, and snap/grid (`EPIC8_GAPS.md` phase 4) remains open |
 | FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | **partial (2026-12-24, P4-4/P5-0/P5-1 on-site)** — framework `docs/PLUGIN_SET.md` (goals, admission criteria, verification procedure, install/scan, plugin-free path via `cm`/ffmpeg); **candidates in §4** (research `scout` + **on-site P5-1 2026-12-24** on 105 + macOS scan: x42-dpl v0.7.3 master chain OK, TP ON −0.981 dBTP at −1, state 459/460/455 B, `dpl:mono`, reopen/recipe, `monoSum` delta 0; LSP 1.2.38 `ovs=22` + `boost=0` −1.000 dBTP, state 2183 B; install 1.2.38 instead of apt 1.2.14), **still NOT approved** (pending LV2 editor/GUI, `ffmpeg ebur128`, end-to-end −13.5 LUFS, LSP mac, owner approval); stereo widener/Haas/doubler category — own plugin P5-2 (`raw-radio-studio-stereo`, local repo `543f279`), external candidates not chosen; ADR 0006 Accepted |
-| FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | **planned (2026-12-24, R7 plan ready, implementation pending)** — v1 = R7 (`studio/mentor/context.json` export + opencode skill/agent + 5 acceptance cases); in-app Assistant — separate owner decision (NG12 amendment); `JUCE_USE_CURL=0`; on 105 `qwen2.5vl:7b` lacks tool-calling — owner chooses the model (`EPIC9_GAPS.md` §5.7) |
+| FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | **partial (2026-12-24, R7-1/R7-2/R7-3 delivered merge `338ca03`)** — v1 = R7 out-of-app: `studio/mentor/context.json` export (schema v1, read-only, `--open-project <dir> --export-context [<file>]`, compile-time guide sha256; `R7-1`), opencode skill + read-only agent in `mentor/opencode/` (`R7-2`), verifier `scripts/check-mentor-context.py` (21 unittests) + 5 acceptance cases prepared (`R7-3`, manual run with a real model pending — `MANUAL_TEST_AGENT.md`); in-app Assistant — separate owner decision (NG12 amendment); `JUCE_USE_CURL=0`; on 105 `qwen2.5vl:7b` lacks tool-calling — owner chooses the model (`EPIC9_GAPS.md` §5.7) |
 | FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 Accepted (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)); mono check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; **mono-check measurement delivered 2026-12-24, merge `3f0acce`, P5-3.1** — `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` in `WavExport::Measurements`, `--measure` JSON and `.report.json` `measured`; UI control not in v1). | [target] | **partial** — mono-check measurement delivered (`3f0acce`, FR-MM-17/NG9); own plugin P5-2 — local repo `raw-radio-studio-stereo` (`543f279`, mono-safe M/S widener `width`/`delay`/`decay`/`mono_compatibility`/`mix`/`low_cut`, macOS VST3/AU built, tests 16/119 329; remote/Linux/CI/acceptance pending; not bundled); external on-site P5-1 done on 105 + macOS scan (candidates not approved); P5-3.4 guide updated (`MIXING_GUIDE.md` §6.1); P5-4 manual acceptance pending |
 
 > **Relationship to previously deferred targets.** FR-MM-6 delivers the **fader/pan slice** of the
@@ -3118,7 +3158,7 @@ recording second.
 | **R4b — Routing matrix** | studio-side routing, **lists first**: `IN 1..N` (scaled to the device; XR18 = 18) / `TRK 1..N` → `REC` / `MON` / `MAIN`; rules `IN→REC` (one source per channel, `post-trim`), `IN/TRK→MON` (any combination, per-source level, input `post-trim`/`post-fader`, track `post-fader`), `TRK→MAIN` (all tracks post-fader/pan + limiter); duplicate sends refused by the model; lists in the Inputs rows and track strips, a compact Audacity-like Monitor panel, and a «Routing» tab (three tables, coloured tap dots + legend, default tap, presets `Concert 18ch`/`Overdub 1 mic`/`Board L/R`); `routing.sends[]` in `.tracktionedit` + audit in `studio/notes.json`; fixed level semantics; Monitor never auto-enabled; hard rule «no console writes» (no OSC/MIDI/network). Contract: [§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned). | FR-CAP-25/26; FR-MX-4, FR-MX-6; **FR-RTM-1…17** |
 | **R5 — Automation** | fader/pan automation (track, master, linked pair) with points, read/touch/latch/write, write-on-move and one-pass-one-undo, in `.tracktionedit`; curated free-plugin set + install/scan check. Contract: [§3.12](#312-automation--fader-and-pan-stage-r5-planned). | FR-MM-6, 15; **FR-AUT-1…8** |
 | **R6 — Mastering + A/B** | EBU R128 / true-peak master meter, LUFS + true-peak render (−13.5 LUFS / −1.0 dBTP, overridable), region/selected-track render with progress + cancel, dither policy, sidecar report, reference A/B with matched loudness and ΔLUFS/ΔTP. Contract: [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned). | FR-MM-9, 10, 11, 12, 13; **FR-MST-1…7, FR-AB-1…5, NFR-MST-1…2** |
-| **R7 — Mentor** | out-of-app opencode agent + skill over `session.json`, notes and metrics. | FR-MM-16 |
+| **R7 — Mentor** | out-of-app opencode agent + skill over `session.json`, notes and metrics. **Mentor v1 delivered (`338ca03`)**: `studio/mentor/context.json` export (schema v1, read-only, `--open-project <dir> --export-context [<file>]`), `mentor/opencode/` skill + read-only agent, `scripts/check-mentor-context.py` + 5 acceptance cases (manual run with a real model pending; `MANUAL_TEST_AGENT.md`). In-app Assistant — separate owner decision (NG12). | FR-MM-16 |
 
 **Cut rule (agreed):** if the schedule slips, **mastering and A/B (R6) are cut first** — then R7;
 R1–R5 (including **R4b**) must land. Stage R2 has an independent, non-negotiable **gate** ([§4.9](#49-recording-soak-parity--gate)):
@@ -3145,8 +3185,9 @@ only (D31).
 > benchmark; SLA unmeasured); R4 partly delivered (stereo meters, master-plugin output protection,
 > stems selection + export progress/cancel, gain staging), R4b's model half delivered (routing model,
 > persistence, presets, input `MON` bus — review `changes requested`, fix packages `915bb86`/`94d5906`
-> are **`approve`d** on `94d5906`), the rest of R4/R4b and R5–R7
-> open (contracts in §3.11–§3.13/§3.15); the
+> are **`approve`d** on `94d5906`), the rest of R4/R4b and R5–R6
+> open, **R7 mentor v1 delivered (`338ca03`; manual acceptance pending)** (contracts in §3.11–§3.13/§3.15);
+> the
 > soak gate is not passed.** Delivered: read-only `record.json` v3 import (one playback-only track per
 > channel, markers → named regions, `*_l`/`*_r` link pairs, `<cm-project>/studio/` persistence);
 > the cm-compatible recorder (`record.json` v3, `journal.jsonl`, `audiofiles/NN_<role>.wav`,
@@ -3527,6 +3568,81 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.39.0] — 2026-12-24 — Epic 9: R7 mentor v1 (context.json export, opencode skill/agent, verifier)
+
+- **Delivery note — no requirement text amended, no requirement IDs added.** FR-MM-16 **partial**:
+  R7-1/R7-2/R7-3 delivered (out-of-app); in-app Assistant — separate owner decision (NG12
+  amendment), not in v1; `JUCE_USE_CURL=0`. **R7** merge **`338ca03`** (`feat/r7-mentor` from
+  `main` `2a525b6`: `5d190fd` `feat(studio): R7-1/R7-2/R7-3 mentor v1 — context.json export,
+  opencode skill/agent, verifier` + fix `130db15` → merge `338ca03`; `--no-ff --signoff`; 17
+  files, +3 445/−4). Review `code-reviewer`: 1st round `changes requested` (M1 verifier/exporter
+  canonical ordering `compareNatural` + ignore-case vs Python code-point — `Bus 2/Bus 10`,
+  `Song 2/Song 10`, mixed-case warnings; M2 verifier `-60..12` vs engine `-100` mute-detent; M3
+  `guide.sha256` empty for an installed build / absolute docs path in the binary + sample sha of an
+  empty string; minors: conflicts with headless flags, scrubbing of all absolute paths, verifier
+  patterns, tests for buses/sends/return/warnings, deny `execute`/`.env*` + `.opencode/` in
+  `.gitignore`, README v2 paths, CLI errors) → `130db15` → delta **`approve with comments`** (no
+  blockers/majors). Gate 2 ASan on `130db15` (105, incremental): build 1 637 s, `ctest` **12/12**,
+  **539.44 s** (unit 11.49 s, integration 477.93 s); targeted ASan `mentor context*,concert
+  session:*` 12/12 (310). Numbers: Mac fast-set 3/3; unit Mac **285 / 272 291**, 105
+  **285 / 272 304**; targeted `mentor context*,export CLI*` 4/235; integration 105
+  `mentor context*,concert session:*` 12/12 (310); `mentor/acceptance/test_verifier.py`
+  **21 tests OK**; CLI `check_mentor_context` Mac+105 rc 0; `--i18n` OK; `add_test=12`.
+- **R7-1 — `studio/mentor/context.json` export (`src/studio/MentorContext.h`,
+  `MentorContextExport.{h,cpp}`, `ExportCli.h`, `src/main.cpp`, `CMakeLists.txt`).** Schema v1:
+  `schemaVersion`, `generatedAt` UTC `Z`, `tool`, `session{slug,name,root:".",editFile,studioDir,
+  sampleRate,channels,editLengthSeconds,source}`, `tracks[]` (`index,name,role?,gainDb` −100…12,
+  `pan`, `muted`, `linkedGroup?`, `plugins[]` builtin `{kind,builtin,name,enabled,params}` /
+  external `{kind,format,vendor,name,enabled,missing}` — **no `state`/base64**, `clipsCount`;
+  return tracks excluded), `buses[]`, `sends[]`, `master{gainDb,plugins[],masteringTargets}`
+  (`dither=false`), `regions[]` (+`hasScene`), `markers[]`, `metrics[]` (only `measured` from
+  `studio/Renders/**/*.report.json`, LRA dropped), `warnings[]` (all absolute paths scrubbed to
+  `<path>`, root → `.`), `guide{path:"docs/MIXING_GUIDE.md",sha256}`. Canonical plain code-point
+  order (buses/sends/regions/markers/metrics/params/warnings; warnings exact-dedupe); repeat
+  byte-identical except `generatedAt`. Read-only from `Session`/`StudioProject` (`persist=false`;
+  `raw/`, `studio/session.tracktionedit`, `notes.json`, `record.json` unchanged); atomic write
+  (tmp+rename, mkdir). CLI `--open-project <dir> --export-context [<file>]` (default
+  `<root>/studio/mentor/context.json`); without `--open-project` / with `--verify` / `--apply-mix` /
+  render flags / early headless flags (`--version`, `--list-devices`, `--list-plugins`, `--measure`,
+  `--selftest-*`, `--record-session`, `--rebuild-from-record`, `--bench-project`) → exit 2 before
+  `--version`; destinations inside `raw/`/`audiofiles/`/`record.json`/`journal.jsonl`/`report/` →
+  exit 2; write error → exit 1, old file intact. Compile-time `RAW_RADIO_STUDIO_GUIDE_SHA256`
+  (`file(SHA256 docs/MIXING_GUIDE.md)` in app+integration; absolute `RAW_RADIO_STUDIO_DOCS_DIR`
+  removed; empty sha only with a guide warning).
+- **R7-2 — `mentor/opencode/` (v2 layout):** `skills/studio-mentor/SKILL.md` (triggers mentor/
+  mixing/mastering; read `context.json` → `docs/MIXING_GUIDE.md`/USAGE; quote numbers/plugins from
+  context/guide, do not invent; do not touch `raw/`, do not run metadata commands; read-only; answer
+  in the request language; NG12 — no in-app, no hearing, no mutations);
+  `agents/studio-mentor.md` (v2 permissions deny `edit`/`shell`/`execute`/`subagent`/`webfetch`/
+  `websearch`/read `.env*` and `*.env*`; no `model`; read-only); `README.md` (v2 paths, copy or
+  symlink into `.opencode/` or `~/.config/opencode`, placeholder `http://<ollama-host>:11434`,
+  `ollama list` / `ollama pull <model>`, no real addresses/models/secrets). `.gitignore` adds
+  `.opencode/`, `__pycache__/`, `*.pyc`.
+- **R7-3 — verifier + acceptance:** `scripts/check-mentor-context.py` (stdlib, no network: schema/
+  types/ranges −100…12/code-point order/duplicates/forbidden keys and values — `state`/`base64`,
+  `KEY`/`TOKEN`/`PASSWORD`, `ftp`/`ws`/`wss`/`s3`/`file://` URLs, private/loopback IPv4, IPv6
+  `::1`/`fc`/`fd`/`fe80`, absolute `/Users,/home,/root,/tmp,/private,/var,/etc,/opt,/Volumes,/mnt,
+  /Applications` and Windows paths; `guide.sha256` empty only with a guide warning, invalid → FAIL;
+  `token` in a track name is not a false positive) — **21 unittest**; `mentor/acceptance/README.md`
+  (5 acceptance cases A1–A5 — **pending**, no results claimed), `sample-context.json` (valid;
+  sha `840f92b4…bc0c9` = real SHA256 `docs/MIXING_GUIDE.md`), `test_verifier.py`;
+  `tests/check_open_project_verify.py` adds `check_mentor_context` (fresh/repeat/custom/write-fail/
+  raw-guard/early-flag/buses+sends+verifier/compiled guide hash vs current `docs/MIXING_GUIDE.md`).
+- **Decisions:** v1 = R7 out-of-app; in-app Assistant/`--agent` — separate owner decision (NG12
+  amendment); `JUCE_USE_CURL=0`; on 105 `qwen2.5vl:7b` has no tool-calling — model/address outside
+  the repo, chosen by the owner; 5 acceptance cases A1–A5 — **manual owner run with a real
+  Ollama/tool-calling model pending**.
+- **Follow-ups (not blockers):** `CMAKE_CONFIGURE_DEPENDS` for `docs/MIXING_GUIDE.md` (manual
+  incremental build without reconfigure would keep the old sha); tighten `scrubAbsolutePaths`
+  (boundary-aware root, spaces in paths, lowercase Windows drives); extend `isSessionSourcePath`
+  with `session.json`, `studio/session.tracktionedit`, `studio/notes.json` (and optionally `mix/`,
+  `master/`, `delivery/`) or document; verifier `/usr,/srv,/data`; comments («refused before
+  opening» — guard after `openConcertSession(persist=false)`); symlink-guard; 5 acceptance cases
+  with a real model.
+- **Docs synced:** new `MANUAL_TEST_AGENT.md`, `EPIC9_GAPS.md` §5.7, `PLAN_STUDIO_LEVEL.md`
+  §5.7/§6/§7, `HANDOFF_MIX_MASTERING.md` §7.37/§1/§11, `HANDOFF_NEXT_SESSION.md`,
+  `USAGE_RU.md`/`USAGE.md` §20, `docs/README.md`.
 
 ### [1.38.0] — 2026-12-24 — Epic 9: P5-1 on-site, P5-2 plugin repository, package R audit, new dmg + Epic 8 E8-0.1 sync
 

@@ -2,13 +2,76 @@
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.36, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
+§7.7–§7.37, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
 `§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (E8-0.1); план —
-[`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5); канон
-требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.38.0**; **P5-1 on-site, P5-2 plugin repo,
-R audit, dmg install, Epic 8 E8-0.1 sync**).
+[`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5, §5.5, §5.7); канон
+требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.39.0**; **R7 mentor v1 delivered**).
 
-## 0. Снимок 2026-12-24 (новый) — P5-1 on-site, P5-2 plugin repo (`543f279`), R audit, новая установка dmg; Epic 8 E8-0.1 sync + R7 план
+## 0. Снимок 2026-12-24 (новый) — R7 mentor v1 (out-of-app) доставлено (`338ca03`); ручной acceptance pending
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `338ca03`** — `merge: R7 mentor v1 — context export, opencode skill/agent, verifier (FR-MM-16, NG12)` (`--no-ff --signoff`; ветка `feat/r7-mentor` от `main` `2a525b6`: `5d190fd` + фикс ревью `130db15`; **17 файлов, +3 445/−4**); + текущий docs-коммит (локально, не запушен). Новые: `src/studio/MentorContext.h`, `MentorContextExport.{h,cpp}`, `src/studio/ExportCli.h`, `mentor/opencode/{skills/studio-mentor/SKILL.md,agents/studio-mentor.md,README.md}`, `scripts/check-mentor-context.py`, `mentor/acceptance/{README.md,sample-context.json,test_verifier.py}`; правки `.gitignore`, `CMakeLists.txt`, `src/main.cpp`, `tests/*` |
+| Ревью R7 | `code-reviewer`: 1-й раунд `changes requested` (M1 canonical ordering `compareNatural`+ignore-case vs Python code-point — `Bus 2/Bus 10`, `Song 2/Song 10`, mixed-case warnings; M2 verifier `-60..12` vs движок `-100`; M3 `guide.sha256` пуст у установленной сборки / абс. путь docs в бинаре + sample sha пустой строки; миноры: конфликты с headless-флагами, скраб всех абс. путей, verifier-паттерны, тесты buses/sends/return/warnings, deny `execute`/`.env*` + `.opencode/` в `.gitignore`, README v2-пути, CLI-ошибки) → `130db15` → дельта **`approve with comments`** (блокеров/мажоров нет) |
+| Гейт 2 (ASan) | на `130db15` (105, инкрементально): сборка **1 637 s**, `ctest` **12/12**, **539.44 s** (unit 11.49 s, integration 477.93 s); targeted ASan `mentor context*,concert session:*` **12/12 (310)** |
+| Числа | Mac fast-set **3/3**; unit Mac **285 / 272 291**, 105 **285 / 272 304**; targeted `mentor context*,export CLI*` **4/235**; integration 105 `mentor context*,concert session:*` **12/12 (310)**; `mentor/acceptance/test_verifier.py` **21 tests OK**; CLI `check_mentor_context` Mac+105 **rc 0** (fresh/repeat/custom/write-fail exit 1/raw-guard exit 2/early-flag exit 2/buses+sends+verifier/compiled guide hash); `--i18n` OK; `add_test=12` |
+| Что вошло | **R7-1:** `context.json` схема v1 (`session`/`tracks[]` `gainDb` −100..12, плагины без `state`/base64, return-треки исключены/`buses[]`/`sends[]`/`master{gainDb,plugins[],masteringTargets}` `dither=false`/`regions[]`+`hasScene`/`markers[]`/`metrics[]` только `measured` из `studio/Renders/**/*.report.json` без LRA/`warnings[]` со скрабом абс. путей в `<path>`, root → `.`/`guide{path:"docs/MIXING_GUIDE.md",sha256}`; plain code-point порядок; повтор байт-в-байт кроме `generatedAt`), read-only `persist=false`, атомарная запись; `--open-project <dir> --export-context [<file>]` (дефолт `<root>/studio/mentor/context.json`; конфликты → exit 2 до `--version`; guard `raw/`/`audiofiles/`/`record.json`/`journal.jsonl`/`report/` → exit 2; ошибка записи → exit 1, старый файл цел); compile-time `RAW_RADIO_STUDIO_GUIDE_SHA256` (`file(SHA256 docs/MIXING_GUIDE.md)`). **R7-2:** `mentor/opencode/` skill (`SKILL.md`), read-only агент (`agents/studio-mentor.md`: v2 permissions deny `edit`/`shell`/`execute`/`subagent`/`webfetch`/`websearch`/read `.env*`/`*.env*`, без `model`), `README.md` (v2-пути, копия/симлинк в `.opencode/` или `~/.config/opencode`, placeholder `http://<ollama-host>:11434`, `ollama list`/`ollama pull <model>`); `.gitignore` + `.opencode/`, `__pycache__/`, `*.pyc`. **R7-3:** `scripts/check-mentor-context.py` (stdlib, без сети; схема/типы/диапазоны −100..12/порядок/дубли/запрещённые ключи и значения; `guide.sha256`; **21 unittest**), `mentor/acceptance/` (5 кейсов A1–A5 — pending; `sample-context.json` sha `840f92b4…bc0c9` = реальный SHA256 `docs/MIXING_GUIDE.md`), `tests/check_open_project_verify.py` → `check_mentor_context` |
+| Решения | v1 = **R7 out-of-app** (in-app Assistant/`--agent` — отдельным решением владельца, правка NG12); `JUCE_USE_CURL=0`; на 105 `qwen2.5vl:7b` без tool-calling — модель/адрес вне репо, выбирает владелец; **5 acceptance A1–A5 — ручной прогон владельца с реальной Ollama/tool-calling моделью pending** |
+| Установка | установленная сборка (`c167ee3d…`/`d0d09ea9…`, build `a1dbdf4`/code `a922bbe`) **R7 не содержит** (собрана до него; installed — awaiting owner acceptance); новая dmg — по решению владельца |
+| Follow-up'ы (не блокеры) | `CMAKE_CONFIGURE_DEPENDS` для `docs/MIXING_GUIDE.md`; ужесточить `scrubAbsolutePaths` (boundary-aware root, пробелы в путях, lowercase Windows-диски); расширить `isSessionSourcePath` на `session.json`, `studio/session.tracktionedit`, `studio/notes.json` (и при желании `mix/`, `master/`, `delivery/`); verifier `/usr,/srv,/data`; комментарии («refused before opening»); symlink-guard; 5 acceptance с реальной моделью |
+| Статусы/спека | `STUDIO_SPEC.md` **1.39.0** (delivery note R7; FR-MM-16 partial; changelog `[1.39.0]`); новый `MANUAL_TEST_AGENT.md`; `EPIC9_GAPS.md` §5.7; `PLAN_STUDIO_LEVEL.md` §5.7/§6/§7; `HANDOFF_MIX_MASTERING.md` §7.37/§1/§8/§11; `USAGE_RU.md`/`USAGE.md` §20; `docs/README.md` |
+| Очередь | **Epic 8 фаза 3 → фаза 4 (остаток) → фаза 5** (планы готовы, per-phase dmg не делать); **R7 acceptance — ручной**; **in-app Assistant — отдельным решением владельца (NG12)**; P5-1/P5-2/P5-4 — owner acceptance; P5-2 remote/Linux/CI — владелец; очистка кандидатов R — только по решению владельца; фикс macOS-раннера — отдельной строкой |
+| Детали | `EPIC9_GAPS.md` §5.7; `HANDOFF_MIX_MASTERING.md` §7.37; `MANUAL_TEST_AGENT.md`; `mentor/opencode/README.md`; `mentor/acceptance/README.md`; `STUDIO_SPEC.md` 1.39.0; `docs/README.md` |
+
+**Стартовый промпт (R7, 2026-12-24):**
+
+```text
+Repo: raw-radio-studio, main HEAD 338ca03 (merge: R7 mentor v1 — context export, opencode
+skill/agent, verifier (FR-MM-16, NG12); branch feat/r7-mentor from main 2a525b6: 5d190fd +
+review fix 130db15; 17 files, +3445/-4) + current docs commit (local, not pushed). Installed
+build (a1dbdf4/a922bbe): dmg c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7
+(15 295 314 B), binary d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6
+(33 118 144 B, --version 0.1.3) — installed, awaiting owner acceptance; does NOT contain R7;
+new dmg by owner decision; rollback $TMPDIR/raw-radio-studio-rollback/
+Applications-raw-radio-studio.app.20261224T165747Z/ = prior f52f156. R7 mentor v1 DELIVERED in
+code (merge 338ca03): R7-1 studio/mentor/context.json export (schema v1, read-only persist=false,
+--open-project <dir> --export-context [<file>] default <root>/studio/mentor/context.json, atomic
+write, conflicts/early headless flags exit 2, raw/audiofiles/record.json/journal.jsonl/report
+guard exit 2, write error exit 1 with old file intact, compile-time RAW_RADIO_STUDIO_GUIDE_SHA256
+= file(SHA256 docs/MIXING_GUIDE.md) = 840f92b4bd7da6944abbb346353d0ef40ba913370bdc5918bfc81500451bc0c9;
+guide{path:"docs/MIXING_GUIDE.md",sha256}); R7-2 mentor/opencode (skills/studio-mentor/SKILL.md,
+agents/studio-mentor.md read-only v2 permissions deny edit/shell/execute/subagent/webfetch/
+websearch/read .env*/ *.env*, no model; README v2 paths/copy/symlink .opencode or
+~/.config/opencode, placeholder http://<ollama-host>:11434, ollama list/pull <model>); .gitignore
+adds .opencode/, __pycache__/, *.pyc; R7-3 scripts/check-mentor-context.py (stdlib, no network;
+schema/types/ranges -100..12/code-point order/duplicates/forbidden keys and values; guide.sha256;
+21 unittest), mentor/acceptance (README 5 cases A1-A5 pending, sample-context.json, test_verifier.py),
+tests/check_open_project_verify.py adds check_mentor_context. Review code-reviewer: changes
+requested (M1 canonical ordering; M2 -100 detent; M3 compile-time guide sha + real sample sha;
+minors) -> 130db15 -> delta approve with comments. Gate 2 ASan on 130db15 (105, incremental):
+build 1637 s, ctest 12/12, 539.44 s (unit 11.49 s, integration 477.93 s); targeted ASan
+mentor context*,concert session:* 12/12 (310). Numbers: Mac fast-set 3/3; unit Mac 285 / 272 291,
+105 285 / 272 304; targeted mentor context*,export CLI* 4/235; integration 105 mentor
+context*,concert session:* 12/12 (310); test_verifier.py 21 tests OK; CLI check_mentor_context
+Mac+105 rc 0; --i18n OK; add_test=12. Decisions: v1 = R7 out-of-app; in-app Assistant/--agent —
+separate owner decision (NG12 amendment); JUCE_USE_CURL=0; on 105 qwen2.5vl:7b lacks tool-calling
+— model/endpoint outside the repo, owner chooses; manual run of 5 acceptance cases A1-A5 with a
+real Ollama/tool-calling model PENDING (MANUAL_TEST_AGENT.md). Follow-ups (not blockers):
+CMAKE_CONFIGURE_DEPENDS for docs/MIXING_GUIDE.md; tighten scrubAbsolutePaths; extend
+isSessionSourcePath (session.json, studio/session.tracktionedit, studio/notes.json); verifier
+/usr,/srv,/data; comments; symlink-guard; 5 acceptance with a real model. Documents: STUDIO_SPEC.md
+1.39.0, new MANUAL_TEST_AGENT.md, EPIC9_GAPS.md 5.7, PLAN_STUDIO_LEVEL.md 5.7/6/7,
+HANDOFF_MIX_MASTERING.md 7.37/1/8/11, USAGE_RU.md/USAGE.md section 20, docs/README.md. Queue:
+Epic 8 phase 3 -> phase 4 (rest) -> phase 5 (plans ready; no per-phase dmg); R7 acceptance —
+manual (owner); in-app Assistant — separate owner decision (NG12); owner acceptance of the
+installed build (c167ee3d.../d0d09ea9..., installed, awaiting owner acceptance) per
+MANUAL_TEST_P2/P4/I18N 8/P5 [5-3]/CONCERT_PREP/C4/P1/C3/FX_WINDOWS; P5-1/P5-2/P5-4 owner
+acceptance; P5-2 remote/Linux/CI owner; cleanup candidates only on owner decision.
+```
+
+---
+
+## 0-пред-R7 2026-12-24 — P5-1 on-site, P5-2 plugin repo (`543f279`), R audit, новая установка dmg; Epic 8 E8-0.1 sync + R7 план (история)
 
 | Что | Значение |
 |---|---|

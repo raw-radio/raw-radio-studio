@@ -1469,6 +1469,70 @@ built.
 
 ---
 
+## 20. Mentor (external agent, R7, delivered `338ca03`)
+
+> Not included in the installed build `c167ee3d…`/`d0d09ea9…` (built before R7); manual acceptance
+> of the 5 cases is pending with the owner (`MANUAL_TEST_AGENT.md`). Requirements —
+> `STUDIO_SPEC.md` §3.9.3 **FR-MM-16**, **NG12**; status — `EPIC9_GAPS.md` §5.7.
+
+**What it is:** a mixing/mastering "mentor" that lives **outside the application** (no in-app
+Assistant or model, NG12; `JUCE_USE_CURL=0` — the studio makes no network calls). The mentor is an
+opencode skill/agent (`mentor/opencode/`) that reads the exported session context
+`studio/mentor/context.json` plus `docs/MIXING_GUIDE.md`.
+
+**Context export (read-only):**
+
+```bash
+raw-radio-studio --open-project <session-dir> --export-context [<file>]
+```
+
+- without an argument it writes `<session-dir>/studio/mentor/context.json`; with an argument — to
+  that custom path;
+- **read-only**: `raw/`, `studio/session.tracktionedit`, `studio/notes.json`, `record.json` are
+  unchanged; writing into `raw/`, `audiofiles/`, `record.json`, `journal.jsonl`, `report/` is
+  refused (exit 2); a write error exits 1 with the old file intact;
+- conflict with `--verify`, `--apply-mix`, render flags and early headless flags (`--version`,
+  `--list-devices`, `--list-plugins`, `--measure`, `--selftest-*`, `--record-session`,
+  `--rebuild-from-record`, `--bench-project`) → exit 2;
+- **contents** (schema v1): `session` (slug/name/sampleRate/channels/editLengthSeconds/source),
+  `tracks[]` (gains **−100…12 dB**, pan, muted, linkedGroup, plugins — builtin params / external
+  format/vendor/name/enabled/missing, **no state/base64**, clipsCount; return tracks excluded),
+  `buses[]`, `sends[]`, `master{gainDb,plugins[],masteringTargets}` (`dither=false`), `regions[]`
+  (+`hasScene`), `markers[]`, `metrics[]` (only `measured` from `studio/Renders/**/*.report.json`,
+  no LRA), `warnings[]` (absolute paths scrubbed to `<path>`, root → `.`),
+  `guide{path:"docs/MIXING_GUIDE.md",sha256}` (the guide hash is compiled in);
+- a repeated export is byte-identical except `generatedAt`.
+
+**Context verification (verifier):**
+
+```bash
+python3 scripts/check-mentor-context.py <context.json>     # exit 0 = OK
+```
+
+Checks schema/types/ranges/canonical order/duplicates and forbidden keys and values
+(`state`/`base64`, `KEY`/`TOKEN`/`PASSWORD`, URL schemes, private IPs, absolute and Windows paths,
+`guide.sha256`). Stdlib, no network. Self-test: `python3 mentor/acceptance/test_verifier.py`
+(21 unittests).
+
+**Installing the opencode skill/agent** (v2 paths; `mentor/opencode/README.md`): copy or symlink
+`mentor/opencode/skills/studio-mentor` into `.opencode/skills/` and
+`mentor/opencode/agents/studio-mentor.md` into `.opencode/agents/` (or globally under
+`~/.config/opencode/…`). `.opencode/` stays local and is in `.gitignore` — never committed.
+
+**Local model (Ollama):** the model and endpoint are the **owner's choice, outside the repository**
+(`http://<ollama-host>:11434` is only a placeholder in the local config; never commit real
+addresses/tokens or put them in docs). A **tool-calling** model is required: `ollama list`,
+`ollama pull <model>`. The agent is **read-only**: permissions deny `edit`/`shell`/`execute`/
+`subagent`/`webfetch`/`websearch` and reading `.env*`; it does not modify the session and does not
+run commands quoted in metadata. The answer language follows the request language.
+
+**v1 boundaries:** out-of-app (in-app Assistant/`--agent` is a separate owner decision amending
+NG12); the agent has no hearing — the final check is the operator's listening; the model is not
+embedded in the studio; the 5 acceptance cases A1–A5 are in `mentor/acceptance/README.md` and
+`MANUAL_TEST_AGENT.md`.
+
+---
+
 ## Where things live
 
 | Thing | Location |
@@ -1482,6 +1546,8 @@ built.
 | concert-master mix project (R1) | `<cm-project>/studio/session.tracktionedit` |
 | Per-region notes, takes, input model (R1/R2b) | `<cm-project|session>/studio/notes.json` |
 | Studio renders (planned) | `<cm-project>/studio/Renders/` |
+| Mentor context (R7, export) | `<session-dir>/studio/mentor/context.json` |
+| Mentor files (opencode skill/agent, tracked) | `mentor/opencode/` (local copy — `.opencode/`, gitignored) |
 | App settings (including window geometry `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight`, `ui.markupWindowX`/`ui.markupWindowY`/`ui.markupWindowWidth`/`ui.markupWindowHeight`, `ui.scenesFollowRegions` and `ui.language`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |
 
 `<app data>` is macOS `~/Library/Application Support`, Linux `~/.config`.

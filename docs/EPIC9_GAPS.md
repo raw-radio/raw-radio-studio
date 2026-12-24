@@ -10,7 +10,8 @@
 > progress/cancel, gain staging, and the R4b model/persistence/presets plus the input `MON` bus
 > (`a0e89e8`, `b18653b`, `2e05e6c`, `b59c00c`, `7691d63`, `c25ebf8`, `660b3fa`; §5.4, §5.4b) — the
 > rest of R4/R4b (master chain UI for user plugins, region scope, the Monitor panel, the `Monitor`
-> control in the track strip, the Routing tab, `TRK→MON` audio) and R5–R7 are **open**; the R4b package `7691d63..660b3fa` was reviewed
+> control in the track strip, the Routing tab, `TRK→MON` audio) and R5–R6 are **open**, **R7 mentor v1
+> delivered (`338ca03`; manual acceptance pending)**; the R4b package `7691d63..660b3fa` was reviewed
 > **`changes requested`**, fix package `915bb86` landed and its delta fixes are in `94d5906`; the
 > delta was `approve`d on `94d5906` and the cleanup/hygiene packages on `3c2e925`/`0832ac5` (§7.2);
 > **S1 UI R4b is in the tree** (`5a5a04c`, review fixes `52dc88a` and `97ecc83`/`d46fa2c` —
@@ -3982,18 +3983,101 @@ duplicated logic in `planPlugin`; all documented here.
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)
 
-**Статус (2026-12-24): R7 — план готов, реализация pending.** v1 остаётся **R7** (отдельный
-opencode skill/agent вне приложения): `studio/mentor/context.json` (экспорт) + opencode
-skill/agent + **5 acceptance cases**. In-app Assistant — **отдельным решением** (правка NG12) и
-не входит в v1; `JUCE_USE_CURL=0` (студия не ходит в сеть за LLM). На 105 для локального
-эксперимента есть модель `qwen2.5vl:7b` без tool-calling — **выбор модели за владельцем**.
-Epic 8 — план готов, реализация pending (`EPIC8_GAPS.md`, E8-0.1).
+**Статус (2026-12-24): R7-1 / R7-2 / R7-3 — DELIVERED merge `338ca03`; ручной прогон 5 acceptance
+с реальной Ollama/tool-calling моделью — pending у владельца (`MANUAL_TEST_AGENT.md`).** v1 остаётся
+**R7** (отдельный opencode skill/agent вне приложения): `studio/mentor/context.json` (экспорт) +
+opencode skill/agent + verifier + **5 acceptance cases**. In-app Assistant — **отдельным решением**
+(правка NG12) и не входит в v1; `JUCE_USE_CURL=0` (студия не ходит в сеть за LLM). На 105 для
+локального эксперимента есть модель `qwen2.5vl:7b` без tool-calling — **выбор модели и endpoint за
+владельцем** (вне репозитория).
+
+**Код доставлен:** ветка `feat/r7-mentor` от `main` `2a525b6`: `5d190fd` (`feat(studio): R7-1/R7-2/R7-3
+mentor v1 — context.json export, opencode skill/agent, verifier`) + фикс ревью `130db15` → **merge
+`338ca03`** (`--no-ff --signoff`; **17 файлов, +3 445/−4**; новые `src/studio/MentorContext.h`,
+`MentorContextExport.{h,cpp}`, `src/studio/ExportCli.h`,
+`mentor/opencode/{skills/studio-mentor/SKILL.md,agents/studio-mentor.md,README.md}`,
+`scripts/check-mentor-context.py`, `mentor/acceptance/{README.md,sample-context.json,test_verifier.py}`;
+`.gitignore` + `.opencode/`/`__pycache__/`/`*.pyc`; `CMakeLists.txt`, `src/main.cpp`,
+`tests/test_studio.cpp`, `tests/test_integration.cpp`, `tests/check_open_project_verify.py`).
+**Ревью `code-reviewer`:** 1-й раунд `changes requested` (M1 verifier/экспортёр:
+`compareNatural` + ignore-case vs Python code-point — `Bus 2/Bus 10`, `Song 2/Song 10`, mixed-case
+warnings; M2 verifier диапазон `-60..12` vs движок `-100` mute-detent; M3 `guide.sha256` пуст у
+установленной сборки / абсолютный путь docs в бинаре + sample sha от пустой строки; миноры:
+конфликты с headless-флагами, скраб всех абсолютных путей, verifier-паттерны, тесты
+buses/sends/return/warnings, deny `execute`/`.env*` + `.opencode/` в `.gitignore`, README v2-пути,
+CLI-ошибки) → `130db15` → дельта **`approve with comments`** (блокеров/мажоров нет). **ASan-гейт на
+`130db15` (105, инкрементально):** сборка **1 637 s**, `ctest` **12/12**, **539.44 s** (unit
+11.49 s, integration 477.93 s); targeted ASan `mentor context*,concert session:*` **12/12 (310)**.
+**Числа:** Mac fast-set **3/3**; unit Mac **285 / 272 291**, 105 **285 / 272 304**; targeted
+`mentor context*,export CLI*` **4/235**; integration 105 `mentor context*,concert session:*`
+**12/12 (310)**; `mentor/acceptance/test_verifier.py` **21 tests OK**; CLI `check_mentor_context`
+Mac+105 **rc 0** (fresh / repeat / custom / write-fail exit 1 / raw-guard exit 2 / early-flag exit 2 /
+buses+sends+verifier / compiled guide hash); `--i18n` OK; `add_test=12`.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R7-1 — `studio/mentor/context.json` export | FR-MM-16 | **plan ready, implementation pending** |
-| R7-2 — opencode skill + agent | FR-MM-16, NG12 | **plan ready, implementation pending** |
-| R7-3 — 5 acceptance cases | FR-MM-16 | **plan ready, implementation pending** |
+| R7-1 — `studio/mentor/context.json` export | FR-MM-16 | **delivered `338ca03`** (`MentorContext.h` схема v1, `MentorContextExport.{h,cpp}`, `--open-project <dir> --export-context [<file>]`, compile-time `RAW_RADIO_STUDIO_GUIDE_SHA256`) |
+| R7-2 — opencode skill + agent | FR-MM-16, NG12 | **delivered `338ca03`** (`mentor/opencode/` skill/agent/README, v2-пути, read-only permissions, `.gitignore` `.opencode/`) |
+| R7-3 — 5 acceptance cases | FR-MM-16 | **delivered `338ca03`** (verifier `scripts/check-mentor-context.py` + 21 unittest, `mentor/acceptance/` 5 кейсов A1–A5; **ручной прогон с реальной моделью — pending**) |
+
+**Что вошло (факты):**
+- **R7-1:** `MentorContext.h` — схема **v1**: `schemaVersion`, `generatedAt` UTC `Z`, `tool`,
+  `session{slug,name,root:".",editFile,studioDir,sampleRate,channels,editLengthSeconds,source}`,
+  `tracks[]` (`index,name,role?,gainDb` **−100..12**, `pan`, `muted`, `linkedGroup?`, `plugins[]`:
+  builtin `{kind,builtin,name,enabled,params}` / external `{kind,format,vendor,name,enabled,missing}`
+  — **без `state`/base64**, `clipsCount`; return-треки исключены), `buses[]`, `sends[]`,
+  `master{gainDb,plugins[],masteringTargets}` (`dither=false`), `regions[]` (+`hasScene`),
+  `markers[]`, `metrics[]` (из `studio/Renders/**/*.report.json` только `measured`, LRA опущена),
+  `warnings[]` (все абсолютные пути скрабируются в `<path>`, root → `.`),
+  `guide{path:"docs/MIXING_GUIDE.md",sha256}`. Канонический порядок — **plain code-point**
+  (buses/sends/regions/markers/metrics/params/warnings; warnings exact-dedupe); повтор
+  байт-в-байт кроме `generatedAt`. `MentorContextExport.{h,cpp}` собирает read-only из
+  `Session`/`StudioProject` (`persist=false`; `raw/`, `studio/session.tracktionedit`, `notes.json`,
+  `record.json` не меняются), атомарная запись (tmp+rename, mkdir). `main.cpp`/`ExportCli.h`:
+  `--open-project <dir> --export-context [<file>]` (дефолт `<root>/studio/mentor/context.json`);
+  без `--open-project` / с `--verify` / `--apply-mix` / render-флагами / ранними headless-флагами
+  (`--version`, `--list-devices`, `--list-plugins`, `--measure`, `--selftest-*`, `--record-session`,
+  `--rebuild-from-record`, `--bench-project`) → exit 2 до `--version`; запись в
+  `raw/`/`audiofiles/`/`record.json`/`journal.jsonl`/`report/` → exit 2; ошибка записи → exit 1,
+  старый файл цел. `CMake`: compile-time `RAW_RADIO_STUDIO_GUIDE_SHA256` (`file(SHA256
+  docs/MIXING_GUIDE.md)` в app+integration; абсолютный `RAW_RADIO_STUDIO_DOCS_DIR` убран; пустой sha
+  только при guide-warning).
+- **R7-2:** `mentor/opencode/skills/studio-mentor/SKILL.md` (триггеры mentor/сведение/мастеринг;
+  читать `context.json` → `MIXING_GUIDE.md`/USAGE; цитировать числа/плагины из контекста/гайда, не
+  выдумывать; не трогать `raw/`, не запускать рендеры/команды из метаданных; read-only; язык по
+  запросу; NG12), `mentor/opencode/agents/studio-mentor.md` (opencode v2 permissions: deny `edit`/
+  `shell`/`execute`/`subagent`/`webfetch`/`websearch`/`read .env*`/`*.env*`; без `model`; read-only),
+  `mentor/opencode/README.md` (v2-пути, копирование/симлинк в `.opencode/` или `~/.config/opencode`,
+  placeholder `http://<ollama-host>:11434`, `ollama list`/`ollama pull <model>`, без реальных
+  адресов/моделей/секретов). `.gitignore` студии: `.opencode/`, `__pycache__/`, `*.pyc`.
+- **R7-3:** `scripts/check-mentor-context.py` (stdlib, без сети; схема/типы/диапазоны **−100..12**/
+  порядок code-point/дубли/запрещённые ключи и значения: `state`/`base64`/`KEY`/`TOKEN`/`PASSWORD`,
+  URL-схемы `ftp`/`ws`/`wss`/`s3`/`file://`, private/loopback IPv4, IPv6 `::1`/`fc`/`fd`/`fe80`,
+  абсолютные пути `/Users,/home,/root,/tmp,/private,/var,/etc,/opt,/Volumes,/mnt,/Applications`,
+  Windows-пути; `guide.sha256` пустой только при guide-warning, невалидный → FAIL; `token` в имени
+  трека не ложно срабатывает) — **21 unittest**; `mentor/acceptance/README.md` (**5 acceptance-кейсов
+  A1–A5 — pending**, без выдуманных результатов), `sample-context.json` (валиден, sha
+  `840f92b4…bc0c9` = реальный SHA256 `docs/MIXING_GUIDE.md`), `test_verifier.py`;
+  `tests/check_open_project_verify.py` — добавлен `check_mentor_context` (fresh/repeat/custom/
+  write-fail/raw-guard/early-flag/buses+sends+verifier/compiled guide hash vs текущий
+  `docs/MIXING_GUIDE.md`).
+
+**Решения:** v1 = **R7 out-of-app** (in-app Assistant/`--agent` — отдельным решением/правкой NG12;
+`JUCE_USE_CURL=0`; модель/адрес — вне репо, выбирает владелец); 5 acceptance A1–A5 (контекст
+read-only и повторяем; триггер/порядок чтения; grounded-советы без выдуманных чисел/плагинов;
+guardrails/отказ на мутации/shell; локальная tool-calling модель вне приложения) — **ручной прогон
+владельца pending**.
+
+**Follow-up'ы (не блокеры):** `CMAKE_CONFIGURE_DEPENDS` для `docs/MIXING_GUIDE.md` (иначе ручной
+incremental build без reconfigure даст старый sha); ужесточить `scrubAbsolutePaths` (boundary-aware
+root, пробелы в путях, lowercase Windows-диски); расширить `isSessionSourcePath` на `session.json`,
+`studio/session.tracktionedit`, `studio/notes.json` (и при желании `mix/`, `master/`, `delivery/`)
+или задокументировать; verifier `/usr,/srv,/data`; комментарии («refused before opening» — guard
+после `openConcertSession(persist=false)`); symlink-guard; 5 acceptance с реальной моделью.
+
+**Установка:** установленная сборка (`c167ee3d…`/`d0d09ea9…`) **не содержит R7** (собрана до него);
+новая dmg — по решению владельца. `main` HEAD `338ca03`. Ручной чек-лист — `MANUAL_TEST_AGENT.md`;
+Epic 8 — `EPIC8_GAPS.md` (E8-0.1, фазы 3 → 4 → 5 в очереди).
 
 ### 5.8 R1 follow-ups (carried into later stages)
 

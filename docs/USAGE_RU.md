@@ -1456,6 +1456,69 @@ override и отчёт рендера — точные. Битое/частич�
 
 ---
 
+## 20. Mentor (внешний агент, R7, доставлено `338ca03`)
+
+> В установленную сборку `c167ee3d…`/`d0d09ea9…` **не входит** (собрана до R7); ручная приёмка
+> 5 acceptance-кейсов — pending у владельца (`MANUAL_TEST_AGENT.md`). Требования —
+> `STUDIO_SPEC.md` §3.9.3 **FR-MM-16**, **NG12**; статус — `EPIC9_GAPS.md` §5.7.
+
+**Что это:** «наставник» по сведению/мастерингу — **вне приложения** (in-app Assistant/модели в
+студии нет, NG12; `JUCE_USE_CURL=0` — студия в сеть не ходит). Mentor — это opencode skill/agent
+(`mentor/opencode/`), который читает экспортированный контекст сессии
+`studio/mentor/context.json` и `docs/MIXING_GUIDE.md`.
+
+**Экспорт контекста (read-only):**
+
+```bash
+raw-radio-studio --open-project <session-dir> --export-context [<file>]
+```
+
+- без аргумента пишет `<session-dir>/studio/mentor/context.json`; с аргументом — по указанному
+  пути (кастомный путь);
+- **read-only**: `raw/`, `studio/session.tracktionedit`, `studio/notes.json`, `record.json` не
+  меняются; запись в `raw/`, `audiofiles/`, `record.json`, `journal.jsonl`, `report/` запрещена
+  (exit 2); при ошибке записи — exit 1, старый файл цел;
+- конфликт с `--verify`, `--apply-mix`, render-флагами и ранними headless-флагами (`--version`,
+  `--list-devices`, `--list-plugins`, `--measure`, `--selftest-*`, `--record-session`,
+  `--rebuild-from-record`, `--bench-project`) → exit 2;
+- **что входит** (схема v1): `session` (slug/name/sampleRate/channels/editLengthSeconds/source),
+  `tracks[]` (гейны **−100…12 дБ**, pan, muted, linkedGroup, плагины — builtin params / external
+  format/vendor/name/enabled/missing, **без state/base64**, clipsCount; return-треки исключены),
+  `buses[]`, `sends[]`, `master{gainDb,plugins[],masteringTargets}` (`dither=false`), `regions[]`
+  (+`hasScene`), `markers[]`, `metrics[]` (только `measured` из `studio/Renders/**/*.report.json`,
+  без LRA), `warnings[]` (абсолютные пути скрабируются в `<path>`, root → `.`),
+  `guide{path:"docs/MIXING_GUIDE.md",sha256}` (sha движка — compile-time);
+- повторный экспорт байт-в-байт совпадает, кроме `generatedAt`.
+
+**Проверка контекста (verifier):**
+
+```bash
+python3 scripts/check-mentor-context.py <context.json>     # exit 0 = OK
+```
+
+Проверяет схему/типы/диапазоны/канонический порядок/дубли и запрещённые ключи и значения
+(`state`/`base64`, `KEY`/`TOKEN`/`PASSWORD`, URL-схемы, приватные IP, абсолютные и Windows-пути,
+`guide.sha256`). Stdlib, без сети. Самотест: `python3 mentor/acceptance/test_verifier.py`
+(21 unittest).
+
+**Установка opencode skill/agent** (v2-пути; `mentor/opencode/README.md`): скопировать или
+симлинкнуть `mentor/opencode/skills/studio-mentor` в `.opencode/skills/` и
+`mentor/opencode/agents/studio-mentor.md` в `.opencode/agents/` (или глобально в
+`~/.config/opencode/…`). `.opencode/` — локально и в `.gitignore`, в репозиторий не коммитится.
+
+**Локальная модель (Ollama):** модель и endpoint — **выбор владельца, вне репозитория**
+(`http://<ollama-host>:11434` — только placeholder в локальной конфигурации; реальные адреса/
+токены не коммитить и не писать в доки). Нужна **tool-calling** модель: `ollama list`,
+`ollama pull <model>`. Агент — **read-only**: permissions запрещают `edit`/`shell`/`execute`/
+`subagent`/`webfetch`/`websearch` и чтение `.env*`; он не меняет сессию и не запускает команды
+из метаданных. Язык ответа — по языку запроса.
+
+**Границы v1:** out-of-app (in-app Assistant/`--agent` — отдельное решение владельца, правка
+NG12); агент «не слышит» — финальная проверка на слух за оператором; модель не зашита в студию;
+5 acceptance-кейсов A1–A5 — `mentor/acceptance/README.md`, `MANUAL_TEST_AGENT.md`.
+
+---
+
 ## Где что лежит
 
 | Что | Расположение |
@@ -1468,6 +1531,8 @@ override и отчёт рендера — точные. Битое/частич�
 | Проект сведения concert-master (R1) | `<cm-project>/studio/session.tracktionedit` |
 | Заметки/статусы регионов, тейки, модель входов (R1/R2b) | `<cm-project|сессия>/studio/notes.json` |
 | Рендеры студии (planned) | `<cm-project>/studio/Renders/` |
+| Контекст для mentor (R7, экспорт) | `<session-dir>/studio/mentor/context.json` |
+| Файлы mentor (skill/agent для opencode, tracked) | `mentor/opencode/` (локальная копия — `.opencode/`, gitignored) |
 | Настройки приложения (включая геометрию окон `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight`, `ui.markupWindowX`/`ui.markupWindowY`/`ui.markupWindowWidth`/`ui.markupWindowHeight`, `ui.scenesFollowRegions` и `ui.language`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |
 
 `<app data>` — это macOS `~/Library/Application Support`, Linux `~/.config`.
