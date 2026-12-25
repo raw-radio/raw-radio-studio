@@ -414,7 +414,15 @@
     X(Engine_TransferResultingRecipeEmpty) \
     X(Engine_TransferSourceChainEmpty) \
     X(Engine_TransferWarnBusNotDefined) \
-    X(Engine_TransferTrackOutside)
+    X(Engine_TransferTrackOutside) \
+    X(Engine_LoopNoRange) \
+    X(Engine_LoopRangeNotFinite) \
+    X(Engine_LoopRangeOutside) \
+    X(Engine_LoopWhileRecording) \
+    X(Engine_LoopInConcertTake) \
+    X(Engine_RecordLoopTooShort) \
+    X(Engine_RecordLoopPunchConflict) \
+    X(Engine_RecordRefused)
 
 #define RRS_UI_TEXT_KEYS(X) \
     RRS_ENGINE_TEXT_KEYS(X) \
