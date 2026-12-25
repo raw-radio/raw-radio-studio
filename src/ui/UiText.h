@@ -423,6 +423,13 @@
     X(Engine_RecordLoopTooShort) \
     X(Engine_RecordLoopPunchConflict) \
     X(Engine_RecordWhileLooping) \
+    X(Engine_PunchWhileRecording) \
+    X(Engine_PunchInConcertTake) \
+    X(Engine_PunchRangeRequired) \
+    X(Engine_PunchRangeTooShort) \
+    X(Engine_LoopWhilePunch) \
+    X(Engine_PunchBeforePunchOut) \
+    X(Engine_PunchLegacyUnsupported) \
     X(Engine_RecordRefused)
 
 #define RRS_UI_TEXT_KEYS(X) \
@@ -618,6 +625,11 @@
     X(Timeline_LoopStatusOn) \
     X(Timeline_LoopStatusOff) \
     X(Timeline_LoopStatusCleared) \
+    X(Timeline_LoopMenuPunchEnable) \
+    X(Timeline_LoopMenuPunchDisable) \
+    X(Timeline_LoopStatusPunchOn) \
+    X(Timeline_LoopStatusPunchOff) \
+    X(Timeline_LoopBandPunchTooltip) \
     X(Sidebar_Device) \
     X(Sidebar_Channels) \
     X(Sidebar_Status) \

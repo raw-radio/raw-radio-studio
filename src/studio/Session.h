@@ -1113,6 +1113,38 @@ namespace rrs
         bool setLoopEnabled (bool enabled, juce::String& error);
         bool isLoopEnabled() const;
 
+        //==============================================================================
+        // Punch in/out (Epic 8 phase 5c, E8-5c)
+        //
+        // Punch is Tracktion's `Edit::recordingPunchInOut` flag plus the EXISTING
+        // loop range as the window [in, out] — the engine has no separate punch
+        // range API (see the E8-5c.0 probe facts in `PunchPlan.h`). The flag
+        // lives in the Edit's TRANSPORT state (persists with the session, not
+        // undoable); `createOrOpenEdit` resets it on open (loop POINTS survive,
+        // the armed intent does not).
+        //
+        // Rules:
+        //   * mutual exclusion with loop playback: arming punch turns `looping`
+        //     off; `setLoopEnabled(true)` under armed punch is refused
+        //     ("Disarm punch in/out before turning loop playback on.");
+        //     `clearLoopRange` disarms punch too; `setLoopRange` may re-target
+        //     the window while punch is armed (outside a recording);
+        //   * the window must be a usable loop range at least
+        //     `punch::minWindowSeconds` (1.0 s) long to arm punch and to record;
+        //   * guards (arming/disarming): no session, recording / record pass,
+        //     A/B measurement, concert RECORDING session — same policy as loop;
+        //   * `record()` with punch armed refuses a missing/short window, the
+        //     cursor dead zone (`[loopEnd - 0.5, loopEnd + 0.1)`), a concert
+        //     recording session and the legacy/MIDI path — all BEFORE any
+        //     pass-state change; rewinds a cursor at/past `loopEnd + 0.1` to
+        //     `loopStart - 1.0`; pre-splits the armed tracks' existing clips at
+        //     the window edges and mutes the window piece in ONE undo step
+        //     "Punch in/out" WITHOUT transient pass mutes (the outer parts stay
+        //     audible); auto-stops the take once the transport reaches the
+        //     window end (R5, message-thread timer).
+        bool setPunchInOutEnabled (bool enabled, juce::String& error);
+        bool isPunchInOutEnabled() const;
+
         /** Diagnostically classifies an engine-side record refusal in the current
             state (the same canonical EN strings the engine emits: loop shorter
             than 2 s, loop+punch conflict, otherwise the generic refusal). Shown
@@ -3759,6 +3791,30 @@ namespace rrs
             NEW clips from the previous takes when the pass is captured). */
         juce::StringArray pendingTakeFiles;
 
+        // --- Epic 8 phase 5c: punch prep state (B2 auto-restore) ---
+        /** Clips the LAST `preparePunchTracks()` muted (only clips that were
+            audible before the prep — user mutes are never tracked). When the
+            pass ends WITHOUT a take fully covering the prep window (early stop
+            before audio, engine refusal after prep, manual/engine stop inside
+            the window) these mutes are restored — for a PARTIAL take only the
+            uncovered piece(s) are un-muted (the covered piece stays muted so
+            the take never duplicates the old audio). Ref-counted so the entries
+            stay valid across an undo. */
+        std::vector<tracktion::Clip::Ptr> punchPrepMutedClips;
+        /** Captured take spans of the current punch pass (R1: full coverage
+            requires a take spanning the whole prep window; a partial take
+            restores the uncovered tail/prefix). */
+        struct PunchTakeSpan
+        {
+            double start = 0.0;
+            double end = 0.0;
+        };
+
+        std::vector<PunchTakeSpan> punchPrepTakeSpans;
+        /** Effective muted window of the last prep (for the take-coverage check). */
+        looprange::LoopRange punchPrepWindow {};
+        bool punchPrepActive = false;
+
         void storeMonitoringStateInEdit();
         void loadMonitoringStateFromEdit();
         /** M6: older sessions have Tracktion's mute with no `rrsExplicitMute`.
@@ -3778,6 +3834,34 @@ namespace rrs
             `action` is the A/B refusal action ("change the loop range" / "change loop
             playback"). */
         bool rejectLoopStateMutation (const juce::String& action, juce::String& error);
+        /** Epic 8 phase 5c: shared guard for punch-flag mutations — refuses when
+            there is no edit, a take is rolling / a record pass is open, the
+            session is a concert RECORDING session, or an A/B measurement runs.
+            Sets `error` + `lastError` and returns true when refused. */
+        bool rejectPunchStateMutation (const juce::String& action, juce::String& error);
+        /** Epic 8 phase 5c: pre-roll clip preparation for a punch roll — splits
+            the armed model tracks' clips (ALL clips containing a split time, B3)
+            at the effective window edges and mutes the window piece in one undo
+            transaction "Punch in/out" (one save, strictly before the roll).
+            Only unmuted clips are touched; a no-op plan opens no transaction and
+            saves nothing. `window` is the effective window
+            (`punch::effectivePunchWindow`, B1). */
+        void preparePunchTracks (looprange::LoopRange window);
+        /** Epic 8 phase 5c (B2/R1): ends the punch prep after the pass.
+            `keepMutes` true (a captured take FULLY covers the prep window): the
+            prep mutes stay. False: restores ONLY the mutes the prep placed —
+            whole clips when no take overlaps, or the uncovered piece(s) when a
+            partial take overlaps (the clip is split at the take edges; the
+            covered piece stays muted). Runs in an explicit "Punch in/out" undo
+            transaction and saves once when anything changed. */
+        void finishPunchPrep (bool keepMutes);
+        /** Timer hook (10 Hz, message thread): stops the transport when a punch
+            roll reaches the window end (R5). Idempotent. */
+        void pollPunchRecording();
+        /** Epic 8 phase 5c: clamps a live-take geometry to the punch window
+            (`[max(punchIn, loopStart), min(head, loopEnd)]`) — shared by
+            `getActiveTake()` and `getLiveRecordingClip()`. */
+        void clampLiveTakeToPunchWindow (double& startSeconds, double& endSeconds) const;
         /** Installs the STUDIO take namer (`<session>_<track>_take<N>.wav`). The
             concert namer overrides it while a concert session is active and it is
             restored when the concert session ends. */

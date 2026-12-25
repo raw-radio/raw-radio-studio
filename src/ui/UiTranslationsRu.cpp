@@ -423,6 +423,13 @@ namespace rrs::detail
             case TextKey::Engine_RecordLoopTooShort: return "Для записи в loop-режиме длина петли должна быть больше 2 секунд.";
             case TextKey::Engine_RecordLoopPunchConflict: return "Записывать можно либо в loop-режиме, либо в режиме punch in/out, но не одновременно!";
             case TextKey::Engine_RecordWhileLooping: return "Остановите воспроизведение по кругу перед записью. Запись в loop-режиме пока недоступна.";
+            case TextKey::Engine_PunchWhileRecording: return "Нельзя менять punch in/out во время записи. Сначала остановите дубль.";
+            case TextKey::Engine_PunchInConcertTake: return "Punch in/out недоступен в концертной сессии записи.";
+            case TextKey::Engine_PunchRangeRequired: return "Сначала задайте диапазон punch in/out.";
+            case TextKey::Engine_PunchRangeTooShort: return "Диапазон punch in/out должен быть не короче 1 секунды.";
+            case TextKey::Engine_LoopWhilePunch: return "Сначала снимите punch in/out, чтобы включить воспроизведение по кругу.";
+            case TextKey::Engine_PunchBeforePunchOut: return "Переместите курсор раньше точки выхода punch-out.";
+            case TextKey::Engine_PunchLegacyUnsupported: return "Punch in/out доступен только для аудиодорожек входа (не MIDI/legacy).";
             case TextKey::Engine_RecordRefused: return "Аудиодвижок отказался начать запись.";
             case TextKey::Common_Ok: return "ОК";
             case TextKey::Common_Cancel: return "Отмена";
@@ -615,6 +622,11 @@ namespace rrs::detail
             case TextKey::Timeline_LoopStatusOn: return "Воспроизведение по кругу включено.";
             case TextKey::Timeline_LoopStatusOff: return "Воспроизведение по кругу выключено.";
             case TextKey::Timeline_LoopStatusCleared: return "Loop-диапазон убран.";
+            case TextKey::Timeline_LoopMenuPunchEnable: return "Включить punch in/out";
+            case TextKey::Timeline_LoopMenuPunchDisable: return "Выключить punch in/out";
+            case TextKey::Timeline_LoopStatusPunchOn: return "Punch in/out включён.";
+            case TextKey::Timeline_LoopStatusPunchOff: return "Punch in/out выключен.";
+            case TextKey::Timeline_LoopBandPunchTooltip: return "Punch in/out включён: запись врежет диапазон loop.";
             case TextKey::Sidebar_Device: return "Устройство";
             case TextKey::Sidebar_Channels: return "Каналы";
             case TextKey::Sidebar_Status: return "Статус";
@@ -1445,6 +1457,7 @@ namespace rrs::detail
                 { "change mastering targets", "изменить цели мастеринга" },
                 { "change the loop range", "изменить loop-диапазон" },
                 { "change loop playback", "изменить воспроизведение по кругу" },
+                { "change punch in/out", "изменить punch in/out" },
                 { "change the master gain", "изменить усиление мастера" },
                 { "change the master mute", "изменить заглушение мастера" },
                 { "change the master pan", "изменить панораму мастера" },

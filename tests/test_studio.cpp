@@ -75,6 +75,7 @@
 #include "ui/TimeGridSnap.h"
 #include "ui/TimelineRulerControls.h"
 #include "studio/LoopRangeMath.h"
+#include "studio/PunchPlan.h"
 #include "ui/TimelineLoopBand.h"
 #include "ui/InputMeterPairs.h"
 #include "ui/MeterPanelSource.h"
@@ -21094,4 +21095,364 @@ TEST_CASE ("loop band: right-click menu state hides with nothing to act on")
     CHECK (both.visible);
     CHECK (both.toggleEnabled);
     CHECK (both.clearEnabled);
+}
+
+//==============================================================================
+// Epic 8 phase 5c (E8-5c): punch-in/out plan and predicates (pure).
+TEST_CASE ("punch plan: splits at in/out and mutes only the window")
+{
+    using namespace rrs;
+    using namespace rrs::punch;
+
+    const looprange::LoopRange window { 2.0, 5.0 };
+
+    // One clip spanning both edges: split at 2.0 and 5.0, the clip is muted.
+    auto plan = planPunchWindow ({ { 0, 0.0, 8.0 } }, window, 0.001);
+    REQUIRE (plan.splitTimes.size() == 2);
+    CHECK (plan.splitTimes[0] == doctest::Approx (2.0));
+    CHECK (plan.splitTimes[1] == doctest::Approx (5.0));
+    CHECK (plan.muteClipIndices == std::vector<int> { 0 });
+
+    // A clip entirely inside the window: no split, muted as-is.
+    plan = planPunchWindow ({ { 3, 2.2, 4.8 } }, window, 0.001);
+    CHECK (plan.splitTimes.empty());
+    CHECK (plan.muteClipIndices == std::vector<int> { 3 });
+
+    // A clip straddling only the in edge / only the out edge: one split each.
+    plan = planPunchWindow ({ { 0, 1.0, 3.5 } }, window, 0.001);
+    REQUIRE (plan.splitTimes.size() == 1);
+    CHECK (plan.splitTimes[0] == doctest::Approx (2.0));
+    CHECK (plan.muteClipIndices == std::vector<int> { 0 });
+
+    plan = planPunchWindow ({ { 0, 4.0, 7.0 } }, window, 0.001);
+    REQUIRE (plan.splitTimes.size() == 1);
+    CHECK (plan.splitTimes[0] == doctest::Approx (5.0));
+    CHECK (plan.muteClipIndices == std::vector<int> { 0 });
+
+    // Two clips: split times are sorted/unique, indices follow the input order
+    // (each overlapping clip is listed once).
+    plan = planPunchWindow ({ { 5, 0.0, 2.5 }, { 2, 4.5, 8.0 } }, window, 0.001);
+    REQUIRE (plan.splitTimes.size() == 2);
+    CHECK (plan.splitTimes[0] == doctest::Approx (2.0));
+    CHECK (plan.splitTimes[1] == doctest::Approx (5.0));
+    CHECK (plan.muteClipIndices == std::vector<int> { 5, 2 });
+
+    // Unusable window / non-finite clip data: empty plan, no crash.
+    CHECK (planPunchWindow ({ { 0, 0.0, 8.0 } }, {}, 0.001).splitTimes.empty());
+    CHECK (planPunchWindow ({ { 0, 0.0, 8.0 } }, {}, 0.001).muteClipIndices.empty());
+    CHECK (planPunchWindow ({ { 0, 0.0, 8.0 } },
+                            { std::numeric_limits<double>::quiet_NaN(), 5.0 }, 0.001)
+               .muteClipIndices.empty());
+    CHECK (planPunchWindow ({ { 0, std::numeric_limits<double>::quiet_NaN(), 8.0 } },
+                            window, 0.001)
+               .splitTimes.empty());
+
+    // Reversed window input is ordered before planning.
+    plan = planPunchWindow ({ { 0, 0.0, 8.0 } }, { 5.0, 2.0 }, 0.001);
+    REQUIRE (plan.splitTimes.size() == 2);
+    CHECK (plan.splitTimes[0] == doctest::Approx (2.0));
+    CHECK (plan.splitTimes[1] == doctest::Approx (5.0));
+}
+
+TEST_CASE ("punch plan: clips outside or touching boundaries are untouched")
+{
+    using namespace rrs;
+    using namespace rrs::punch;
+
+    const looprange::LoopRange window { 2.0, 5.0 };
+
+    // Clip ending exactly at the window start / starting at the window end:
+    // touching is not overlapping (strict comparison, same as the engine).
+    auto plan = planPunchWindow ({ { 0, 0.0, 2.0 } }, window, 0.001);
+    CHECK (plan.splitTimes.empty());
+    CHECK (plan.muteClipIndices.empty());
+
+    plan = planPunchWindow ({ { 1, 5.0, 8.0 } }, window, 0.001);
+    CHECK (plan.splitTimes.empty());
+    CHECK (plan.muteClipIndices.empty());
+
+    // Clips entirely before/after the window.
+    plan = planPunchWindow ({ { 0, 0.0, 1.0 }, { 1, 6.0, 9.0 } }, window, 0.001);
+    CHECK (plan.splitTimes.empty());
+    CHECK (plan.muteClipIndices.empty());
+
+    // A clip whose edges are exactly the window edges: muted, no split.
+    plan = planPunchWindow ({ { 2, 2.0, 5.0 } }, window, 0.001);
+    CHECK (plan.splitTimes.empty());
+    CHECK (plan.muteClipIndices == std::vector<int> { 2 });
+
+    // A split that would leave a piece shorter than minClipSeconds is skipped
+    // (the overlapping clip is muted whole instead of splitting a sliver off).
+    plan = planPunchWindow ({ { 0, 0.0, 2.005 } }, window, 0.01);
+    CHECK (plan.splitTimes.empty());
+    CHECK (plan.muteClipIndices == std::vector<int> { 0 });
+
+    plan = planPunchWindow ({ { 0, 0.0, 2.05 } }, window, 0.01);
+    REQUIRE (plan.splitTimes.size() == 1);
+    CHECK (plan.splitTimes[0] == doctest::Approx (2.0));
+
+    plan = planPunchWindow ({ { 0, 4.995, 8.0 } }, window, 0.01);
+    CHECK (plan.splitTimes.empty());
+    CHECK (plan.muteClipIndices == std::vector<int> { 0 });
+
+    // Zero/negative-length clips are ignored.
+    plan = planPunchWindow ({ { 0, 3.0, 3.0 }, { 1, 4.0, 3.0 } }, window, 0.001);
+    CHECK (plan.splitTimes.empty());
+    CHECK (plan.muteClipIndices.empty());
+
+    // Overlap predicate itself: strict at both boundaries.
+    CHECK (clipOverlapsWindow ({ 0, 0.0, 8.0 }, window));
+    CHECK_FALSE (clipOverlapsWindow ({ 0, 0.0, 2.0 }, window));
+    CHECK_FALSE (clipOverlapsWindow ({ 0, 5.0, 8.0 }, window));
+    CHECK (clipOverlapsWindow ({ 0, 1.999, 2.0 }, window) == false);
+    CHECK (clipOverlapsWindow ({ 0, 1.9, 2.001 }, window));
+}
+
+TEST_CASE ("punch plan: min window and dead zone predicates")
+{
+    using namespace rrs;
+    using namespace rrs::punch;
+
+    CHECK (minWindowSeconds == doctest::Approx (1.0));
+    CHECK (engineDeadZoneSeconds == doctest::Approx (0.5));
+    CHECK (engineRewindSeconds == doctest::Approx (1.0));
+    CHECK (engineRewindThresholdSeconds == doctest::Approx (0.1));
+
+    // Window usability: loop-range usable AND >= 1.0 s by default.
+    CHECK (punchWindowUsable ({ 2.0, 3.0 }));
+    CHECK (punchWindowUsable ({ 2.0, 5.0 }));
+    CHECK_FALSE (punchWindowUsable ({ 2.0, 2.99 }));
+    CHECK_FALSE (punchWindowUsable ({ 2.0, 2.5 }));       // loop-usable, punch too short
+    CHECK (punchWindowUsable ({ 2.0, 2.5 }, 0.5));        // explicit shorter minimum
+    CHECK_FALSE (punchWindowUsable ({}));
+    CHECK_FALSE (punchWindowUsable ({ 5.0, 2.0 }));
+    CHECK_FALSE (punchWindowUsable (
+        { 2.0, 2.0 + std::numeric_limits<double>::quiet_NaN() }));
+
+    const looprange::LoopRange win { 2.0, 5.0 };
+
+    // Dead zone = [loopEnd - 0.5, loopEnd + 0.1); before it = record as-is.
+    CHECK (punchCursorZone (0.0, win) == CursorZone::beforeWindow);
+    CHECK (punchCursorZone (2.0, win) == CursorZone::beforeWindow);
+    CHECK (punchCursorZone (3.0, win) == CursorZone::beforeWindow);
+    CHECK (punchCursorZone (4.49, win) == CursorZone::beforeWindow);
+    CHECK (punchCursorZone (4.5, win) == CursorZone::deadZone);
+    CHECK (punchDeadZone (4.5, win));
+    CHECK (punchDeadZone (4.6, win));
+    CHECK (punchDeadZone (5.0, win));
+    CHECK (punchDeadZone (5.05, win));
+    CHECK (punchDeadZone (5.0999, win));
+    CHECK_FALSE (punchDeadZone (5.1, win));
+    CHECK (punchCursorZone (5.1, win) == CursorZone::rewind);
+    CHECK (punchCursorZone (6.0, win) == CursorZone::rewind);
+
+    // Resolved start: cursor kept before the dead zone; rewind to loopStart - 1.0
+    // at/past loopEnd + 0.1; clamped at 0; non-finite sanitised.
+    CHECK (punchResolvedStart (0.0, win) == doctest::Approx (0.0));
+    CHECK (punchResolvedStart (3.0, win) == doctest::Approx (3.0));
+    CHECK (punchResolvedStart (4.4, win) == doctest::Approx (4.4));
+    CHECK (punchResolvedStart (5.1, win) == doctest::Approx (1.0));
+    CHECK (punchResolvedStart (6.0, win) == doctest::Approx (1.0));
+    CHECK (punchResolvedStart (0.0, win, true) == doctest::Approx (1.0));
+    CHECK (punchResolvedStart (6.0, { 0.5, 3.0 }) == doctest::Approx (0.0));
+    CHECK (punchResolvedStart (std::numeric_limits<double>::quiet_NaN(), win)
+           == doctest::Approx (0.0));
+
+    // Auto-stop: only an armed punch roll that is recording and has reached
+    // the window end; never while rendering / count-in / without a range.
+    CHECK_FALSE (shouldAutoStopPunchRecording (false, true, false, 6.0, win));
+    CHECK_FALSE (shouldAutoStopPunchRecording (true, false, false, 6.0, win));
+    CHECK_FALSE (shouldAutoStopPunchRecording (true, true, true, 6.0, win));
+    CHECK_FALSE (shouldAutoStopPunchRecording (true, true, false, 4.9, win));
+    CHECK_FALSE (shouldAutoStopPunchRecording (true, true, false, -0.75, win));
+    CHECK_FALSE (shouldAutoStopPunchRecording (true, true, false, 5.0 - 0.01, win));
+    CHECK (shouldAutoStopPunchRecording (true, true, false, 5.0, win));
+    CHECK (shouldAutoStopPunchRecording (true, true, false, 5.2, win));
+    CHECK (shouldAutoStopPunchRecording (true, true, false, 5.0 - 1.0e-7, win));
+    CHECK_FALSE (shouldAutoStopPunchRecording (true, true, false, 5.0, {}));
+}
+
+//==============================================================================
+// Epic 8 phase 5c (E8-5c): loop-band menu punch item (pure state).
+TEST_CASE ("punch menu: band loop-menu punch item and loop exclusion")
+{
+    using namespace rrs;
+    using namespace rrs::loopband;
+
+    // Nothing to act on: no menu.
+    auto state = loopMenuState (false, false);
+    CHECK_FALSE (state.visible);
+    CHECK_FALSE (state.toggleEnabled);
+    CHECK_FALSE (state.clearEnabled);
+    CHECK_FALSE (state.punchArmed);
+    CHECK_FALSE (state.punchToggleEnabled);
+
+    // Usable punch window: loop toggle + arm punch + clear all enabled.
+    state = loopMenuState (true, false, false, true);
+    CHECK (state.visible);
+    CHECK (state.toggleEnabled);
+    CHECK (state.clearEnabled);
+    CHECK_FALSE (state.punchArmed);
+    CHECK (state.punchToggleEnabled);
+
+    // Range too short for punch (< 1 s): loop and clear stay enabled, arm disabled.
+    state = loopMenuState (true, false, false, false);
+    CHECK (state.visible);
+    CHECK (state.toggleEnabled);
+    CHECK (state.clearEnabled);
+    CHECK_FALSE (state.punchArmed);
+    CHECK_FALSE (state.punchToggleEnabled);
+
+    // Punch armed: disarm item enabled, loop toggle disabled, clear enabled.
+    state = loopMenuState (true, false, true, false);
+    CHECK (state.visible);
+    CHECK_FALSE (state.toggleEnabled);
+    CHECK (state.clearEnabled);
+    CHECK (state.punchArmed);
+    CHECK (state.punchToggleEnabled);
+
+    // Defensive: armed punch without a usable range is still disarm-able.
+    state = loopMenuState (false, false, true, false);
+    CHECK (state.visible);
+    CHECK_FALSE (state.toggleEnabled);
+    CHECK (state.clearEnabled);
+    CHECK (state.punchArmed);
+    CHECK (state.punchToggleEnabled);
+
+    // Caption rect: the full reduced band when wide enough, empty when narrow
+    // or hidden.
+    const juce::Rectangle<int> bounds (0, 0, 800, 28);
+    const timeline_view::Window window { 0.0, 10.0 };
+    const auto wide = layout ({ 1.0, 4.0 }, window, bounds);
+    REQUIRE (wide.visible);
+    CHECK (punchLabelRect (wide) == wide.band.reduced (2, 0));
+
+    const auto narrow = layout ({ 1.0, 1.2 }, window, bounds);
+    REQUIRE (narrow.visible);
+    CHECK (narrow.band.getWidth() < punchLabelMinWidth);
+    CHECK (punchLabelRect (narrow).isEmpty());
+    CHECK (punchLabelRect (Geometry {}).isEmpty());
+}
+
+//==============================================================================
+// Epic 8 phase 5c (E8-5c): punch in/out refusal messages and UI keys in both
+// languages (canonical EN + RU table).
+TEST_CASE ("punch: refusal messages have EN/RU catalog entries")
+{
+    using namespace rrs;
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+
+    CHECK (localizeEngineMessage ("Cannot change punch in/out while recording. Stop the take first.")
+           == uiText (TextKey::Engine_PunchWhileRecording, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Punch in/out is not available in a concert recording session.")
+           == uiText (TextKey::Engine_PunchInConcertTake, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Set a punch range first.")
+           == uiText (TextKey::Engine_PunchRangeRequired, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("The punch range must be at least 1 second long.")
+           == uiText (TextKey::Engine_PunchRangeTooShort, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Disarm punch in/out before turning loop playback on.")
+           == uiText (TextKey::Engine_LoopWhilePunch, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Move the cursor before the punch-out.")
+           == uiText (TextKey::Engine_PunchBeforePunchOut, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Punch in/out is only available for audio input tracks (not MIDI/legacy).")
+           == uiText (TextKey::Engine_PunchLegacyUnsupported, UiLanguage::Ru));
+
+    // The A/B action phrase is in the RU argument dictionary.
+    const auto abPunch = localizeEngineMessage (
+        "Cannot change punch in/out while an A/B measurement is running.");
+    CHECK (containsCyrillic (abPunch));
+    CHECK (abPunch.contains ("punch in/out"));
+
+    // Every EN text is distinct from its RU translation (non-empty tables).
+    for (const auto key : { TextKey::Engine_PunchWhileRecording, TextKey::Engine_PunchInConcertTake,
+                            TextKey::Engine_PunchRangeRequired, TextKey::Engine_PunchRangeTooShort,
+                            TextKey::Engine_LoopWhilePunch, TextKey::Engine_PunchBeforePunchOut,
+                            TextKey::Engine_PunchLegacyUnsupported,
+                            TextKey::Timeline_LoopMenuPunchEnable,
+                            TextKey::Timeline_LoopMenuPunchDisable,
+                            TextKey::Timeline_LoopStatusPunchOn,
+                            TextKey::Timeline_LoopStatusPunchOff,
+                            TextKey::Timeline_LoopBandPunchTooltip })
+    {
+        const auto en = uiText (key, UiLanguage::En);
+        CHECK (en.isNotEmpty());
+        CHECK (uiText (key, UiLanguage::Ru).isNotEmpty());
+        CHECK (uiText (key, UiLanguage::Ru) != en);
+    }
+}
+
+//==============================================================================
+// Epic 8 phase 5c review fixes: B1 effective window, B3 overlapping clips.
+TEST_CASE ("punch plan: effective window follows the cursor (B1) and overlapping clips all split (B3)")
+{
+    using namespace rrs;
+    using namespace rrs::punch;
+
+    const looprange::LoopRange window { 2.0, 5.0 };
+
+    // B1: effective muted window = [max(in, resolvedStart), out].
+    auto eff = effectivePunchWindow (0.0, window);        // pre-roll before in
+    CHECK (eff.start == doctest::Approx (2.0));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (1.0, window);             // before the window
+    CHECK (eff.start == doctest::Approx (2.0));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (3.0, window);             // inside the window -> partial
+    CHECK (eff.start == doctest::Approx (3.0));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (4.4, window);             // just before the dead zone
+    CHECK (eff.start == doctest::Approx (4.4));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (6.0, window);             // rewind -> loopStart - 1.0 -> in
+    CHECK (eff.start == doctest::Approx (2.0));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (5.1, window);             // exact rewind threshold
+    CHECK (eff.start == doctest::Approx (2.0));
+
+    // A dead-zone cursor is refused by the Session before the prep; the pure
+    // formula still clamps inside the window: the plan would mute only the
+    // piece [4.6, 5.0] (and the window end can never be exceeded).
+    eff = effectivePunchWindow (4.6, window);
+    CHECK (eff.start == doctest::Approx (4.6));
+    CHECK (eff.end == doctest::Approx (5.0));
+    CHECK (planPunchWindow ({ { 0, 0.0, 8.0 } }, eff, 0.001).muteClipIndices
+           == std::vector<int> { 0 });   // just the piece [4.6, 5.0]
+
+    // B3: two overlapping clips spanning the window — BOTH get per-clip split
+    // entries at both edges; both are muted, their outside pieces are not.
+    const std::vector<ClipSpan> overlapping { { 0, 0.0, 8.0 }, { 1, 0.5, 7.0 } };
+    const auto plan = planPunchWindow (overlapping, window, 0.001);
+
+    REQUIRE (plan.splitTimes.size() == 2);
+    CHECK (plan.splitTimes[0] == doctest::Approx (2.0));
+    CHECK (plan.splitTimes[1] == doctest::Approx (5.0));
+
+    REQUIRE (plan.splitPoints.size() == 4);
+    CHECK (plan.splitPoints[0].clipIndex == 0);
+    CHECK (plan.splitPoints[0].time == doctest::Approx (2.0));
+    CHECK (plan.splitPoints[1].clipIndex == 1);
+    CHECK (plan.splitPoints[1].time == doctest::Approx (2.0));
+    CHECK (plan.splitPoints[2].clipIndex == 0);
+    CHECK (plan.splitPoints[2].time == doctest::Approx (5.0));
+    CHECK (plan.splitPoints[3].clipIndex == 1);
+    CHECK (plan.splitPoints[3].time == doctest::Approx (5.0));
+
+    CHECK (plan.muteClipIndices == std::vector<int> { 0, 1 });
+
+    // A clip overlapping only part of the window still gets only its own edge
+    // split; the other clip keeps its own entry independently.
+    const auto partial = planPunchWindow ({ { 0, 0.0, 3.0 }, { 1, 4.0, 8.0 } }, window, 0.001);
+    REQUIRE (partial.splitPoints.size() == 2);
+    CHECK (partial.splitPoints[0].clipIndex == 0);
+    CHECK (partial.splitPoints[0].time == doctest::Approx (2.0));
+    CHECK (partial.splitPoints[1].clipIndex == 1);
+    CHECK (partial.splitPoints[1].time == doctest::Approx (5.0));
+    CHECK (partial.splitTimes == std::vector<double> { 2.0, 5.0 });
+    CHECK (partial.muteClipIndices == std::vector<int> { 0, 1 });
 }

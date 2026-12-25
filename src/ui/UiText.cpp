@@ -423,6 +423,13 @@ namespace rrs::detail
             case TextKey::Engine_RecordLoopTooShort: return "To record in loop mode, the length of loop must be greater than 2 seconds.";
             case TextKey::Engine_RecordLoopPunchConflict: return "Recording can be done in either loop mode or punch in/out mode, but not both at the same time!";
             case TextKey::Engine_RecordWhileLooping: return "Stop loop playback before recording. Loop recording is not available yet.";
+            case TextKey::Engine_PunchWhileRecording: return "Cannot change punch in/out while recording. Stop the take first.";
+            case TextKey::Engine_PunchInConcertTake: return "Punch in/out is not available in a concert recording session.";
+            case TextKey::Engine_PunchRangeRequired: return "Set a punch range first.";
+            case TextKey::Engine_PunchRangeTooShort: return "The punch range must be at least 1 second long.";
+            case TextKey::Engine_LoopWhilePunch: return "Disarm punch in/out before turning loop playback on.";
+            case TextKey::Engine_PunchBeforePunchOut: return "Move the cursor before the punch-out.";
+            case TextKey::Engine_PunchLegacyUnsupported: return "Punch in/out is only available for audio input tracks (not MIDI/legacy).";
             case TextKey::Engine_RecordRefused: return "The audio engine refused to start recording.";
             case TextKey::Common_Ok: return "OK";
             case TextKey::Common_Cancel: return "Cancel";
@@ -615,6 +622,11 @@ namespace rrs::detail
             case TextKey::Timeline_LoopStatusOn: return "Loop playback on.";
             case TextKey::Timeline_LoopStatusOff: return "Loop playback off.";
             case TextKey::Timeline_LoopStatusCleared: return "Loop range cleared.";
+            case TextKey::Timeline_LoopMenuPunchEnable: return "Arm punch in/out";
+            case TextKey::Timeline_LoopMenuPunchDisable: return "Disarm punch in/out";
+            case TextKey::Timeline_LoopStatusPunchOn: return "Punch in/out armed.";
+            case TextKey::Timeline_LoopStatusPunchOff: return "Punch in/out disarmed.";
+            case TextKey::Timeline_LoopBandPunchTooltip: return "Punch in/out armed: Record punches the loop range.";
             case TextKey::Sidebar_Device: return "Device";
             case TextKey::Sidebar_Channels: return "Channels";
             case TextKey::Sidebar_Status: return "Status";
