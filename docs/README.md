@@ -118,8 +118,9 @@ licensing/corresponding-source section).
   `338ca03`** (R7-1 `context.json` export, R7-2 `mentor/opencode/` skill + read-only agent, R7-3
   verifier `scripts/check-mentor-context.py` + 5 acceptance cases; FR-MM-16 partial; manual run
   with a real model pending — `MANUAL_TEST_AGENT.md`; in-app Assistant — separate owner decision,
-  NG12; §5.7); **new dmg install 2026-12-24 (0.1.3, build `a1dbdf4`/code `a922bbe`)** —
-  installed, awaiting owner acceptance;
+  NG12; §5.7); **new dmg install 2026-12-25 (0.1.4, build `aed06c0`/tag `v0.1.4-alpha`; dmg
+  `c42ec699…`, binary `b90c55e0…`, contains E8-3/4/5a/5b/5c + R7)** — installed, awaiting owner
+  acceptance; previous install 2026-12-24 (0.1.3, build `a1dbdf4`/code `a922bbe`) — history;
   **stage R1 (read-only concert-master session import)
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
