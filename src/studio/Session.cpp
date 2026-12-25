@@ -6,6 +6,7 @@
 #include "PluginSettingsTransfer.h"
 #include "Session.h"
 #include "ConcertGuards.h"
+#include "PunchPlan.h"
 
 #include "BuiltinEffects.h"
 #include "MixRecipe.h"
@@ -10175,13 +10176,20 @@ namespace rrs
         auto& transport = edit->getTransport();
         const auto before = getLoopRange();
         const bool wasLooping = (bool) transport.looping;
+        const bool wasPunch = (bool) edit->recordingPunchInOut;
 
         transport.setLoopRange (te::TimeRange::between (te::TimePosition(), te::TimePosition()));
 
         if (wasLooping)
             transport.looping = false;
 
-        if (wasLooping || std::abs (before.start) > 1.0e-9 || std::abs (before.end) > 1.0e-9)
+        // Epic 8 phase 5c: the punch window IS the loop range — clearing the
+        // range disarms punch with it (R2).
+        if (wasPunch)
+            edit->recordingPunchInOut = false;
+
+        if (wasLooping || wasPunch
+            || std::abs (before.start) > 1.0e-9 || std::abs (before.end) > 1.0e-9)
             edit->markAsChanged();
 
         clearLastError();
@@ -10221,6 +10229,13 @@ namespace rrs
             return false;
         }
 
+        // Epic 8 phase 5c: loop playback and punch are mutually exclusive (R2).
+        if (enabled && isPunchInOutEnabled())
+        {
+            error = lastError = "Disarm punch in/out before turning loop playback on.";
+            return false;
+        }
+
         auto& transport = edit->getTransport();
 
         if ((bool) transport.looping != enabled)
@@ -10239,6 +10254,88 @@ namespace rrs
     bool Session::isLoopEnabled() const
     {
         return edit != nullptr && (bool) edit->getTransport().looping;
+    }
+
+    bool Session::rejectPunchStateMutation (const juce::String& action, juce::String& error)
+    {
+        if (rejectAbMeasurementMutation (action, &error))
+            return true;
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return true;
+        }
+
+        if (isRecording() || recordPassActive || modelTakeActive)
+        {
+            error = lastError = "Cannot change punch in/out while recording. Stop the take first.";
+            return true;
+        }
+
+        if (isConcertRecordingSession())
+        {
+            error = lastError = "Punch in/out is not available in a concert recording session.";
+            return true;
+        }
+
+        return false;
+    }
+
+    bool Session::setPunchInOutEnabled (bool enabled, juce::String& error)
+    {
+        error.clear();
+
+        if (rejectPunchStateMutation ("change punch in/out", error))
+            return false;
+
+        if (enabled)
+        {
+            if (! hasLoopRange())
+            {
+                error = lastError = "Set a punch range first.";
+                return false;
+            }
+
+            // R3: minimum punch window 1.0 s (the engine's own punch-out threshold
+            // is 0.5 s — see `punch::minWindowSeconds`).
+            if (! punch::punchWindowUsable (getLoopRange(), punch::minWindowSeconds))
+            {
+                error = lastError = "The punch range must be at least 1 second long.";
+                return false;
+            }
+        }
+
+        auto& transport = edit->getTransport();
+        bool changed = false;
+
+        // R2: arming punch turns loop playback off (mutual exclusion).
+        if (enabled && (bool) transport.looping)
+        {
+            transport.looping = false;
+            changed = true;
+        }
+
+        if ((bool) edit->recordingPunchInOut != enabled)
+        {
+            // The flag lives in the Edit's TRANSPORT state (CachedValue with
+            // `um=nullptr`, like the loop points): mark the Edit dirty ourselves
+            // so autosave/save see it; no undo step.
+            edit->recordingPunchInOut = enabled;
+            changed = true;
+        }
+
+        if (changed)
+            edit->markAsChanged();
+
+        clearLastError();
+        notifyChanged();
+        return true;
+    }
+
+    bool Session::isPunchInOutEnabled() const
+    {
+        return edit != nullptr && (bool) edit->recordingPunchInOut;
     }
 
     juce::String Session::describeEngineRecordRefusal() const
@@ -10495,10 +10592,25 @@ namespace rrs
             // on the real clip at stop (and it already falls back to the transport
             // start when there is no punch range), so the synthetic take and the
             // eventual real clip share their left edge.
-            const auto start = instance->getPunchInTime (track->itemID);
+            auto startSeconds = instance->getPunchInTime (track->itemID).inSeconds();
+            auto endSeconds = getPositionSeconds();
 
-            info.startSeconds = juce::jmax (0.0, start.inSeconds());
-            info.endSeconds = juce::jmax (info.startSeconds, getPositionSeconds());
+            // Epic 8 phase 5c: with punch armed the engine's punch-in time is
+            // `loopStart - 0.5` (the pre-roll) while the real clip is cut to
+            // `[loopStart, loopEnd]` — show the same geometry live.
+            if (isPunchInOutEnabled())
+            {
+                const auto range = getLoopRange();
+
+                if (looprange::isUsable (range))
+                {
+                    startSeconds = juce::jmax (startSeconds, range.start);
+                    endSeconds = juce::jmin (endSeconds, range.end);
+                }
+            }
+
+            info.startSeconds = juce::jmax (0.0, startSeconds);
+            info.endSeconds = juce::jmax (info.startSeconds, endSeconds);
             info.lengthSeconds = info.endSeconds - info.startSeconds;
             info.offsetSeconds = 0.0;
 
@@ -11563,6 +11675,42 @@ namespace rrs
             return false;
         }
 
+        // Epic 8 phase 5c (punch-in/out): every refusal happens BEFORE any
+        // pass-state change (mutes / monitor gate / automation / model flag /
+        // `preparePunchTracks`). The loop guard above runs first (5b).
+        if (isPunchInOutEnabled())
+        {
+            if (isConcertRecordingSession())
+            {
+                lastError = "Punch in/out is not available in a concert recording session.";
+                dbg ("record: punch refused (concert recording)");
+                return false;
+            }
+
+            if (! hasLoopRange())
+            {
+                lastError = "Set a punch range first.";
+                dbg ("record: punch refused (no range)");
+                return false;
+            }
+
+            const auto range = getLoopRange();
+
+            if (! punch::punchWindowUsable (range, punch::minWindowSeconds))
+            {
+                lastError = "The punch range must be at least 1 second long.";
+                dbg ("record: punch refused (window too short)");
+                return false;
+            }
+
+            if (punch::punchDeadZone (getPositionSeconds(), range))
+            {
+                lastError = "Move the cursor before the punch-out.";
+                dbg ("record: punch refused (cursor in the dead zone)");
+                return false;
+            }
+        }
+
         // A concert session records exactly one take: cm appends further takes to
         // the same WAV (FR-CLP-02), which the studio does not implement yet - and
         // Tracktion would truncate the existing take. Refuse instead of destroying
@@ -11682,11 +11830,41 @@ namespace rrs
         }
 
         if (concertRecorder == nullptr && modelArmed)
+        {
+            // Epic 8 phase 5c: punch is audio/model only. An armed MIDI/instrument
+            // track records on the legacy engine path (probe P10: the engine would
+            // punch the MIDI clip but there is no take stack / split+mute prep) —
+            // refuse before any pass-state change.
+            if (isPunchInOutEnabled())
+            {
+                bool anyArmedMidi = false;
+
+                for (int index = 0; index < getNumAudioTracks(); ++index)
+                    if (auto* track = getTrack (index))
+                        if (isMidiTrack (*track) && isTrackArmed (index))
+                            anyArmedMidi = true;
+
+                if (anyArmedMidi)
+                {
+                    lastError = "Punch in/out is only available for audio input tracks (not MIDI/legacy).";
+                    dbg ("record: punch refused (armed MIDI track)");
+                    return false;
+                }
+            }
+
             return startModelTake();
+        }
 
         if (! isAnyTrackArmed())
         {
             lastError = "Arm a track before recording.";
+            return false;
+        }
+
+        if (isPunchInOutEnabled())
+        {
+            lastError = "Punch in/out is only available for audio input tracks (not MIDI/legacy).";
+            dbg ("record: punch refused (legacy path)");
             return false;
         }
 
@@ -24600,11 +24778,34 @@ namespace rrs
 
         pendingTakeFiles.clear();
 
+        // Epic 8 phase 5c: punch prep BEFORE the roll — split the armed tracks'
+        // existing clips at the window edges and mute the window piece (one undo
+        // step "Punch in/out", one save), then resolve the cursor: a cursor
+        // at/past loopEnd + 0.1 rewinds to loopStart - 1.0 (the engine's own
+        // rewind, done deterministically here). The dead zone was already
+        // refused in `record()`.
+        if (isPunchInOutEnabled())
+        {
+            preparePunchTracks();
+
+            const auto range = getLoopRange();
+            const auto cursor = getPositionSeconds();
+            const auto resolved = punch::punchResolvedStart (cursor, range);
+
+            if (std::abs (resolved - cursor) > 1.0e-6)
+                setPositionSeconds (resolved);
+        }
+
         // Owner's monitor gate: the studio must not soft-monitor the inputs it is
         // recording (the performer hears himself through the desk). The recorded
         // file is unaffected - the gate only touches virtual monitor busses.
         beginMonitorGate();
-        beginRecordPassMutes();
+
+        // Epic 8 phase 5c: a punch roll must NOT take the transient record-pass
+        // mutes — the material outside the window (the pre-split outer parts)
+        // stays audible; the window piece was muted by `preparePunchTracks()`.
+        if (! isPunchInOutEnabled())
+            beginRecordPassMutes();
 
         // LAST before the roll: device reloads (monitor mode / device-list rebuild)
         // reset the shared track-device properties, so the trim must be re-asserted
@@ -24667,6 +24868,147 @@ namespace rrs
 
         storeInputTrackModelInEdit();
         return true;
+    }
+
+    void Session::preparePunchTracks()
+    {
+        if (edit == nullptr || ! hasLoopRange())
+            return;
+
+        const auto window = getLoopRange();
+
+        std::vector<int> engineTracks;
+
+        for (auto& binding : inputTrackModel.getTracks())
+        {
+            if (! binding.armed || binding.engineItemID.isEmpty())
+                continue;
+
+            for (int index = 0; index < getNumAudioTracks(); ++index)
+                if (auto* track = getTrack (index))
+                    if (track->itemID.toString() == binding.engineItemID)
+                    {
+                        engineTracks.push_back (index);
+                        break;
+                    }
+        }
+
+        if (engineTracks.empty())
+            return;
+
+        // Plan first so a roll with nothing to split/mute does not open an empty
+        // undo transaction or save.
+        struct TrackPlan
+        {
+            int engineIndex = -1;
+            punch::Plan plan;
+        };
+
+        std::vector<TrackPlan> plans;
+
+        for (const int engineIndex : engineTracks)
+        {
+            const auto clips = getClips (engineIndex);
+            std::vector<punch::ClipSpan> spans;
+
+            for (const auto& clip : clips)
+                spans.push_back ({ clip.clipIndex, clip.startSeconds, clip.endSeconds });
+
+            auto plan = punch::planPunchWindow (spans, window, minClipSeconds);
+
+            if (! plan.splitTimes.empty() || ! plan.muteClipIndices.empty())
+                plans.push_back ({ engineIndex, std::move (plan) });
+        }
+
+        if (plans.empty())
+            return;
+
+        edit->getUndoManager().beginNewTransaction ("Punch in/out");
+
+        for (const auto& trackPlan : plans)
+        {
+            auto* engineTrack = getTrack (trackPlan.engineIndex);
+
+            if (engineTrack == nullptr)
+                continue;
+
+            // Split at the window edges with the same mechanic as `splitClip`:
+            // a copy at the original position, then trim both sides to `t`.
+            for (const double t : trackPlan.plan.splitTimes)
+            {
+                te::Clip::Ptr target;
+
+                for (auto* clip : engineTrack->getClips())
+                {
+                    if (clip == nullptr)
+                        continue;
+
+                    const auto pos = clip->getPosition();
+                    const auto start = pos.time.getStart().inSeconds();
+                    const auto end = pos.time.getEnd().inSeconds();
+
+                    if (t > start + minClipSeconds && t < end - minClipSeconds)
+                    {
+                        target = clip;
+                        break;
+                    }
+                }
+
+                if (target == nullptr)
+                    continue;
+
+                if (auto* copy = te::insertClipCopy (*engineTrack,
+                                                     te::ClipCopy::fromClip (*target)
+                                                         .withNewItemID (*edit)))
+                {
+                    copy->setStart (te::TimePosition::fromSeconds (t), true, false);
+                    target->setEnd (te::TimePosition::fromSeconds (t), true);
+                }
+            }
+
+            // Mute whatever now overlaps the open window (the middle piece(s)).
+            // Pieces that only touch a boundary are left audible — the same
+            // strict overlap rule the take capture uses.
+            for (auto* clip : engineTrack->getClips())
+            {
+                if (clip == nullptr || clip->isMuted())
+                    continue;
+
+                const auto pos = clip->getPosition();
+                const punch::ClipSpan span { 0, pos.time.getStart().inSeconds(),
+                                             pos.time.getEnd().inSeconds() };
+
+                if (punch::clipOverlapsWindow (span, window))
+                    clip->setMuted (true);
+            }
+        }
+
+        // One graph rebuild + one save, strictly BEFORE the roll (R6).
+        commitStructural();
+    }
+
+    void Session::pollPunchRecording()
+    {
+        if (edit == nullptr || ! isPunchInOutEnabled() || ! isRecording() || edit->isRendering())
+            return;
+
+        const auto range = getLoopRange();
+
+        if (! punch::punchWindowUsable (range, punch::minWindowSeconds))
+            return;
+
+        // The live playhead: the transport position CachedValue is refreshed by
+        // Tracktion's own timer and can lag a tick behind the audio.
+        auto position = getPositionSeconds();
+
+        if (auto* epc = edit->getTransport().getCurrentPlaybackContext())
+            position = epc->getUnloopedPosition().inSeconds();
+
+        if (! punch::shouldAutoStopPunchRecording (true, true, false, position, range))
+            return;
+
+        dbg ("punch: auto-stop at punch-out pos=" + juce::String (position, 3));
+        stop();
     }
 
     void Session::pollModelRecording()
@@ -25870,6 +26212,10 @@ namespace rrs
                      + " channelsActive=" + juce::String (audio.getNumActiveInputChannels()));
             }
         }
+
+        // Epic 8 phase 5c: stop a punch roll at the window end BEFORE the teardown
+        // below so the same tick can capture the take (no engine auto-stop).
+        pollPunchRecording();
 
         // R2b-2: capture the finished model-driven take (unique file, takes list,
         // duplicate tracks, non-destructive mute of earlier overlapping takes).

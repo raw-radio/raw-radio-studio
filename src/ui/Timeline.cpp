@@ -6,6 +6,7 @@
 
 #include "BrandColours.h"
 #include "BrandFonts.h"
+#include "studio/PunchPlan.h"
 #include "ui/UiText.h"
 
 #include <cmath>
@@ -24,6 +25,10 @@ namespace rrs
 
     namespace
     {
+        /** The armed-punch caption inside the band (all-caps technical token,
+            not localised — like `REC`). */
+        constexpr char punchBadgeText[] = "PUNCH";
+
         TextKey snapChipKey (bool enabled, double seconds) noexcept
         {
             if (! enabled)
@@ -189,7 +194,11 @@ namespace rrs
 
         const bool looping = session.isLoopEnabled();
         const bool hasRange = session.hasLoopRange();
-        const auto menuState = rrs::loopband::loopMenuState (hasRange, looping);
+        const bool punchArmed = session.isPunchInOutEnabled();
+        const bool punchUsable = rrs::punch::punchWindowUsable (session.getLoopRange(),
+                                                                rrs::punch::minWindowSeconds);
+        const auto menuState = rrs::loopband::loopMenuState (hasRange, looping, punchArmed,
+                                                              punchUsable);
 
         // Nothing to toggle or clear: do not show an empty menu.
         if (! menuState.visible)
@@ -200,6 +209,9 @@ namespace rrs
         menu.addItem (1, tr (looping ? TextKey::Timeline_LoopMenuDisable
                                      : TextKey::Timeline_LoopMenuEnable),
                       menuState.toggleEnabled);
+        menu.addItem (3, tr (menuState.punchArmed ? TextKey::Timeline_LoopMenuPunchDisable
+                                                  : TextKey::Timeline_LoopMenuPunchEnable),
+                      menuState.punchToggleEnabled);
         menu.addSeparator();
         menu.addItem (2, tr (TextKey::Timeline_LoopMenuClear), menuState.clearEnabled);
 
@@ -227,6 +239,18 @@ namespace rrs
                     if (self->session.setLoopEnabled (enable, error))
                         self->reportLoopStatus (tr (enable ? TextKey::Timeline_LoopStatusOn
                                                            : TextKey::Timeline_LoopStatusOff));
+                    else
+                        self->reportLoopError (error);
+
+                    self->repaint();
+                }
+                else if (result == 3)
+                {
+                    const bool enable = ! self->session.isPunchInOutEnabled();
+
+                    if (self->session.setPunchInOutEnabled (enable, error))
+                        self->reportLoopStatus (tr (enable ? TextKey::Timeline_LoopStatusPunchOn
+                                                           : TextKey::Timeline_LoopStatusPunchOff));
                     else
                         self->reportLoopError (error);
 
@@ -266,7 +290,8 @@ namespace rrs
         if (! rrs::loopband::isBandOwner (owner))
             return false;
 
-        setTooltip (tr (TextKey::Timeline_LoopBandTooltip));
+        setTooltip (tr (session.isPunchInOutEnabled() ? TextKey::Timeline_LoopBandPunchTooltip
+                                                      : TextKey::Timeline_LoopBandTooltip));
 
         switch (owner)
         {
@@ -871,12 +896,37 @@ namespace rrs
             if (geometry.visible)
             {
                 const bool active = session.isLoopEnabled();
+                const bool punchArmed = session.isPunchInOutEnabled();
 
-                g.setColour (brand::accent.withAlpha (active ? rrs::loopband::activeFillAlpha
-                                                             : rrs::loopband::fillAlpha));
+                g.setColour (brand::accent.withAlpha ((active || punchArmed)
+                                                          ? rrs::loopband::activeFillAlpha
+                                                          : rrs::loopband::fillAlpha));
                 g.fillRect (geometry.band);
 
-                if (active)
+                if (punchArmed)
+                {
+                    // Epic 8 phase 5c: armed punch — the active-strength fill plus
+                    // a 1 px error frame around the band and solid end posts (no
+                    // new colour tokens); a `PUNCH` caption when the band is wide
+                    // enough to read it.
+                    g.setColour (brand::error);
+                    g.drawRect (geometry.band, 1);
+                    g.fillRect (geometry.band.getX(), geometry.band.getY(), 1,
+                                geometry.band.getHeight());
+                    g.fillRect (geometry.band.getRight() - 1, geometry.band.getY(), 1,
+                                geometry.band.getHeight());
+
+                    const auto labelRect = rrs::loopband::punchLabelRect (geometry);
+
+                    if (! labelRect.isEmpty())
+                    {
+                        g.setColour (brand::error);
+                        g.setFont (brand::monoRegular (8.0f));
+                        g.drawText (juce::String (punchBadgeText), labelRect,
+                                    juce::Justification::centredLeft, false);
+                    }
+                }
+                else if (active)
                 {
                     g.setColour (brand::accent);
                     g.fillRect (juce::Rectangle<int> (

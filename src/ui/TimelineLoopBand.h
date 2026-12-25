@@ -214,19 +214,47 @@ namespace rrs::loopband
     }
 
     /** What the band's right-click menu offers for the current state:
-        hidden when neither a range nor loop playback exists (nothing to clear
-        or toggle), otherwise both the toggle and the clear item are enabled. */
+        hidden when neither a range nor loop playback nor armed punch exists
+        (nothing to act on), otherwise the loop toggle and clear items are
+        available. Epic 8 phase 5c (E8-5c): the punch item is enabled when a
+        punch can be armed (a usable window at least `minWindowSeconds` long)
+        or when punch is already armed (so it can always be disarmed); while
+        punch is armed the loop toggle is disabled (the two are mutually
+        exclusive — the Session refuses loop playback under armed punch). */
     struct LoopMenuState
     {
         bool visible = false;
         bool toggleEnabled = false;
         bool clearEnabled = false;
+        bool punchArmed = false;        ///< true -> "Disarm punch in/out", else "Arm ..."
+        bool punchToggleEnabled = false;
     };
 
-    inline LoopMenuState loopMenuState (bool hasLoopRange, bool looping) noexcept
+    inline LoopMenuState loopMenuState (bool hasLoopRange, bool looping,
+                                        bool punchArmed = false,
+                                        bool punchUsable = false) noexcept
     {
-        const bool available = hasLoopRange || looping;
-        return { available, available, available };
+        const bool available = hasLoopRange || looping || punchArmed;
+        return { available,
+                 available && ! punchArmed,
+                 available,
+                 punchArmed,
+                 available && (punchArmed || punchUsable) };
+    }
+
+    /** Minimum band width (px) that fits the `PUNCH` caption inside the 6 px
+        strip; narrower bands show the error frame only. */
+    inline constexpr int punchLabelMinWidth = 32;
+
+    /** The `PUNCH` caption rect inside the band when it is wide enough (empty
+        when the band is hidden or too narrow). Pure so the caption placement is
+        unit-tested together with the geometry. */
+    inline juce::Rectangle<int> punchLabelRect (const Geometry& geometry) noexcept
+    {
+        if (! geometry.visible || geometry.band.getWidth() < punchLabelMinWidth)
+            return {};
+
+        return geometry.band.reduced (2, 0);
     }
 
     struct GestureContext
