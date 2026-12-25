@@ -1366,6 +1366,9 @@ namespace rrs
         juce::String getUndoDescription() const;
         juce::String getRedoDescription() const;
 
+        /** Starts recording on the armed tracks. Refused while any guard holds
+            (A/B measurement, finalized concert take, loop playback active —
+            loop recording is deferred, decision A). */
         bool record();
         bool isAnyTrackArmed() const;
 
@@ -1393,6 +1396,12 @@ namespace rrs
         /** Test/diagnostic: number of `save()` invocations (M2 asserts a trim drag
             with persist=false does not write the edit). */
         int getSaveInvocationCountForTest() const noexcept      { return saveInvocationCount; }
+
+        /** Test/diagnostic: current record-pass serial (incremented only when a
+            take actually rolls) and whether pending take names are non-empty —
+            used by the E8-5b engine-refusal rollback tests. */
+        juce::int64 getRecordSerialForTest() const noexcept     { return recordSerial; }
+        bool hasPendingTakeFilesForTest() const noexcept        { return ! pendingTakeFiles.isEmpty(); }
 
         /** True when the current audio device actually carries the track's mapped
             input channel. RT-2: false means "channel not on the device" — no

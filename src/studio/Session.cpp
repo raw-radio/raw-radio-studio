@@ -10250,6 +10250,12 @@ namespace rrs
 
         // Same order and wording as Tracktion's `TransportControl::performRecord`:
         // the loop length is checked before the loop/punch conflict.
+        //
+        // NOTE (E8-5b): with `Session::record()` refusing while loop playback is
+        // active (decision A: loop recording deferred), these looping branches are
+        // no longer reachable through `record()`; they are kept as a defensive,
+        // engine-faithful diagnostic mirror (so `describeEngineRecordRefusal()`
+        // still reports what Tracktion itself would refuse for a given state).
         if ((bool) transport.looping)
         {
             if (transport.getLoopRange().getLength().inSeconds() < 2.0)
@@ -11545,6 +11551,17 @@ namespace rrs
             return false;
         if (edit == nullptr)
             return false;
+
+        // Epic 8 phase 5b (decision A): loop recording is deferred — v1 records
+        // with loop playback OFF (loop = playback, punch = recording). Refuse
+        // before ANY record-pass state is opened (mutes, gate, automation
+        // suspension, model flag), on both the model and the legacy path.
+        if (isLoopEnabled())
+        {
+            lastError = "Stop loop playback before recording. Loop recording is not available yet.";
+            dbg ("record: refused while loop playback is on");
+            return false;
+        }
 
         // A concert session records exactly one take: cm appends further takes to
         // the same WAV (FR-CLP-02), which the studio does not implement yet - and

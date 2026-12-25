@@ -44772,19 +44772,21 @@ namespace
     }
 }
 
-TEST_CASE ("record refused when engine rejects (short loop) rolls back gates")
+TEST_CASE ("record refused while loop playback is on rolls back gates (model)")
 {
-    RefusalRig rig ("record-refused-short-loop");
+    RefusalRig rig ("record-refused-loop-playback");
     REQUIRE (rig.prepare (/*useModel*/ true));
     auto& session = *rig.session;
 
     juce::String error;
-    REQUIRE (session.setLoopRange (0.0, 1.0, error));   // < 2 s: engine refuses loop recording
+    REQUIRE (session.setLoopRange (0.0, 1.0, error));   // short loop: guard still wins
     REQUIRE (session.setLoopEnabled (true, error));
 
     CHECK_FALSE (session.record());
     CHECK (session.getLastError()
-           == "To record in loop mode, the length of loop must be greater than 2 seconds.");
+           == "Stop loop playback before recording. Loop recording is not available yet.");
+    CHECK (rrs::localizeEngineMessage (session.getLastError(), rrs::UiLanguage::Ru)
+           == rrs::uiText (rrs::TextKey::Engine_RecordWhileLooping, rrs::UiLanguage::Ru));
 
     checkRefusedPassClean (rig, /*expectedClipCount*/ 1, /*expectedTakeCount*/ 0);
 
@@ -44802,7 +44804,7 @@ TEST_CASE ("record refused when engine rejects (short loop) rolls back gates")
     session.close();
 }
 
-TEST_CASE ("record refused when engine rejects (loop+punch) rolls back gates")
+TEST_CASE ("record refused while loop playback is on even with the punch flag (model)")
 {
     RefusalRig rig ("record-refused-loop-punch");
     REQUIRE (rig.prepare (/*useModel*/ true));
@@ -44811,11 +44813,11 @@ TEST_CASE ("record refused when engine rejects (loop+punch) rolls back gates")
     juce::String error;
     REQUIRE (session.setLoopRange (0.0, 3.0, error));   // long enough for the loop itself
     REQUIRE (session.setLoopEnabled (true, error));
-    session.getEdit()->recordingPunchInOut = true;      // punch flag + loop = engine refusal
+    session.getEdit()->recordingPunchInOut = true;      // punch flag + loop: still refused
 
     CHECK_FALSE (session.record());
     CHECK (session.getLastError()
-           == "Recording can be done in either loop mode or punch in/out mode, but not both at the same time!");
+           == "Stop loop playback before recording. Loop recording is not available yet.");
 
     checkRefusedPassClean (rig, /*expectedClipCount*/ 1, /*expectedTakeCount*/ 0);
 
@@ -44895,14 +44897,14 @@ namespace
     };
 }
 
-TEST_CASE ("record refused when engine rejects (legacy path) rolls back the record pass")
+TEST_CASE ("record refused while loop playback is on rolls back the record pass (legacy)")
 {
     LegacyMidiRig rig ("record-refused-legacy");
     REQUIRE (rig.prepare());
     auto& session = *rig.session;
 
     // A MIDI clip already on the armed track: the record pass mutes it and the
-    // refusal must unmute it again.
+    // guard refusal must leave it untouched.
     REQUIRE (session.createMidiClip (rig.midiTrack, 0.0, 1.0) >= 0);
     auto* track = session.getTrack (rig.midiTrack);
     REQUIRE (track != nullptr);
@@ -44911,14 +44913,16 @@ TEST_CASE ("record refused when engine rejects (legacy path) rolls back the reco
     REQUIRE_FALSE (existingClip->isMuted());
 
     juce::String error;
-    REQUIRE (session.setLoopRange (0.0, 1.0, error));   // < 2 s: engine refuses loop recording
+    REQUIRE (session.setLoopRange (0.0, 1.0, error));
     REQUIRE (session.setLoopEnabled (true, error));
 
     CHECK_FALSE (session.record());
     CHECK (session.getLastError()
-           == "To record in loop mode, the length of loop must be greater than 2 seconds.");
+           == "Stop loop playback before recording. Loop recording is not available yet.");
+    CHECK (rrs::localizeEngineMessage (session.getLastError(), rrs::UiLanguage::Ru)
+           == rrs::uiText (rrs::TextKey::Engine_RecordWhileLooping, rrs::UiLanguage::Ru));
     CHECK_FALSE (session.isRecording());
-    CHECK_FALSE (session.isModelTakeActive());          // really the legacy (engine) path
+    CHECK_FALSE (session.isModelTakeActive());          // legacy path never opened the model flag
     CHECK_FALSE (session.isRecordPassActive());
     CHECK_FALSE (session.isMonitorGateActive());
     CHECK_FALSE (existingClip->isMuted());
@@ -44975,10 +44979,6 @@ TEST_CASE ("engine self-stop ends the record pass without leaving clips muted")
         session.setInputTrackModel (model);
     }
 
-    juce::String error;
-    REQUIRE (session.setLoopRange (0.0, 3.0, error));   // >= 2 s so the engine accepts the loop
-    REQUIRE (session.setLoopEnabled (true, error));
-
     REQUIRE (session.record());
     REQUIRE (session.isRecording());
     REQUIRE (session.isModelTakeActive());
@@ -44995,9 +44995,11 @@ TEST_CASE ("engine self-stop ends the record pass without leaving clips muted")
     for (int block = 0; block < 60; ++block)
         player->process (input);
 
-    // Engine-side self-stop: toggling `looping` makes Tracktion's TransportControl
-    // call `stopIfRecording()` -> the take ends without `Session::stop()`.
-    session.getEdit()->getTransport().looping = false;
+    // Engine-side self-stop: seeking makes Tracktion's TransportControl call
+    // `stop()` from `performPositionChange` -> the take ends without
+    // `Session::stop()`. (Loop playback cannot be toggled mid-take either: the
+    // Session refuses record() while looping, decision A / phase 5b.)
+    session.setPositionSeconds (0.1);
     REQUIRE_FALSE (session.isRecording());
     CHECK_FALSE (session.isPlaying());
 
@@ -45408,4 +45410,877 @@ TEST_CASE ("loop range: saved loop beyond a shortened timeline still enables")
 
         session.close();
     }
+}
+
+//==============================================================================
+// Epic 8 phase 5b (E8-5b): loop-band gestures in the ruler's 6 px strip. A drag
+// in the strip creates a range through the Session API, handles resize it,
+// Alt+drag moves it, a click inside toggles loop playback (and errors surface
+// through the status callback); scrub/selection/markers/controls keep working
+// outside the strip.
+TEST_CASE ("timeline: loop band drag creates, resizes, moves and toggles loop playback")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-loop-band-drag");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("LoopBand.tracktionedit")));
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    const rrs::timeline_view::Window window { 0.0, 10.0 };
+    timeline.setWindow (window);
+    timeline.setEnabled (true);
+
+    juce::String lastStatus;
+    bool lastStatusError = false;
+    int statusCount = 0;
+    timeline.onLoopStatus = [&] (const juce::String& message, bool isError)
+    {
+        lastStatus = message;
+        lastStatusError = isError;
+        ++statusCount;
+    };
+
+    const auto area = timeline.getLocalBounds();
+    auto xAt = [&] (double seconds)
+    {
+        return rrs::timeline_view::xForTime (seconds, window, area);
+    };
+    auto tAt = [&] (int x)
+    {
+        return rrs::timeline_view::timeForX (x, window, area);
+    };
+    auto mouse = [&timeline] (juce::Point<int> position, juce::ModifierKeys mods, bool dragged)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                 position.toFloat(), mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &timeline, &timeline, juce::Time::getCurrentTime(),
+                                 position.toFloat(), juce::Time::getCurrentTime(), 1, dragged);
+    };
+    auto click = [&] (juce::Point<int> position, juce::ModifierKeys mods = {})
+    {
+        timeline.mouseDown (mouse (position, mods, false));
+        timeline.mouseUp (mouse (position, mods, false));
+    };
+
+    const int bandY = rrs::loopband::bandRow (area).getCentreY();
+    const double playheadBefore = session.getPositionSeconds();
+
+    // --- no range: a drag in the strip creates [down, drag] ----------------
+    CHECK_FALSE (session.hasLoopRange());
+    const auto x2 = xAt (2.0);
+    const auto x4 = xAt (4.0);
+
+    timeline.mouseDown (mouse ({ x2, bandY }, {}, false));
+    timeline.mouseDrag (mouse ({ (x2 + x4) / 2, bandY }, {}, true));
+    timeline.mouseDrag (mouse ({ x4, bandY }, {}, true));
+    timeline.mouseUp (mouse ({ x4, bandY }, {}, true));
+
+    REQUIRE (session.hasLoopRange());
+    CHECK (session.getLoopRange().start == doctest::Approx (tAt (x2)).epsilon (0.02));
+    CHECK (session.getLoopRange().end == doctest::Approx (tAt (x4)).epsilon (0.02));
+    CHECK_FALSE (session.isLoopEnabled());
+    CHECK (session.getPositionSeconds() == doctest::Approx (playheadBefore)); // no scrub
+    CHECK_FALSE (session.hasSelection());
+
+    // A press on empty strip without movement does nothing (no toggle/seek).
+    click ({ xAt (7.0), bandY });
+    CHECK_FALSE (session.isLoopEnabled());
+    CHECK (session.getLoopRange().end == doctest::Approx (tAt (x4)).epsilon (0.02));
+    CHECK (session.getPositionSeconds() == doctest::Approx (playheadBefore));
+
+    // A drag below the 3 px threshold in empty strip changes nothing either.
+    {
+        const auto x6 = xAt (6.0);
+        timeline.mouseDown (mouse ({ x6, bandY }, {}, false));
+        timeline.mouseDrag (mouse ({ x6 + 2, bandY }, {}, true));
+        timeline.mouseUp (mouse ({ x6 + 2, bandY }, {}, true));
+        CHECK (session.getLoopRange().end == doctest::Approx (tAt (x4)).epsilon (0.02));
+        CHECK_FALSE (session.isLoopEnabled());
+    }
+
+    // --- resize start handle ------------------------------------------------
+    {
+        const auto rangeBefore = session.getLoopRange();
+        const auto geometry = rrs::loopband::layout (rangeBefore, window, area);
+        REQUIRE (geometry.visible);
+        const auto grabOffset = tAt (geometry.startX) - rangeBefore.start;
+        const auto targetX = xAt (1.0);
+        const auto expectedStart = tAt (targetX) - grabOffset;
+
+        timeline.mouseDown (mouse ({ geometry.startX, bandY }, {}, false));
+        timeline.mouseDrag (mouse ({ targetX, bandY }, {}, true));
+        timeline.mouseUp (mouse ({ targetX, bandY }, {}, true));
+
+        CHECK (session.getLoopRange().start == doctest::Approx (expectedStart).epsilon (0.03));
+        CHECK (session.getLoopRange().end == doctest::Approx (rangeBefore.end).epsilon (0.02));
+        CHECK (session.getPositionSeconds() == doctest::Approx (playheadBefore));
+    }
+
+    // --- resize end handle --------------------------------------------------
+    {
+        const auto rangeBefore = session.getLoopRange();
+        const auto geometry = rrs::loopband::layout (rangeBefore, window, area);
+        REQUIRE (geometry.visible);
+        const auto grabOffset = tAt (geometry.endX) - rangeBefore.end;
+        const auto targetX = xAt (5.5);
+        const auto expectedEnd = tAt (targetX) - grabOffset;
+
+        timeline.mouseDown (mouse ({ geometry.endX, bandY }, {}, false));
+        timeline.mouseDrag (mouse ({ targetX, bandY }, {}, true));
+        timeline.mouseUp (mouse ({ targetX, bandY }, {}, true));
+
+        CHECK (session.getLoopRange().start == doctest::Approx (rangeBefore.start).epsilon (0.02));
+        CHECK (session.getLoopRange().end == doctest::Approx (expectedEnd).epsilon (0.03));
+    }
+
+    // --- Alt+drag in the band moves the whole range (length kept) ----------
+    {
+        const auto rangeBefore = session.getLoopRange();
+        const auto geometry = rrs::loopband::layout (rangeBefore, window, area);
+        REQUIRE (geometry.visible);
+        const auto downX = (geometry.startX + geometry.endX) / 2;
+        const auto targetX = downX + 60;
+        const auto delta = tAt (targetX) - tAt (downX);
+        const auto expected = rrs::looprange::move (rangeBefore, delta,
+                                                    session.getTimelineLengthSeconds());
+        const auto alt = juce::ModifierKeys (juce::ModifierKeys::altModifier);
+
+        timeline.mouseDown (mouse ({ downX, bandY }, alt, false));
+        timeline.mouseDrag (mouse ({ targetX, bandY }, alt, true));
+        timeline.mouseUp (mouse ({ targetX, bandY }, alt, true));
+
+        CHECK (session.getLoopRange().start == doctest::Approx (expected.start).epsilon (0.02));
+        CHECK (session.getLoopRange().end == doctest::Approx (expected.end).epsilon (0.02));
+        CHECK (session.getLoopRange().end - session.getLoopRange().start
+               == doctest::Approx (rangeBefore.end - rangeBefore.start).epsilon (0.02));
+        CHECK (session.getPositionSeconds() == doctest::Approx (playheadBefore));
+        CHECK_FALSE (session.hasSelection());
+    }
+
+    // --- Alt+drag clamps at the timeline start ------------------------------
+    {
+        const auto rangeBefore = session.getLoopRange();
+        const auto geometry = rrs::loopband::layout (rangeBefore, window, area);
+        REQUIRE (geometry.visible);
+        const auto downX = (geometry.startX + geometry.endX) / 2;
+        const auto alt = juce::ModifierKeys (juce::ModifierKeys::altModifier);
+
+        timeline.mouseDown (mouse ({ downX, bandY }, alt, false));
+        timeline.mouseDrag (mouse ({ area.getX(), bandY }, alt, true));
+        timeline.mouseUp (mouse ({ area.getX(), bandY }, alt, true));
+
+        CHECK (session.getLoopRange().start == doctest::Approx (0.0).epsilon (0.02));
+        CHECK (session.getLoopRange().end - session.getLoopRange().start
+               == doctest::Approx (rangeBefore.end - rangeBefore.start).epsilon (0.02));
+    }
+
+    // --- click inside the range body toggles loop playback ------------------
+    {
+        juce::String loopError;
+        REQUIRE (session.setLoopRange (2.0, 4.0, loopError));
+        const auto textBefore = lastStatus;
+        const int countBefore = statusCount;
+
+        click ({ xAt (3.0), bandY });
+        CHECK (session.isLoopEnabled());
+        CHECK (statusCount == countBefore + 1);
+        CHECK_FALSE (lastStatusError);
+        CHECK (lastStatus != textBefore);
+        CHECK (session.getPositionSeconds() == doctest::Approx (playheadBefore));
+
+        click ({ xAt (3.0), bandY });
+        CHECK_FALSE (session.isLoopEnabled());
+        CHECK_FALSE (lastStatusError);
+        CHECK (session.getPositionSeconds() == doctest::Approx (playheadBefore));
+    }
+
+    // --- a refused toggle reports the Session error through the callback ----
+    {
+        juce::String error;
+        REQUIRE (session.setLoopRange (2.0, 4.0, error));
+        REQUIRE_FALSE (session.isLoopEnabled());
+
+        timeline.mouseDown (mouse ({ xAt (3.0), bandY }, {}, false));
+        REQUIRE (session.clearLoopRange (error));   // range vanishes before mouse-up
+        timeline.mouseUp (mouse ({ xAt (3.0), bandY }, {}, false));
+
+        CHECK_FALSE (session.isLoopEnabled());
+        CHECK (lastStatusError);
+        CHECK (lastStatus == "Set a loop range first.");
+        CHECK (rrs::localizeEngineMessage (lastStatus, rrs::UiLanguage::Ru)
+               == rrs::uiText (rrs::TextKey::Engine_LoopNoRange, rrs::UiLanguage::Ru));
+    }
+
+    // --- a tiny drag still honours the 0.1 s minimum duration ----------------
+    {
+        const auto downX = xAt (2.0);
+        const auto targetX = downX + 4;   // >= drag threshold, < 0.1 s in time
+        const auto expectedStart = tAt (downX);
+
+        timeline.mouseDown (mouse ({ downX, bandY }, {}, false));
+        timeline.mouseDrag (mouse ({ targetX, bandY }, {}, true));
+        timeline.mouseUp (mouse ({ targetX, bandY }, {}, true));
+
+        REQUIRE (session.hasLoopRange());
+        CHECK (session.getLoopRange().start == doctest::Approx (expectedStart).epsilon (0.03));
+        CHECK (session.getLoopRange().end - session.getLoopRange().start
+               == doctest::Approx (rrs::looprange::minDurationSeconds).epsilon (1.0e-3));
+    }
+
+    session.close();
+}
+
+TEST_CASE ("timeline: loop band stays in its 6 px strip; ruler gestures still work")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-loop-band-priority");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("LoopPriority.tracktionedit")));
+    REQUIRE (session.addMarker (5.0));
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 4.0, error));
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    const rrs::timeline_view::Window window { 0.0, 10.0 };
+    timeline.setWindow (window);
+    timeline.setEnabled (true);
+
+    std::vector<rrs::markers::MarkerSpan> spans;
+    for (auto& marker : session.getMarkers())
+        spans.push_back ({ marker.startSeconds, marker.endSeconds, marker.isRegion,
+                           marker.name, marker.markerId });
+    timeline.setMarkers (spans);
+
+    int zoomIns = 0;
+    int zoomOuts = 0;
+    int fits = 0;
+    int snaps = 0;
+    timeline.onZoomIn = [&] { ++zoomIns; };
+    timeline.onZoomOut = [&] { ++zoomOuts; };
+    timeline.onZoomFit = [&] { ++fits; };
+    timeline.onSnapClicked = [&] (bool, juce::Point<int>) { ++snaps; };
+    timeline.setControls ({ true, true, true, false, 0.25 });
+
+    const auto area = timeline.getLocalBounds();
+    auto xAt = [&] (double seconds)
+    {
+        return rrs::timeline_view::xForTime (seconds, window, area);
+    };
+    auto tAt = [&] (int x)
+    {
+        return rrs::timeline_view::timeForX (x, window, area);
+    };
+    auto mouse = [&timeline] (juce::Point<int> position, juce::ModifierKeys mods, bool dragged)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                 position.toFloat(), mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &timeline, &timeline, juce::Time::getCurrentTime(),
+                                 position.toFloat(), juce::Time::getCurrentTime(), 1, dragged);
+    };
+    auto click = [&] (juce::Point<int> position, juce::ModifierKeys mods = {})
+    {
+        timeline.mouseDown (mouse (position, mods, false));
+        timeline.mouseUp (mouse (position, mods, false));
+    };
+
+    const auto bandRow = rrs::loopband::bandRow (area);
+    const auto rangeBefore = session.getLoopRange();
+    REQUIRE_FALSE (session.isLoopEnabled());
+
+    // Plain ruler click below the strip scrubs/seek (range untouched).
+    click ({ xAt (7.0), bandRow.getBottom() + 4 });
+    CHECK (session.getPositionSeconds() == doctest::Approx (tAt (xAt (7.0))).epsilon (0.02));
+    CHECK (session.getLoopRange().start == doctest::Approx (rangeBefore.start));
+    CHECK (session.getLoopRange().end == doctest::Approx (rangeBefore.end));
+    CHECK_FALSE (session.isLoopEnabled());
+
+    // 1 px above the strip and 1 px below it are NOT the band: still scrub.
+    click ({ xAt (8.0), bandRow.getY() - 1 });
+    CHECK (session.getPositionSeconds() == doctest::Approx (tAt (xAt (8.0))).epsilon (0.02));
+    click ({ xAt (6.0), bandRow.getBottom() });
+    CHECK (session.getPositionSeconds() == doctest::Approx (tAt (xAt (6.0))).epsilon (0.02));
+    CHECK (session.getLoopRange().start == doctest::Approx (rangeBefore.start));
+    CHECK (session.getLoopRange().end == doctest::Approx (rangeBefore.end));
+
+    // A drag below the strip scrubs and never edits the loop.
+    timeline.mouseDown (mouse ({ xAt (7.0), 12 }, {}, false));
+    timeline.mouseDrag (mouse ({ xAt (9.0), 12 }, {}, true));
+    timeline.mouseUp (mouse ({ xAt (9.0), 12 }, {}, true));
+    CHECK (session.getPositionSeconds() == doctest::Approx (tAt (xAt (9.0))).epsilon (0.02));
+    CHECK (session.getLoopRange().start == doctest::Approx (rangeBefore.start));
+    CHECK (session.getLoopRange().end == doctest::Approx (rangeBefore.end));
+    CHECK_FALSE (session.isLoopEnabled());
+
+    // Shift+drag in the band still creates the export selection.
+    {
+        const auto bandY = bandRow.getCentreY();
+        const auto shift = juce::ModifierKeys (juce::ModifierKeys::shiftModifier);
+        timeline.mouseDown (mouse ({ xAt (3.0), bandY }, shift, false));
+        timeline.mouseDrag (mouse ({ xAt (4.0), bandY }, shift, true));
+        timeline.mouseUp (mouse ({ xAt (4.0), bandY }, shift, true));
+
+        CHECK (session.hasSelection());
+        CHECK (session.getSelectionStartSeconds() == doctest::Approx (tAt (xAt (3.0))).epsilon (0.03));
+        CHECK (session.getSelectionEndSeconds() == doctest::Approx (tAt (xAt (4.0))).epsilon (0.03));
+        CHECK (session.getLoopRange().start == doctest::Approx (rangeBefore.start));
+        CHECK (session.getLoopRange().end == doctest::Approx (rangeBefore.end));
+        CHECK_FALSE (session.isLoopEnabled());
+    }
+
+    // Marker drag below the strip still moves the marker (loop untouched).
+    {
+        const auto markerX = rrs::markers::xForMarker (5.0, window, area);
+        const auto targetX = xAt (6.0);
+        const auto expected = tAt (targetX);
+
+        timeline.mouseDown (mouse ({ markerX, 12 }, {}, false));
+        timeline.mouseDrag (mouse ({ targetX, 12 }, {}, true));
+        timeline.mouseUp (mouse ({ targetX, 12 }, {}, true));
+
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (expected).epsilon (0.02));
+        CHECK (session.getLoopRange().start == doctest::Approx (rangeBefore.start));
+        CHECK (session.getLoopRange().end == doctest::Approx (rangeBefore.end));
+    }
+
+    // Controls keep priority over the band even where their rects overlap it:
+    // the top row of the zoom/snap buttons sits inside the 6 px strip rows.
+    {
+        const auto layout = rrs::ruler_controls::layout (area);
+        REQUIRE (layout.valid);
+        REQUIRE (bandRow.contains (juce::Point<int> (layout.zoomIn.getCentreX(), layout.zoomIn.getY())));
+        REQUIRE (bandRow.contains (juce::Point<int> (layout.snap.getCentreX(), layout.snap.getY())));
+
+        const auto positionBefore = session.getPositionSeconds();
+        click ({ layout.zoomIn.getCentreX(), layout.zoomIn.getY() });
+        CHECK (zoomIns == 1);
+        click ({ layout.fit.getCentreX(), layout.fit.getY() });
+        CHECK (fits == 1);
+        click ({ layout.snap.getCentreX(), layout.snap.getY() });
+        CHECK (snaps == 1);
+
+        CHECK (session.getPositionSeconds() == doctest::Approx (positionBefore));
+        CHECK (session.getLoopRange().start == doctest::Approx (rangeBefore.start));
+        CHECK (session.getLoopRange().end == doctest::Approx (rangeBefore.end));
+        CHECK_FALSE (session.isLoopEnabled());
+    }
+
+    // Alt outside the band behaves as before (plain scrub, no range edits).
+    {
+        const auto alt = juce::ModifierKeys (juce::ModifierKeys::altModifier);
+        const auto altX = xAt (3.0);
+        timeline.mouseDown (mouse ({ altX, 12 }, alt, false));
+        timeline.mouseDrag (mouse ({ xAt (3.5), 12 }, alt, true));
+        timeline.mouseUp (mouse ({ xAt (3.5), 12 }, alt, true));
+        CHECK (session.getPositionSeconds() == doctest::Approx (tAt (xAt (3.5))).epsilon (0.02));
+        CHECK (session.getLoopRange().start == doctest::Approx (rangeBefore.start));
+        CHECK (session.getLoopRange().end == doctest::Approx (rangeBefore.end));
+    }
+
+    session.close();
+}
+
+TEST_CASE ("timeline: opening a session with a saved loop range shows the band")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-loop-band-reopen");
+    const auto editFile = dir.getChildFile ("LoopBandShow.tracktionedit");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+
+        const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+        REQUIRE (session.importAudioFile (tone));
+
+        juce::String error;
+        REQUIRE (session.setLoopRange (1.0, 3.0, error));
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.open (editFile));
+    CHECK (session.hasLoopRange());
+    CHECK_FALSE (session.isLoopEnabled());
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    const rrs::timeline_view::Window window { 0.0, 10.0 };
+    timeline.setWindow (window);
+    timeline.setEnabled (true);
+
+    const auto area = timeline.getLocalBounds();
+    const auto geometry = rrs::loopband::layout (session.getLoopRange(), window, area);
+    REQUIRE (geometry.visible);
+
+    auto colourDistance = [] (juce::Colour a, juce::Colour b)
+    {
+        const auto dr = (float) a.getRed() - (float) b.getRed();
+        const auto dg = (float) a.getGreen() - (float) b.getGreen();
+        const auto db = (float) a.getBlue() - (float) b.getBlue();
+        return std::sqrt (dr * dr + dg * dg + db * db);
+    };
+
+    const auto xMid = (geometry.startX + geometry.endX) / 2;
+    const auto yMid = geometry.band.getY() + 1;
+
+    const auto idleImage = timeline.createComponentSnapshot (area, true);
+    REQUIRE (idleImage.isValid());
+    const auto idlePixel = idleImage.getPixelAt (xMid, yMid);
+    const auto expectedIdle = rrs::brand::bgPanel.interpolatedWith (rrs::brand::accent,
+                                                                    rrs::loopband::fillAlpha);
+    CHECK (colourDistance (idlePixel, expectedIdle) < 16.0f);
+
+    juce::String error;
+    REQUIRE (session.setLoopEnabled (true, error));
+
+    const auto activeImage = timeline.createComponentSnapshot (area, true);
+    REQUIRE (activeImage.isValid());
+    const auto activePixel = activeImage.getPixelAt (xMid, yMid);
+    const auto expectedActive = rrs::brand::bgPanel.interpolatedWith (
+        rrs::brand::accent, rrs::loopband::activeFillAlpha);
+    CHECK (colourDistance (activePixel, expectedActive) < 16.0f);
+    CHECK (colourDistance (activePixel, idlePixel) > 2.0f);
+
+    // Loop-active indicator: the solid accent bar at the bottom of the band.
+    const auto barPixel = activeImage.getPixelAt (xMid, geometry.band.getBottom() - 1);
+    CHECK (colourDistance (barPixel, rrs::brand::accent) < 16.0f);
+
+    session.close();
+}
+
+//==============================================================================
+// E8-5b review M1: the Session::record() guard for loop playback returns before
+// any record-pass state is opened, so the Defect-1 rollback branches (engine
+// silently refusing after the pass opened) still need their own coverage.
+// Reachable headless trigger: the engine sees no recording-active input
+// (`areAnyInputsRecording() == false`) while the track stays armed for the
+// Session — model: every WaveInputDevice switched to "Don't make recordings
+// from this device"; legacy: MIDI input `recordingEnabled = false`.
+TEST_CASE ("record refused by engine with an open pass rolls back (model)")
+{
+    RefusalRig rig ("record-engine-refusal-model");
+    REQUIRE (rig.prepare (/*useModel*/ true));
+    auto& session = *rig.session;
+
+    const auto serialBefore = session.getRecordSerialForTest();
+    CHECK_FALSE (session.hasPendingTakeFilesForTest());
+
+    bool muteWaveInputs = false;
+    auto& dm = rig.audio->deviceManager();
+
+    for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+        if (auto* device = dm.getWaveInDevice (i))
+        {
+            device->setMergeMode (te::WaveInputDevice::getMergeModes()[2]);
+            muteWaveInputs = true;
+        }
+
+    REQUIRE (muteWaveInputs);
+
+    CHECK_FALSE (session.record());
+    CHECK (session.getLastError() == "The audio engine refused to start recording.");
+
+    // Pass state opened before the engine call was rolled back completely.
+    checkRefusedPassClean (rig, /*expectedClipCount*/ 1, /*expectedTakeCount*/ 0);
+    CHECK_FALSE (session.isModelTakeActive());
+    CHECK (session.getRecordSerialForTest() == serialBefore);
+    CHECK_FALSE (session.hasPendingTakeFilesForTest());
+
+    // Restore the input device modes and confirm a normal model pass works.
+    for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+        if (auto* device = dm.getWaveInDevice (i))
+            device->setMergeMode (te::WaveInputDevice::getMergeModes()[0]);
+
+    REQUIRE (runModelPass (session, *rig.player, 0.2, 0.5f, 1));
+    CHECK (session.getRecordSerialForTest() == serialBefore + 1);
+    CHECK_FALSE (session.hasPendingTakeFilesForTest());
+
+    session.setTrackArmed (0, false);
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+TEST_CASE ("record refused by engine with an open pass rolls back (legacy)")
+{
+    LegacyMidiRig rig ("record-engine-refusal-legacy");
+    REQUIRE (rig.prepare());
+    auto& session = *rig.session;
+
+    REQUIRE (session.createMidiClip (rig.midiTrack, 0.0, 1.0) >= 0);
+    auto* track = session.getTrack (rig.midiTrack);
+    REQUIRE (track != nullptr);
+    REQUIRE_FALSE (track->getClips().isEmpty());
+    auto* existingClip = track->getClips()[0];
+    REQUIRE_FALSE (existingClip->isMuted());
+
+    const auto serialBefore = session.getRecordSerialForTest();
+    CHECK_FALSE (session.hasPendingTakeFilesForTest());
+
+    bool foundMidiDevice = false;
+
+    for (auto& device : rig.audio->deviceManager().getMidiInDevices())
+        if (device != nullptr)
+        {
+            device->recordingEnabled = false;
+            foundMidiDevice = true;
+        }
+
+    REQUIRE (foundMidiDevice);
+
+    CHECK_FALSE (session.record());
+    CHECK (session.getLastError() == "The audio engine refused to start recording.");
+    CHECK_FALSE (session.isRecording());
+    CHECK_FALSE (session.isModelTakeActive());          // legacy path
+    CHECK_FALSE (session.isRecordPassActive());
+    CHECK_FALSE (session.isMonitorGateActive());
+    CHECK_FALSE (existingClip->isMuted());
+    CHECK (session.getEdit()->getAutomationRecordManager().isWritingAutomation());
+    CHECK (session.getRecordSerialForTest() == serialBefore);
+    CHECK_FALSE (session.hasPendingTakeFilesForTest());
+
+    // Restore MIDI recording and confirm the legacy path still rolls.
+    for (auto& device : rig.audio->deviceManager().getMidiInDevices())
+        if (device != nullptr)
+            device->recordingEnabled = true;
+
+    session.setPositionSeconds (0.5);
+    REQUIRE (session.record());
+    CHECK (session.isRecording());
+    CHECK_FALSE (session.isModelTakeActive());
+    CHECK (session.getRecordSerialForTest() == serialBefore + 1);
+
+    juce::AudioBuffer<float> input (2, 256);
+    input.clear();
+
+    for (int block = 0; block < 8; ++block)
+        rig.player->process (input);
+
+    session.stop();
+    CHECK_FALSE (session.isRecording());
+    CHECK_FALSE (session.isRecordPassActive());
+
+    session.close();
+}
+
+//==============================================================================
+// E8-5b review M2: a marker flag wins over the loop band body/create/toggle,
+// while the loop handles (edges of the existing range) still win over markers;
+// the band is painted below the markers so the flag stays visible.
+TEST_CASE ("timeline: marker flag wins over band body; loop handle wins over marker")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-loop-band-marker-priority");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("LoopMarker.tracktionedit")));
+    REQUIRE (session.addMarker (3.0));
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    const rrs::timeline_view::Window window { 0.0, 10.0 };
+    timeline.setWindow (window);
+    timeline.setEnabled (true);
+
+    auto rebuildSpans = [&timeline, &session]
+    {
+        std::vector<rrs::markers::MarkerSpan> spans;
+
+        for (auto& marker : session.getMarkers())
+            spans.push_back ({ marker.startSeconds, marker.endSeconds, marker.isRegion,
+                               marker.name, marker.markerId });
+
+        timeline.setMarkers (spans);
+    };
+
+    rebuildSpans();
+
+    juce::String lastStatus;
+    bool lastError = false;
+    timeline.onLoopStatus = [&lastStatus, &lastError] (const juce::String& message, bool isError)
+    {
+        lastStatus = message;
+        lastError = isError;
+    };
+
+    const auto area = timeline.getLocalBounds();
+    auto xAt = [&] (double seconds)
+    {
+        return rrs::timeline_view::xForTime (seconds, window, area);
+    };
+    auto tAt = [&] (int x)
+    {
+        return rrs::timeline_view::timeForX (x, window, area);
+    };
+    auto mouse = [&timeline] (juce::Point<int> position, juce::ModifierKeys mods, bool dragged)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                 position.toFloat(), mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &timeline, &timeline, juce::Time::getCurrentTime(),
+                                 position.toFloat(), juce::Time::getCurrentTime(), 1, dragged);
+    };
+
+    const int bandY = rrs::loopband::bandRow (area).getCentreY();
+
+    // No loop range yet: dragging the marker flag inside the strip drags the
+    // marker (never creates a loop range via band create).
+    {
+        const auto markerX = rrs::markers::xForMarker (3.0, window, area);
+        const auto targetX = xAt (3.5);
+        const auto expected = tAt (targetX);
+        const auto playheadBefore = session.getPositionSeconds();
+
+        timeline.mouseDown (mouse ({ markerX, bandY }, {}, false));
+        timeline.mouseDrag (mouse ({ targetX, bandY }, {}, true));
+        timeline.mouseUp (mouse ({ targetX, bandY }, {}, true));
+
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (expected).epsilon (0.03));
+        CHECK_FALSE (session.hasLoopRange());
+        CHECK_FALSE (session.isLoopEnabled());
+        CHECK (session.getPositionSeconds() == doctest::Approx (playheadBefore));
+        rebuildSpans();
+    }
+
+    // Range 3.5..5.0 puts its START handle exactly on the marker: the handle
+    // wins over the marker flag and resizes the range (marker stays put).
+    juce::String error;
+    const auto markerSeconds = session.getMarkers().front().startSeconds;
+    REQUIRE (session.setLoopRange (markerSeconds, markerSeconds + 1.5, error));
+
+    {
+        const auto geometry = rrs::loopband::layout (session.getLoopRange(), window, area);
+        REQUIRE (geometry.visible);
+        const auto targetX = xAt (markerSeconds - 0.5);
+
+        timeline.mouseDown (mouse ({ geometry.startX, bandY }, {}, false));
+        timeline.mouseDrag (mouse ({ targetX, bandY }, {}, true));
+        timeline.mouseUp (mouse ({ targetX, bandY }, {}, true));
+
+        CHECK (session.getLoopRange().start == doctest::Approx (tAt (targetX)).epsilon (0.03));
+        CHECK (session.getLoopRange().end
+               == doctest::Approx (markerSeconds + 1.5).epsilon (0.03));
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (markerSeconds));
+        CHECK_FALSE (session.isLoopEnabled());
+    }
+
+    // Handle rows y 1..8 work on the handle even with the marker underneath.
+    {
+        rebuildSpans();
+        const auto geometry = rrs::loopband::layout (session.getLoopRange(), window, area);
+        REQUIRE (geometry.visible);
+        const auto markerX = rrs::markers::xForMarker (markerSeconds, window, area);
+        const auto endX = geometry.endX;   // marker is no longer at the end
+        juce::ignoreUnused (markerX, endX);
+        const auto rangeBefore = session.getLoopRange();
+
+        // Set the range start back onto the marker and grab the handle at y=1.
+        REQUIRE (session.setLoopRange (markerSeconds, markerSeconds + 1.5, error));
+        const auto geometry2 = rrs::loopband::layout (session.getLoopRange(), window, area);
+        REQUIRE (geometry2.visible);
+        const auto targetX = xAt (markerSeconds - 0.25);
+
+        timeline.mouseDown (mouse ({ geometry2.startX, 1 }, {}, false));
+        timeline.mouseDrag (mouse ({ targetX, 1 }, {}, true));
+        timeline.mouseUp (mouse ({ targetX, 1 }, {}, true));
+
+        CHECK (session.getLoopRange().start == doctest::Approx (tAt (targetX)).epsilon (0.03));
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (markerSeconds));
+        CHECK (session.getLoopRange().end
+               == doctest::Approx (rangeBefore.end).epsilon (0.03));
+    }
+
+    // Inside the range body a marker flag still owns the press: a click on the
+    // flag seeks to the marker instead of toggling loop playback.
+    {
+        REQUIRE (session.setLoopRange (markerSeconds - 0.5, markerSeconds + 1.5, error));
+        REQUIRE_FALSE (session.isLoopEnabled());
+        const auto markerX = rrs::markers::xForMarker (markerSeconds, window, area);
+
+        // Hover follows the same priority: marker flag over the band body.
+        timeline.mouseMove (mouse ({ markerX, bandY }, {}, false));
+        CHECK (timeline.getMouseCursor() == juce::MouseCursor::DraggingHandCursor);
+        CHECK (timeline.getTooltip() == rrs::tr (rrs::TextKey::Timeline_Tooltip));
+
+        timeline.mouseDown (mouse ({ markerX, bandY }, {}, false));
+        timeline.mouseUp (mouse ({ markerX, bandY }, {}, false));
+
+        CHECK_FALSE (session.isLoopEnabled());
+        CHECK (session.getPositionSeconds() == doctest::Approx (markerSeconds).epsilon (0.03));
+
+        // Move the playhead away so its head does not cover the flag, then
+        // assert the marker flag stays visible on top of the painted band.
+        session.setPositionSeconds (8.0);
+        const auto image = timeline.createComponentSnapshot (area, true);
+        REQUIRE (image.isValid());
+
+        auto nearRemote = [] (juce::Colour colour)
+        {
+            const auto dr = (float) colour.getRed() - (float) rrs::brand::remote.getRed();
+            const auto dg = (float) colour.getGreen() - (float) rrs::brand::remote.getGreen();
+            const auto db = (float) colour.getBlue() - (float) rrs::brand::remote.getBlue();
+            return std::sqrt (dr * dr + dg * dg + db * db) < 90.0f;
+        };
+
+        bool flagVisible = false;
+
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int y = 2; y < 8; ++y)
+                if (nearRemote (image.getPixelAt (markerX + dx, y)))
+                    flagVisible = true;
+
+        CHECK (flagVisible);
+        CHECK_FALSE (lastError);   // no error status from the marker gesture
+        juce::ignoreUnused (lastStatus);
+    }
+
+    session.close();
+}
+
+//==============================================================================
+// E8-5b review minor 6: loop-band hover cursor/tooltip, Esc cancels a drag /
+// pending toggle, a ruler disabled mid-drag stops editing, and a right-click
+// on an empty band with no range/looping does not open a menu.
+TEST_CASE ("timeline: loop band hover, Esc cancel, disabled mid-drag and empty menu")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-loop-band-minors");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("LoopBandMinors.tracktionedit")));
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    const rrs::timeline_view::Window window { 0.0, 10.0 };
+    timeline.setWindow (window);
+    timeline.setEnabled (true);
+
+    juce::String lastStatus;
+    bool lastStatusError = false;
+    timeline.onLoopStatus = [&] (const juce::String& message, bool isError)
+    {
+        lastStatus = message;
+        lastStatusError = isError;
+    };
+
+    const auto area = timeline.getLocalBounds();
+    auto xAt = [&] (double seconds)
+    {
+        return rrs::timeline_view::xForTime (seconds, window, area);
+    };
+    auto mouse = [&timeline] (juce::Point<int> position, juce::ModifierKeys mods, bool dragged)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                 position.toFloat(), mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &timeline, &timeline, juce::Time::getCurrentTime(),
+                                 position.toFloat(), juce::Time::getCurrentTime(), 1, dragged);
+    };
+
+    const auto bandRow = rrs::loopband::bandRow (area);
+    const int bandY = bandRow.getCentreY();
+
+    // --- right-click on an empty band (no range, not looping): no menu ------
+    {
+        const auto before = session.getPositionSeconds();
+        timeline.mouseDown (mouse ({ xAt (3.0), bandY },
+                                   juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier),
+                                   false));
+        timeline.mouseUp (mouse ({ xAt (3.0), bandY }, {}, false));
+        CHECK_FALSE (session.hasLoopRange());
+        CHECK_FALSE (session.isLoopEnabled());
+        CHECK (session.getPositionSeconds() == doctest::Approx (before));
+        CHECK (session.getLastError().isEmpty());
+    }
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 4.0, error));
+    const auto geometry = rrs::loopband::layout (session.getLoopRange(), window, area);
+    REQUIRE (geometry.visible);
+
+    // --- hover: body -> pointing hand, handle (y 1..8) -> resize, empty -> crosshair
+    {
+        timeline.mouseMove (mouse ({ xAt (3.0), bandY }, {}, false));
+        CHECK (timeline.getTooltip() == rrs::tr (rrs::TextKey::Timeline_LoopBandTooltip));
+        CHECK (timeline.getMouseCursor() == juce::MouseCursor::PointingHandCursor);
+
+        timeline.mouseMove (mouse ({ geometry.startX, bandY }, {}, false));
+        CHECK (timeline.getMouseCursor() == juce::MouseCursor::LeftRightResizeCursor);
+        timeline.mouseMove (mouse ({ geometry.startX, 1 }, {}, false));
+        CHECK (timeline.getMouseCursor() == juce::MouseCursor::LeftRightResizeCursor);
+        timeline.mouseMove (mouse ({ geometry.endX, 8 }, {}, false));
+        CHECK (timeline.getMouseCursor() == juce::MouseCursor::LeftRightResizeCursor);
+
+        timeline.mouseMove (mouse ({ xAt (7.0), bandY }, {}, false));
+        CHECK (timeline.getMouseCursor() == juce::MouseCursor::CrosshairCursor);
+        CHECK (timeline.getTooltip() == rrs::tr (rrs::TextKey::Timeline_LoopBandTooltip));
+
+        // 1 px above/below the strip away from a handle: not a band hover.
+        timeline.mouseMove (mouse ({ xAt (7.0), 1 }, {}, false));
+        CHECK (timeline.getMouseCursor() == juce::MouseCursor::NormalCursor);
+        CHECK (timeline.getTooltip() == rrs::tr (rrs::TextKey::Timeline_Tooltip));
+    }
+
+    // --- Esc cancels a resize drag: later drag events do nothing -----------
+    {
+        const auto targetX = xAt (1.5);
+        timeline.mouseDown (mouse ({ geometry.startX, bandY }, {}, false));
+        timeline.mouseDrag (mouse ({ targetX, bandY }, {}, true));
+        const auto afterDrag = session.getLoopRange();
+        CHECK (afterDrag.start == doctest::Approx (1.5).epsilon (0.06));
+
+        CHECK (timeline.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)));
+
+        timeline.mouseDrag (mouse ({ xAt (5.0), bandY }, {}, true));
+        timeline.mouseUp (mouse ({ xAt (5.0), bandY }, {}, true));
+
+        CHECK (session.getLoopRange().start == doctest::Approx (afterDrag.start));
+        CHECK (session.getLoopRange().end == doctest::Approx (afterDrag.end));
+    }
+
+    // --- Esc cancels a pending toggle: mouse-up must not flip loop playback --
+    {
+        REQUIRE_FALSE (session.isLoopEnabled());
+        timeline.mouseDown (mouse ({ xAt (3.0), bandY }, {}, false));
+        CHECK (timeline.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)));
+        timeline.mouseUp (mouse ({ xAt (3.0), bandY }, {}, false));
+        CHECK_FALSE (session.isLoopEnabled());
+    }
+
+    // --- disabled mid-drag: further drag events are ignored ----------------
+    {
+        const auto rangeBefore = session.getLoopRange();
+        const auto geom = rrs::loopband::layout (rangeBefore, window, area);
+        REQUIRE (geom.visible);
+
+        timeline.mouseDown (mouse ({ geom.endX, bandY }, {}, false));
+        timeline.mouseDrag (mouse ({ xAt (4.5), bandY }, {}, true));
+        const auto afterDrag = session.getLoopRange();
+        CHECK (afterDrag.end == doctest::Approx (4.5).epsilon (0.06));
+
+        timeline.setEnabled (false);
+        timeline.mouseDrag (mouse ({ xAt (8.0), bandY }, {}, true));
+        timeline.mouseUp (mouse ({ xAt (8.0), bandY }, {}, true));
+        CHECK (session.getLoopRange().end == doctest::Approx (afterDrag.end));
+
+        timeline.setEnabled (true);
+        CHECK_FALSE (session.isLoopEnabled());
+    }
+
+    juce::ignoreUnused (lastStatus, lastStatusError);
+    session.close();
 }

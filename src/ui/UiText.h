@@ -422,6 +422,7 @@
     X(Engine_LoopInConcertTake) \
     X(Engine_RecordLoopTooShort) \
     X(Engine_RecordLoopPunchConflict) \
+    X(Engine_RecordWhileLooping) \
     X(Engine_RecordRefused)
 
 #define RRS_UI_TEXT_KEYS(X) \
@@ -609,6 +610,14 @@
     X(Timeline_SnapOptionTenth) \
     X(Timeline_SnapOptionQuarter) \
     X(Timeline_SnapOptionSecond) \
+    X(Timeline_LoopBandTooltip) \
+    X(Timeline_LoopMenuHeader) \
+    X(Timeline_LoopMenuEnable) \
+    X(Timeline_LoopMenuDisable) \
+    X(Timeline_LoopMenuClear) \
+    X(Timeline_LoopStatusOn) \
+    X(Timeline_LoopStatusOff) \
+    X(Timeline_LoopStatusCleared) \
     X(Sidebar_Device) \
     X(Sidebar_Channels) \
     X(Sidebar_Status) \

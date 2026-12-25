@@ -422,6 +422,7 @@ namespace rrs::detail
             case TextKey::Engine_LoopInConcertTake: return "Loop range and loop playback are not available in a concert recording session.";
             case TextKey::Engine_RecordLoopTooShort: return "To record in loop mode, the length of loop must be greater than 2 seconds.";
             case TextKey::Engine_RecordLoopPunchConflict: return "Recording can be done in either loop mode or punch in/out mode, but not both at the same time!";
+            case TextKey::Engine_RecordWhileLooping: return "Stop loop playback before recording. Loop recording is not available yet.";
             case TextKey::Engine_RecordRefused: return "The audio engine refused to start recording.";
             case TextKey::Common_Ok: return "OK";
             case TextKey::Common_Cancel: return "Cancel";
@@ -606,6 +607,14 @@ namespace rrs::detail
             case TextKey::Timeline_SnapOptionTenth: return "0.1 s";
             case TextKey::Timeline_SnapOptionQuarter: return "0.25 s";
             case TextKey::Timeline_SnapOptionSecond: return "1 s";
+            case TextKey::Timeline_LoopBandTooltip: return "Loop band: drag in the strip to set a range, drag a handle to resize, Alt+drag to move, click inside to toggle loop playback, right-click for the menu.";
+            case TextKey::Timeline_LoopMenuHeader: return "Loop";
+            case TextKey::Timeline_LoopMenuEnable: return "Turn loop playback on";
+            case TextKey::Timeline_LoopMenuDisable: return "Turn loop playback off";
+            case TextKey::Timeline_LoopMenuClear: return "Clear loop range";
+            case TextKey::Timeline_LoopStatusOn: return "Loop playback on.";
+            case TextKey::Timeline_LoopStatusOff: return "Loop playback off.";
+            case TextKey::Timeline_LoopStatusCleared: return "Loop range cleared.";
             case TextKey::Sidebar_Device: return "Device";
             case TextKey::Sidebar_Channels: return "Channels";
             case TextKey::Sidebar_Status: return "Status";

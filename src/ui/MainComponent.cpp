@@ -215,6 +215,12 @@ namespace rrs
             else
                 cycleTimeSnap();
         };
+        // Epic 8 phase 5b: loop-band errors/successes surface through the existing
+        // status line (errors are canonical engine text and get localised there).
+        timeline.onLoopStatus = [this] (const juce::String& message, bool isError)
+        {
+            showStatus (message, isError);
+        };
         addAndMakeVisible (transportLabel);
         addAndMakeVisible (statusLabel);
         addAndMakeVisible (selectionLabel);
@@ -3937,6 +3943,7 @@ namespace rrs
         }
 
         refreshTransportUi();
+        timeline.repaint();
     }
 
     //==============================================================================

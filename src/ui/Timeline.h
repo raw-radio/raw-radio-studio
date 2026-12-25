@@ -23,6 +23,7 @@
 
 #include "studio/Session.h"
 #include "ui/MarkerLayout.h"
+#include "ui/TimelineLoopBand.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineRulerControls.h"
 #include "ui/TrackLaneLayout.h"
@@ -74,6 +75,9 @@ namespace rrs
         std::function<void()> onZoomFit;
         /** Snap chip: `showMenu` = right click, otherwise cycle the step. */
         std::function<void (bool showMenu, juce::Point<int> screenPosition)> onSnapClicked;
+        /** Loop band outcome: errors carry the canonical/engine text (MainComponent
+            localises it), successes carry an already-translated status text. */
+        std::function<void (const juce::String& message, bool isError)> onLoopStatus;
 
         /** X at which `seconds` sits for `window` — the arrangement's window, which is
             frozen while a take records (JIT). Shared with MainComponent, so the lane
@@ -92,16 +96,17 @@ namespace rrs
         void setWindow (rrs::timeline_view::Window window);
 
         /** The markers/regions to draw (cm import). MainComponent rebuilds this only
-            when the session changes (never per frame) — the ruler itself does no
-            session I/O on the paint path. */
+            when the session changes (never per frame) — the marker spans are cached
+            here; the ruler paints them together with the live session state
+            (position, selection, loop range) read on the message thread. */
         void setMarkers (std::vector<rrs::markers::MarkerSpan> markersToDraw);
 
     private:
         void seekFromX (int x);
 
         /** How far the pointer must travel before a press on a marker becomes a drag
-            (owner rule: a click that stays put is still a seek). */
-        static constexpr int dragThresholdPx = 3;
+            (owner rule: a click that stays put is still a seek). The loop band uses
+            the same threshold (`loopband::dragThresholdPx`). */
 
         /** The marker gesture in flight. `hit` is the pure `markers::hitTest` result,
             remembered with the geometry the press STARTED from (the session moves the
@@ -123,6 +128,34 @@ namespace rrs
         };
 
         MarkerPress markerPress;
+
+        /** Epic 8 phase 5b: the loop-band gesture in flight. */
+        struct LoopPress
+        {
+            rrs::loopband::Owner owner = rrs::loopband::Owner::none;
+            int downX = 0;
+            double downSeconds = 0.0;
+            double originalStart = 0.0;
+            double originalEnd = 0.0;
+            /** Pointer-to-edge distance at the press (resize handles stay under
+                the pointer without jumping). */
+            double grabOffsetSeconds = 0.0;
+            bool moved = false;
+
+            bool active() const noexcept { return rrs::loopband::isBandOwner (owner); }
+        };
+
+        LoopPress loopPress;
+
+        void startLoopPress (rrs::loopband::Owner owner, const juce::MouseEvent&);
+        void dragLoopTo (int x);
+        void showLoopBandMenu (juce::Point<int> screenPosition);
+        void reportLoopError (const juce::String& error);
+        void reportLoopStatus (const juce::String& message);
+        /** Cursor/tooltip for a hovered band/handle position (false when the
+            pointer is not claimed by the loop band). `markerHit` mirrors the
+            gesture priority: a marker wins over the band body/create/toggle. */
+        bool updateLoopBandHover (juce::Point<int> position, bool markerHit);
 
         /** Remembers `hit` for the press (only a marker with a real engine ID is
             draggable, so a stale/anonymous span still behaves like empty ruler). */
