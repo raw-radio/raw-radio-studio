@@ -11,7 +11,11 @@ reconstructed from the corresponding GitHub Releases; the product roadmap and
 the "what is delivered / still open" status live in
 [`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md) and the `docs/EPIC*_GAPS.md` files.
 
-## [Unreleased]
+## [0.1.4-alpha] - 2026-12-25
+
+Fifth alpha — Epic 9 (concert pipeline: record → mix → master) and Epic 8 (Arrangement UX),
+EN/RU UI localisation and the out-of-app mixing mentor. `docs/STUDIO_SPEC.md` is **1.44.0**;
+live status per epic stays in `docs/EPIC8_GAPS.md` / `docs/EPIC9_GAPS.md`.
 
 Epic 9 markup stage — the studio now **authors** markers and regions (requirement FR-CM-8,
 `docs/STUDIO_SPEC.md` §3.9.2, spec **1.14.4**): in the `Markup` list panel **and** by a drag on the
@@ -122,6 +126,56 @@ on a packaged build is still pending.
   a fader drag over a curve is **one gesture** — one undo transaction, one save on mouse-up, no
   `restartPlayback()` per move — and works during playback. `automation: [{trackIndex, points: []}]`
   in a recipe now clears the track's volume automation; `persist=false` is honoured by clear/set/offset.
+- **Epic 8 — Arrangement UX** (`docs/EPIC8_GAPS.md`, `docs/MANUAL_TEST_EPIC8.md`):
+  phase 1a/1b — device panel → collapsible left sidebar, manual mixer collapse, lane-height
+  floor 56 px + vertical scroll + 56/72/96 preset, in-lane arm/mute/solo, input selector and
+  mini level indicator; phase 2 — clip waveforms from the engine's `RecordingThumbnailManager`;
+  the input-routing & recording-semantics package; phase 3a/3b — latency / XRUN / CPU runtime
+  diagnostics in a compact status strip and active input channels in stable L/R meter pairs;
+  phase 4 — follow gate, seconds-grid snap and ruler zoom controls; phase 5a/5b/5c — loop
+  range/playback core + record-pass safety, the loop band in the ruler with gestures and a
+  record-while-looping guard, and punch-in/out with auto-stop. **Loop-record is deferred**
+  (decision A); manual acceptance `[3]`/`[4]`/`[5]` is pending.
+- **Epic 9 — concert pipeline** (`docs/EPIC9_GAPS.md`, `docs/PLAN_MIX_MASTERING.md`): read-only
+  import of `concert-master` sessions (R1, accepted on `lissa-day-041226`); the native
+  `cm`-compatible 18–32-channel recorder with `record.json` v3 / `journal.jsonl` / 48 kHz
+  24-bit WAVs (R2-A); the Inputs/Tracks model with overdub takes, `Monitor` and trim (R2b);
+  timeline zoom/follow and `--bench-project` (R3); per-track stereo meters, the master output
+  protection, stems selection, gain staging, the input `MON` bus and the routing model with
+  presets (R4/R4b, partial). The recording soak gate (`docs/RECORDING_SOAK.md`) has **not**
+  been passed, so live concerts stay on `cm-record`.
+- **EN/RU UI and engine-error localisation** (P0.5 / P0.5b): all user-facing GUI strings go
+  through a `TextKey` catalog with a Russian translation and the `ui.language` setting; engine
+  messages stay canonical English and are localised at the UI boundary through
+  `EngineStatusText` and the `Engine_*` catalog (395 keys, RU argument dictionary). Manual
+  check — `docs/MANUAL_TEST_I18N.md` §8 (pending).
+- **Mix data v3, FX windows, buses and `mix.json`** (P0 / P1 / P3, `docs/MANUAL_TEST_P1.md`,
+  `docs/MANUAL_TEST_C4.md`): plugin-editor window/scroll fixes and draggable/resizable in-app
+  windows; `MixRecipe` v3 scenes as exact snapshots, multi-clip / double-track `clipEdits`,
+  per-plugin bypass and plugin settings/chain copy/paste; mixer buses/sends/return, the master
+  section with the master chain and live LUFS/TP meter, `mix.json` Save/Load in the GUI and
+  scene badges. Concert prep: `Open` a session without recording (`FR-CAP-28`), 0.1 dB faders
+  (`FR-MX-9`), mono VU (`FR-MET-1`) and retake/collapse (`FR-CAP-29`, `FR-MX-10`).
+- **Automation P2-1 / P2-2** (`docs/UX_AUTOMATION.md`, `docs/MANUAL_TEST_P2.md`): `MixRecipe` v4
+  (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`), per-track
+  `read/touch/latch/write` modes and write-on-move passes (one undo `Automation pass` + one
+  save), the automation lane UI (track lane + master lane, Bézier points, snap); then
+  plugin-parameter automation (`MixRecipe` v5 `pluginAutomation[]`, track/bus/master scope,
+  FX-panel parameter rows and plugin lane) plus the P2-2 review dedup refactor.
+- **Mastering P4** (`docs/MANUAL_TEST_P4.md`, `docs/UX_AB_REFERENCE.md`,
+  `docs/UX_MASTERING_SETTINGS.md`): master LUFS-M meter, background render report with
+  `masterChain[].version` / `ok` / `measureError`, hardened export CLI validation, `--tracks`
+  selection, progress/Cancel, NFC and ±1 ms, the reference A/B model, streaming plugin and
+  `MIX↔REF` panel, and per-session mastering targets with a settings dialog.
+- **P5-0 / P5-3.1 mono check** (`docs/MONO_CHECK.md`, `docs/MANUAL_TEST_P5.md`): ADR 0006 and
+  the mono-check contract; folded-mono measurement (`monoSumIntegratedLufs`,
+  `monoSumTruePeakDb`, `deltaStereoMonoLu`) in `--measure` JSON and `.report.json`; P5-1
+  on-site plugin checks (candidates not approved) and P5-2 own mono-safe plugin in the separate
+  `raw-radio-studio-stereo` repository (not bundled).
+- **R7 mentor v1, out-of-app** (`docs/MANUAL_TEST_AGENT.md`): `context.json` export, the
+  `opencode` skill with a read-only agent under `mentor/opencode/`, and the context verifier
+  `scripts/check-mentor-context.py` (FR-MM-16 partial; an in-app Assistant remains out of
+  scope, NG12).
 
 ### Changed
 
@@ -153,6 +207,19 @@ on a packaged build is still pending.
   ceiling, no dither) instead of the plain render; `--plain-render` keeps the old path (`adb74ea`).
 - **`lockedPanels` is six now** — the FX panel (`fx`) joins the panels disabled while a render owns the
   Edit (`dca0e55`).
+- **New mix scenes are stored as v3 full snapshots** (`docs/PLAN_STUDIO_LEVEL.md` P1-3): exact
+  plugin chains (`pluginsExact`), per-plugin `enabled`, `clipEdits`; older 0.1.3 builds reject a
+  `version: 3` scene, so migration is explicit (`Store current mix as scene`) and v1/v3 scenes can
+  coexist in one concert.
+
+### Fixed
+
+- **Concert recorder reliability (`FR-CAP-30` / `FR-CAP-31`)**: prealloc growth reserves only the
+  delta and the prealloc tail is released on finalize/reclaim (best effort with a warning); a
+  concert take locks channel stop/undo/redo/routing edits while the recorder is active
+  (`Concert_ChannelLockedStatus`).
+- **Native plugin editor drawn outside its frame** (P0-1, `docs/MANUAL_TEST_FX_WINDOWS.md`) and
+  in-app window drag/resize/persist (P0-2/P0-3).
 
 ### Infrastructure
 
@@ -179,6 +246,11 @@ on a packaged build is still pending.
 - A **first** import of a concert project without `studio/` still seeds the two-input studio default
   before the concert tracks exist, so the manifest's hardware numbering does not reach that first
   open (follow-up).
+- Manual acceptance on packaged builds is pending for Epic 8 (`docs/MANUAL_TEST_EPIC8.md`
+  `[3]`/`[4]`/`[5]`) and for P2/P4/P5/R7 (`docs/MANUAL_TEST_P2.md`, `docs/MANUAL_TEST_P4.md`,
+  `docs/MANUAL_TEST_P5.md`, `docs/MANUAL_TEST_AGENT.md`); loop-record is deferred (decision A), the
+  recording soak gate (`docs/RECORDING_SOAK.md`) is not passed, and an in-app assistant is out of
+  scope (NG12).
 
 ## [0.1.3-alpha] - 2026-10-15
 
@@ -320,7 +392,9 @@ for macOS 12+ and Ubuntu 24.04+, built on Tracktion Engine + JUCE (C++20).
 - **Build/CI** (Epic 0): C++20 + pinned JUCE/Tracktion submodules; macOS +
   Ubuntu CI producing unsigned `.dmg` / `.deb` / `AppImage`.
 
-[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.2-alpha...HEAD
+[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.4-alpha...HEAD
+[0.1.4-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.4-alpha
+[0.1.3-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.3-alpha
 [0.1.2-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.2-alpha
 [0.1.1-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.1-alpha
 [0.1.0-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.0-alpha
