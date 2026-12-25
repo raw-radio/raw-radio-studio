@@ -2,13 +2,82 @@
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.39, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
-`§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (фаза 4); план —
+§7.7–§7.40, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
+`§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (фаза 5a); план —
 [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5, §5.5, §5.7, §6, §7);
-канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.41.0**; **Epic 8 фаза 4 — code
-complete**).
+канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.42.0**; **Epic 8 фаза 5a —
+delivered in code**).
 
-## 0. Снимок 2026-12-25 (новый) — Epic 8 фаза 4 (E8-4.1/4.2a/4.2b/4.3) — code complete (`e82514c`); ручная приёмка `[4]` pending
+## 0. Снимок 2026-12-25 (новый) — Epic 8 фаза 5a (loop-range/playback core, record-pass safety) — delivered (`116a4dd`); 5b/5c next
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `116a4dd`** — `merge: Epic 8 phase 5a — loop range/playback core and record-pass safety (E8-5.1/safety)` (`--no-ff --signoff`; ветка `feat/e8-5a-loop-core` от `main` `7b58035`: `0bdd55c` + фикс `6d69c9c`; **8 файлов, +1825/−8**; новый `src/studio/LoopRangeMath.h`); ранее merge `e82514c` (4, `0c521f6`; 12 файлов, +1272/−46; `TimeGridSnap.h`, `TimelineRulerControls.h`), merge `6a80bec` (3b, `9949f5e`; 4 файла, +648/−51; `InputMeterPairs.h`), merge `678374a` (3a, `ab6ed79` + фикс `05aaa7b`; 11 файлов, +1463/−8; `RuntimeDiagnostics.h`), docs `e319528`, merge R7 `338ca03`; + текущий docs-коммит (локально, не запушен) |
+| Ревью | `code-reviewer`: 1-й раунд **`changes requested`** (M1 dirty) → `6d69c9c` (M1 dirty + миноры); **дельта-ревью pending** |
+| Гейт 2 (ASan) | на `6d69c9c` (105, инкрементально): сборка **1492.21 s**, `ctest` **12/12**, **557.05 s** (integration 494.31 s); unit **307 / 275 906**; targeted **13/13 (301)**, регресс **41/41 (5266)**, **12/12 (280)** |
+| Числа | Mac fast-set **3/3**; `--i18n` OK; `add_test=12` |
+| Что вошло | **Session loop API:** `setLoopRange`/`clearLoopRange`/`getLoopRange`/`hasLoopRange`/`setLoopEnabled`/`isLoopEnabled`; диапазон в TRANSPORT-состоянии Edit (`loopPoint1`/`loopPoint2`, переживает save/open, не undo), `looping` — флаг; `edit->markAsChanged()` при фактическом изменении (CachedValue `um=nullptr`; без undo; неизменённые значения не пачкают). **Guards:** нет сессии; запись / record pass; concert RECORDING-сессия (обычная концертная студийная допускает loop); A/B measurement; enable без диапазона — `"Set a loop range first."`; `clearLoopRange` сбрасывает точки и `looping` (идемпотентно); non-finite/вне таймлайна — отказ. **Open reset:** loop-точки переживают reopen, транзитные `looping`/`recordingPunchInOut` сбрасываются. Сохранённый loop за укороченным таймлайном не клампится. **`LoopRangeMath.h` (pure, `juce_core`):** ordered range, min **0.1 s**, clamp `[0, maxEnd]`, не-инвертирующие `resizeStart`/`resizeEnd`, `move`, `hitTest` (`none`/`start`/`end`/`move`), non-finite санитайз. **Defect 1:** `record()` проверяет `isRecording()` после движка, откат mutes/gate/automation write/`modelTakeActive`, канонические EN-ошибки из публичного `describeEngineRecordRefusal()` (`Engine_LoopNoRange`/`LoopRangeNotFinite`/`LoopRangeOutside`/`LoopWhileRecording`/`LoopInConcertTake`/`RecordLoopTooShort`/`RecordLoopPunchConflict`/`RecordRefused`) + RU. **Defect 2:** self-stop движка в `pollModelRecording` разбирает pass до capture/save; `withRecordPassMutesLifted` только при записи; `beginRecordPassMutes` пропускает `pendingTakeFiles`; гигиена `pendingTakeFiles`. Loop не влияет на `WavExport` |
+| Решения/откл. | **Decision A:** v1 = loop playback + punch; **loop-record отложен** (TE 3.5.0 probe: 1 клип + скрытые `_take_`/дубли/`<Deleted>` — recovery-риски); в 5b при появлении loop-UI нужен guard/решение по `record()` при `looping` (сейчас studio-гейта нет; тесты self-stop используют loop); per-phase dmg нет |
+| Установка | установленная сборка (`c167ee3d…`/`d0d09ea9…`, build `a1dbdf4`/code `a922bbe`) **E8-3/E8-4/E8-5 и R7 не содержит**; installed — awaiting owner acceptance; новая dmg — по решению владельца |
+| Статус | Epic 8 фаза 5a — **delivered in code**; ручная приёмка `MANUAL_TEST_EPIC8.md` `[5]` — **pending у владельца**; остаток фазы 5: **5b loop-band UI/жесты**, **5c punch UI**, **5d docs/приёмка/финальный dmg**; фазы 3 `[3]` и 4 `[4]` — pending у владельца |
+| Follow-up'ы (не блокеры) | `pendingTakeFiles` гигиена; teardown при `stopRecording` на играющем транспорте; guard/решение по `record()` при `looping` в 5b; `-Wshadow` nit (если есть); дельта-ревью `6d69c9c` |
+| Статусы/спека | `STUDIO_SPEC.md` **1.42.0** (delivery note Epic 8 phase 5a; changelog `[1.42.0]`); `EPIC8_GAPS.md` фаза 5a; `MANUAL_TEST_EPIC8.md` `[5]`; `EPIC8_UX_SPEC.md` статус-блок; `PLAN_STUDIO_LEVEL.md`; `HANDOFF_MIX_MASTERING.md` §7.40/§1/§11; `docs/README.md` |
+| Очередь | **Epic 8 фаза 5b → 5c → 5d** (планы — `EPIC8_GAPS.md`; per-phase dmg не делать): **5b** loop band/жесты в ruler (6 px band, handles 8×8, `Alt`+drag move; не ломать scrub/Shift-export/marker/zoom controls) + guard/решение по `record()` при `looping`; **5c** punch (`recordingPunchInOut`, `looping=false`, split старых клипов по in/out + мьют окна, опц. авто-стоп, отказы concert/legacy); **5d** docs/приёмка/финальный dmg; loop-record deferred; ручные приёмки `[3]`/`[4]`/`[5]` pending; **R7 acceptance — ручной**; **in-app Assistant — отдельным решением владельца (NG12)**; P5-1/P5-2/P5-4 — owner acceptance; P5-2 remote/Linux/CI — владелец; очистка кандидатов R — только по решению владельца; фикс macOS-раннера — отдельной строкой |
+| Детали | `EPIC8_GAPS.md` (фаза 5); `HANDOFF_MIX_MASTERING.md` §7.40; `MANUAL_TEST_EPIC8.md` `[5]`; `EPIC8_UX_SPEC.md`; `STUDIO_SPEC.md` 1.42.0; `docs/README.md` |
+
+**Стартовый промпт (Epic 8 фаза 5b → 5c, 2026-12-25):**
+
+```text
+Repo: raw-radio-studio, main HEAD 116a4dd (merge: Epic 8 phase 5a — loop range/playback core
+and record-pass safety (E8-5.1/safety); --no-ff --signoff; branch feat/e8-5a-loop-core from main
+7b58035: 0bdd55c + review fix 6d69c9c; 8 files, +1825/-8; new src/studio/LoopRangeMath.h) +
+current docs commit (local, not pushed). Earlier: merge e82514c (phase 4: 0c521f6; 12 files,
++1272/-46; src/ui/TimeGridSnap.h, src/ui/TimelineRulerControls.h), merge 6a80bec (3b: 9949f5e;
+src/ui/InputMeterPairs.h), merge 678374a (3a: ab6ed79 + 05aaa7b; src/ui/RuntimeDiagnostics.h),
+docs e319528, merge R7 338ca03. Installed build (a1dbdf4/a922bbe): dmg
+c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7 (15 295 314 B), binary d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6
+(33 118 144 B, --version 0.1.3) — installed, awaiting owner acceptance; it does NOT contain
+E8-3/E8-4/E8-5 or R7; new dmg by owner decision; rollback $TMPDIR/raw-radio-studio-rollback/
+Applications-raw-radio-studio.app.20261224T165747Z/ = prior f52f156. Epic 8 phase 5a DELIVERED
+in code (merge 116a4dd): Session loop API setLoopRange/clearLoopRange/getLoopRange/
+hasLoopRange/setLoopEnabled/isLoopEnabled (range in Edit TRANSPORT state loopPoint1/2,
+persists, not undo; looping playback flag; markAsChanged on actual change, no undo; guards: no
+session, recording/record pass, concert RECORDING session, A/B measurement; enable without
+range refused "Set a loop range first."; clear resets points and looping; non-finite/outside
+refused; open reset resets looping and recordingPunchInOut while keeping loop points; saved loop
+beyond shortened timeline not clamped); LoopRangeMath.h (pure, juce_core: ordered range, min
+0.1 s, clamp [0, maxEnd], non-inverting resizeStart/resizeEnd, clamped move, hitTest
+none/start/end/move, non-finite sanitising); record-pass safety Defects 1/2 (record() checks
+isRecording() after engine and rolls back mutes/gate/automation write/modelTakeActive with
+canonical errors Engine_LoopNoRange/LoopRangeNotFinite/LoopRangeOutside/LoopWhileRecording/
+LoopInConcertTake/RecordLoopTooShort/RecordLoopPunchConflict/RecordRefused + RU via public
+describeEngineRecordRefusal(); pollModelRecording teardown on engine self-stop;
+withRecordPassMutesLifted re-mutes only while recording; beginRecordPassMutes skips
+pendingTakeFiles; loop does not affect WavExport). Decision A: v1 = loop playback + punch;
+loop-record deferred (TE 3.5.0 probe: 1 clip + hidden _take_/dupes/<Deleted> — recovery
+risks). Review code-reviewer: round 1 changes requested (M1 dirty) -> 6d69c9c; delta review
+PENDING. Gate 2 ASan on 6d69c9c: build 1492.21 s, ctest 12/12, 557.05 s (integration 494.31 s);
+unit 307 / 275 906; targeted 13/13 (301), regress 41/41 (5266), 12/12 (280); Mac fast-set 3/3;
+--i18n OK; add_test=12. Remaining phase 5: E8-5b loop band/gestures in the ruler (6 px band,
+8x8 handles, Alt+drag move; must not break scrub/Shift-export/marker/zoom controls) + guard/
+decision for record() while looping (no studio gate now; self-stop tests use loop); E8-5c
+punch (UI recordingPunchInOut, looping=false on punch, split old clips at in/out + mute window,
+optional auto-stop, concert/legacy refusals); E8-5d docs/acceptance/final dmg; manual [5]
+PENDING (owner); no per-phase dmg. Follow-ups (not blockers): pendingTakeFiles hygiene; teardown
+at stopRecording on a playing transport; guard for record while looping in 5b; -Wshadow nit
+(if any); delta review 6d69c9c. Queue: phase 5b -> 5c -> 5d -> final acceptance / optional
+dmg; phase 3/4/5 manual pending (owner); R7 acceptance — manual (owner); in-app Assistant —
+separate owner decision (NG12); owner acceptance of the installed build per MANUAL_TEST_P2/
+P4/I18N 8/P5 [5-3]/CONCERT_PREP/C4/P1/C3/FX_WINDOWS; P5-1/P5-2/P5-4 owner acceptance; P5-2
+remote/Linux/CI owner; cleanup candidates only on owner decision. Documents: STUDIO_SPEC.md
+1.42.0 (delivery note Epic 8 phase 5a; changelog [1.42.0]), EPIC8_GAPS.md phase 5,
+MANUAL_TEST_EPIC8.md [5], EPIC8_UX_SPEC.md status block, PLAN_STUDIO_LEVEL.md,
+HANDOFF_MIX_MASTERING.md 7.40/1/11, HANDOFF_NEXT_SESSION.md, docs/README.md.
+```
+
+---
+
+## 0-пред-Epic8-5a 2026-12-25 — Epic 8 фаза 4 (E8-4.1/4.2a/4.2b/4.3) — code complete (`e82514c`); ручная приёмка `[4]` pending (история)
 
 | Что | Значение |
 |---|---|
@@ -25,7 +94,7 @@ complete**).
 | Очередь | **Epic 8 фаза 5** (планы — `EPIC8_GAPS.md`; per-phase dmg не делать): **E8-5.0** обязательный probe семантики Tracktion 3.5 loop/punch → **E8-5.1** loop-range + loop playback → **5.2** loop band/жесты → **5.3** loop-record → **5.4** punch-in/out → **5.5** guards/i18n/приёмка (model-driven, concert/legacy — отказ; loop-жест только в 6 px band) → финальная приёмка / опц. dmg; ручные приёмки `[3]`/`[4]` — pending; **R7 acceptance — ручной**; **in-app Assistant — отдельным решением владельца (NG12)**; P5-1/P5-2/P5-4 — owner acceptance; P5-2 remote/Linux/CI — владелец; очистка кандидатов R — только по решению владельца; фикс macOS-раннера — отдельной строкой |
 | Детали | `EPIC8_GAPS.md` (фаза 4); `HANDOFF_MIX_MASTERING.md` §7.39; `MANUAL_TEST_EPIC8.md` `[4]`; `EPIC8_UX_SPEC.md`; `STUDIO_SPEC.md` 1.41.0; `USAGE.md`/`USAGE_RU.md`; `docs/README.md` |
 
-**Стартовый промпт (Epic 8 фаза 5, 2026-12-25):**
+**Стартовый промпт (Epic 8 фаза 4 → 5, 2026-12-25, история):**
 
 ```text
 Repo: raw-radio-studio, main HEAD e82514c (merge: Epic 8 phase 4 remainder — follow gate,

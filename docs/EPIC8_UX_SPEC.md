@@ -4,7 +4,7 @@
 > **согласованы владельцем**; этот документ переводит их в точные размеры, цвета и состояния,
 > реализуемые **средствами самого JUCE** (`paint()`, примитивы) без новых зависимостей и ассетов.
 >
-> **Статус фаз (фаза 4 sync, 2026-12-25):** **1a — delivered**; **1b — delivered**; **2 (волна) —
+> **Статус фаз (фаза 5a sync, 2026-12-25):** **1a — delivered**; **1b — delivered**; **2 (волна) —
 > delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`); **input routing & recording semantics — delivered**
 > (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`; делегированы shared-span trim/engine-switch);
 > **4 — code complete** (merge `e82514c`: `feat/e8-4-timeline` от `7cc1c11`: `0c521f6`; E8-4.1
@@ -14,8 +14,12 @@
 > LAT/XRUN/CPU + статус-строка 28 px + компактный метр (`678374a`) и пары активных каналов
 > в `MeterPanel` IN (`6a80bec`), без патча Tracktion (`getXRunCount()` JUCE напрямую); ручная
 > приёмка `[3]` pending; откл. `--` вместо `—` и ` | ` вместо ` · ` (ASCII guard), `worstCase`
-> 9999.9/100/9999; **5 — не начата — следующая** (loop/punch только model-driven, concert/legacy —
-> отказ; loop-жест только в 6 px band). Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md`,
+> 9999.9/100/9999; **5 — 5a delivered** (merge `116a4dd`: `feat/e8-5a-loop-core` от `7b58035`:
+> `0bdd55c` + фикс `6d69c9c`; 8 файлов, +1825/−8; новый `src/studio/LoopRangeMath.h`; loop-range
+> model + loop playback core + record-pass safety; дельта-ревью pending); **5b loop band/жесты
+> (6 px band, handles 8×8, Alt+drag move; не ломать scrub/Shift-export/marker/zoom controls) и
+> 5c punch — pending**; **loop-record отложен (decision A)**; loop/punch только model-driven,
+> concert/legacy — отказ. Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md`,
 > чек-лист — [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (статусы разделов заполнены, ручные
 > прогоны pending).
 >
@@ -755,9 +759,12 @@ L/R пара (в строке):        Mono (1 канал):
 
 ## 7. Таймлайн (фаза 4)
 
-> **Статус (фаза 4 sync, 2026-12-25): code complete** — merge `e82514c` (`feat/e8-4-timeline` от
+> **Статус (фаза 5a sync, 2026-12-25): фаза 4 — code complete** — merge `e82514c` (`feat/e8-4-timeline` от
 > `7cc1c11`: `0c521f6`; E8-4.1 follow gate, E8-4.2a/b seconds-grid snap, E8-4.3 ruler controls;
-> база R3-5 `d91b3b2`). Ручная приёмка `[4]` pending. Спека ниже описывает намерение; **фактические
+> база R3-5 `d91b3b2`). Ручная приёмка `[4]` pending. **Фаза 5a — model/playback core delivered**
+> (merge `116a4dd`: `feat/e8-5a-loop-core` от `7b58035`: `0bdd55c` + фикс `6d69c9c`;
+> `LoopRangeMath.h`, `Session` loop API, guards, open reset, record-pass safety); **loop-band UI
+> (5b) и punch UI (5c) pending**; loop-record отложен (decision A). Спека ниже описывает намерение; **фактические
 > отклонения реализации (зафиксированы в `EPIC8_GAPS.md`, фаза 4):**
 >
 > - **Диапазон зума:** кламп **4–400 px/s не вводился** — сохранена span-модель R3

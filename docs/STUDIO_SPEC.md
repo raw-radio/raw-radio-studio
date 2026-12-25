@@ -5,8 +5,55 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.41.0
-> **Last updated:** 2026-12-25 (**delivery note: Epic 8 phase 4 — follow gate, seconds-grid snap
+> **Document version:** 1.42.0
+> **Last updated:** 2026-12-25 (**delivery note: Epic 8 phase 5a — loop-range/loop-playback core
+> and record-pass safety; no requirement text amended, no requirement IDs added — FR/NFR
+> unchanged**): **E8-5.1 (model side) + E8-5.0 probe safety** — merge **`116a4dd`**
+> (`merge: Epic 8 phase 5a — loop range/playback core and record-pass safety (E8-5.1/safety)`;
+> `--no-ff --signoff`; branch `feat/e8-5a-loop-core` from `main` `7b58035`: `0bdd55c`
+> `feat(studio): loop range/playback core + record-pass safety (E8-5a)` + review fix `6d69c9c`
+> `fix(studio): E8-5a review — mark loop edits dirty, sanitise loop maths, guards/tests`;
+> **8 files, +1825/−8**; new `src/studio/LoopRangeMath.h`). Review round 1 `changes requested`
+> (M1 dirty) → `6d69c9c` (M1 dirty + minors); **delta review pending**. Gate 2 ASan on `6d69c9c`:
+> build 1492.21 s, `ctest` **12/12**, **557.05 s** (integration 494.31 s); unit **307 / 275 906**;
+> targeted **13/13 (301)**, regress **41/41 (5266)**, **12/12 (280)**; Mac fast-set 3/3;
+> `--i18n` OK; `add_test=12`. **Session loop API:** `setLoopRange(start, end, error)` /
+> `clearLoopRange(error)` / `getLoopRange()` / `hasLoopRange()` / `setLoopEnabled(bool, error)` /
+> `isLoopEnabled()`; range lives in the Edit's TRANSPORT state (`loopPoint1`/`loopPoint2`,
+> persists with the session, not undo), `looping` is the playback flag; `edit->markAsChanged()`
+> on actual stored-state change (no undo step; unchanged values do not dirty); **guards** — no
+> session, recording / record pass, concert RECORDING session (ordinary concert studio session
+> allowed), A/B measurement; enabling without a range → `"Set a loop range first."`; clear resets
+> points and `looping` (idempotent); non-finite / entirely-outside input refused. **Open reset:**
+> loop points survive save/reopen, transient `looping` and `recordingPunchInOut` reset on open
+> (open reset stays clean). **`LoopRangeMath.h` (pure, `juce_core`):** ordered range, minimum
+> **0.1 s** (UX floor, separate from the engine's 2 s loop-record limit), clamp to
+> `[0, maxEnd]`, non-inverting `resizeStart`/`resizeEnd`, clamped `move`, band `hitTest`
+> (`none`/`start`/`end`/`move`), non-finite sanitising (NaN never propagates; timeline shorter
+> than the minimum keeps the range inside `[0, maxEnd]`). **Defect 1:** `record()` checks
+> `isRecording()` after the engine; a silent refusal rolls back clip mutes / monitor gate /
+> automation write / `modelTakeActive`, returns false with a canonical EN error from the public
+> `describeEngineRecordRefusal()`: `Engine_LoopNoRange`, `Engine_LoopRangeNotFinite`,
+> `Engine_LoopRangeOutside`, `Engine_LoopWhileRecording`, `Engine_LoopInConcertTake`,
+> `Engine_RecordLoopTooShort`, `Engine_RecordLoopPunchConflict`, `Engine_RecordRefused` + RU.
+> **Defect 2:** engine self-stop (looping toggle → `stopIfRecording`, seek, `stopRecording`)
+> tears the record pass down in `pollModelRecording` before capture/save; `withRecordPassMutesLifted`
+> re-mutes only while recording; `beginRecordPassMutes` skips `pendingTakeFiles`; pendingTakeFiles
+> hygiene; loop does **not** affect `WavExport` (rendered file matches loop-off). **Decision A:**
+> v1 = **loop playback + punch**; **loop-record deferred** (TE 3.5.0 probe: `record()` on a looped
+> transport gives 1 clip + hidden `_take_` files / duplicates / `<Deleted>` — recovery risks); in
+> 5b, when the loop UI lands, add a guard/decision for `record()` while `looping` (no studio gate
+> now; self-stop tests use loop). **Phase 5 status: 5a delivered in code; remaining — E8-5b loop
+> band/gestures in the ruler (6 px band, 8×8 handles, `Alt`+drag move; don't break scrub /
+> Shift-export / markers / zoom controls), E8-5c punch UI (`recordingPunchInOut`, `looping=false`
+> on punch, split old clips at in/out + mute window, optional auto-stop, concert/legacy refusals),
+> E8-5d docs/acceptance/final dmg; per-phase dmg no.** Installed dmg `c167ee3d…`/`d0d09ea9…` does
+> not contain E8-3/E8-4/E8-5/R7; `main` HEAD `116a4dd`. Docs: `EPIC8_GAPS.md`,
+> `MANUAL_TEST_EPIC8.md`, `EPIC8_UX_SPEC.md`, `PLAN_STUDIO_LEVEL.md`,
+> `HANDOFF_MIX_MASTERING.md` §7.40, `HANDOFF_NEXT_SESSION.md`, `docs/README.md`; changelog
+> `[1.42.0]`.
+>
+> **Last updated (previous),** 2026-12-25 (**delivery note: Epic 8 phase 4 — follow gate, seconds-grid snap
 > and ruler zoom controls; no requirement text amended, no requirement IDs added — FR/NFR
 > unchanged**): **E8-4.1** — `src/ui/TimelineViewState.h` `shouldFollowTransport(isPlaying,
 > isRecording, followFlag)` + `followPlayheadIfRolling(...)`; `MainComponent::refreshTimelineWindow`
@@ -914,8 +961,8 @@
 > [§4.9](#49-recording-soak-parity--gate), [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned),
 > [§9](#9-roadmap-epics-09),
 > [`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) and [`docs/adr/`](adr/README.md).
-> Epic 8 (Arrangement UX) — in progress (phase 4 sync 2026-12-25: 1a/1b/2 + input package +
-> phase 3 3a/3b + phase 4 `e82514c` delivered in code; phase 5 next) —
+> Epic 8 (Arrangement UX) — in progress (phase 5a sync 2026-12-25: 1a/1b/2 + input package +
+> phase 3 3a/3b + phase 4 `e82514c` + phase 5a `116a4dd` delivered in code; 5b/5c next) —
 > [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md)
 > **Owner:** raw-radio project owner
 > **Repository:** https://github.com/raw-radio/raw-radio-studio
@@ -3135,7 +3182,8 @@ preset management, transient region selection) are tracked in
 ### Epic 8 — Arrangement UX
 
 **Status: in progress** — phases 1a, 1b, 2, the input-routing & recording-semantics package, phase 3
-(3a/3b, code) and phase 4 (E8-4.1/4.2a/4.2b/4.3, code) are delivered; phase 5 is not started (see the status
+(3a/3b, code), phase 4 (E8-4.1/4.2a/4.2b/4.3, code) and phase 5a (loop-range/playback core +
+record-pass safety, code) are delivered; phase 5b/5c (loop-band UI, punch UI) are next (see the status
 note at the end of this section and [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md)). This epic records the
 **owner-agreed** arrangement/UX
 rework as a frozen, phase-ordered plan. It is an *interface/ergonomics* epic: it does not
@@ -3157,7 +3205,7 @@ runtime health read-outs, a zoomable/snapping timeline, and loop/punch recording
 | **2** | **Waveform.** Live take drawn from `Engine::getRecordingThumbnailManager()->getThumbnailFor(file)` (the engine writes peaks on the audio thread — RT-safe); ordinary clips drawn via `te::SmartThumbnail`. The waveform is drawn **instead of** the current solid `brand::accent` fill (background dimmed, waveform in the brand colour). |
 | **3** | **Status-bar diagnostics**: latency (round-trip) + **xrun** + **CPU%**. Input meters show **only active channels, in L/R pairs** (today they are hard-wired to 2 channels). *(The «L/R pairs» shorthand predates the concert recorder; for the record/input view it is superseded by the per-channel meters of R2 — FR-CAP-17/23, FR-MET-5. L/R applies to track/master buses, Epic 9 R4.)* **Delivered in code 2026-12-25 (3a `678374a`, 3b `6a80bec`)**: 28 px status strip with LAT·XRUN·CPU triad + compact meter, `AudioEngine::getXRunCount()` (no Tracktion patch), `MeterPanel` IN on fixed hardware pairs; manual `[3]` pending. |
 | **4** | **Timeline**: **pixels-per-second zoom (4–400 px/s)** via Ctrl+wheel and buttons; **page auto-scroll only while playing**; **snap by seconds, off by default**, steps **0.1 / 0.25 / 1 s**. **Delivered in code 2026-12-25 (`e82514c`: E8-4.1 follow gate, E8-4.2a/b seconds-grid snap, E8-4.3 ruler zoom controls `[-][Fit][+]` + snap chip; base R3-5 `d91b3b2`)**: span model kept instead of the 4–400 px/s clamp (min span 1 s, max `min(6 h, 1.05×session)`), hairlines 6 px / alpha 0.55, split grid-only; manual `[4]` pending. |
-| **5** | **Recording**: **loop-record first** (transport loop in/out + `record()`), **then punch-in/out** (same loop range + `edit->recordingPunchInOut = true`). **Pre-roll = the existing count-in** (FR-REC-10). |
+| **5** | **Recording**: **loop range + loop playback** core and **punch-in/out** on the same loop range (`edit->recordingPunchInOut = true`). **Pre-roll = the existing count-in** (FR-REC-10). **Delivered 5a 2026-12-25 (`116a4dd`: `feat/e8-5a-loop-core` from `7b58035`: `0bdd55c` + `6d69c9c`; 8 files, +1825/−8; new `src/studio/LoopRangeMath.h`)**: `Session` loop API (`setLoopRange`/`clearLoopRange`/`getLoopRange`/`hasLoopRange`/`setLoopEnabled`/`isLoopEnabled`), guards (recording/pass/concert recording/A-B), open reset of `looping`/`recordingPunchInOut`, pure `LoopRangeMath.h` (0.1 s min, clamp/resize/move/hitTest, non-finite sanitising), record-pass safety Defects 1/2, 8 `Engine_*` keys EN/RU; loop does not affect `WavExport`. **Remaining: 5b loop-band UI (6 px band, 8×8 handles, `Alt`+drag move), 5c punch UI (split old clips + mute window), 5d docs/acceptance/final dmg. Loop-record deferred (decision A: TE 3.5.0 gives 1 clip + hidden `_take_`/dupes/`<Deleted>` — recovery risks).** |
 
 **Related requirements:** FR-ED-1 (arrangement view), FR-ED-7 (snap/grid — `[target]`,
 previously deferred in Epic 4), FR-REC-7 (punch-in/out and loop-recording — `[target]`,
@@ -3187,13 +3235,15 @@ punch/loop-record `[target]`; both are annotated in their gaps docs.
   multichannel metering is limited to active L/R pairs. Recorded in
   [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md) §«Design decisions».
 
-> **Epic 8 — in progress (phase 4 sync, 2026-12-25).** Phases 1a/1b/2 and the input-routing &
+> **Epic 8 — in progress (phase 5a sync, 2026-12-25).** Phases 1a/1b/2 and the input-routing &
 > recording-semantics package are delivered; phase 3 (3a/3b) is delivered in code
 > (`678374a`/`6a80bec`; manual `[3]` pending); phase 4 is delivered in code (`e82514c`:
-> E8-4.1/4.2a/4.2b/4.3; base R3-5 `d91b3b2`; manual `[4]` pending); phase 5 is not started — **next**;
-> live status, plans and defaults (XRUN `--/unavailable`, no Tracktion patch; compact meter +
-> `MeterPanel` pairs; loop gesture only in 6 px band; loop/punch model-driven only; **no per-phase
-> dmg**) —
+> E8-4.1/4.2a/4.2b/4.3; base R3-5 `d91b3b2`; manual `[4]` pending); phase 5a is delivered in code
+> (`116a4dd`: loop range/playback core + record-pass safety; loop-record deferred — decision A;
+> manual `[5]` pending); remaining phase 5 — 5b loop-band UI/gestures, 5c punch UI, 5d
+> docs/acceptance/final dmg; live status, plans and defaults (XRUN `--/unavailable`, no Tracktion
+> patch; compact meter + `MeterPanel` pairs; loop gesture only in 6 px band; loop/punch
+> model-driven only; **no per-phase dmg**) —
 > [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md), manual checklist
 > [`docs/MANUAL_TEST_EPIC8.md`](docs/MANUAL_TEST_EPIC8.md). This entry freezes the scope, the
 > phase order, and the delivery/verification rules so the work is not re-litigated phase by
@@ -3662,6 +3712,44 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.42.0] — 2026-12-25 — Epic 8: phase 5a loop-range/playback core and record-pass safety
+
+- **Delivery note — no requirement text amended, no requirement IDs added.** Epic 8 phase 5a
+  delivered (E8-5.1 model side + E8-5.0 probe safety); remaining phase 5: 5b loop-band UI, 5c
+  punch UI, 5d docs/acceptance/final dmg; loop-record deferred (decision A); no per-phase dmg.
+- **Merge `116a4dd`** (`merge: Epic 8 phase 5a — loop range/playback core and record-pass safety
+  (E8-5.1/safety)`; `--no-ff --signoff`; branch `feat/e8-5a-loop-core` from `main` `7b58035`:
+  `0bdd55c` + review fix `6d69c9c`; **8 files, +1825/−8**; new `src/studio/LoopRangeMath.h`).
+- **Session loop API:** `setLoopRange` / `clearLoopRange` / `getLoopRange` / `hasLoopRange` /
+  `setLoopEnabled` / `isLoopEnabled`; range stored in the Edit's TRANSPORT state (persists, not
+  undo), `looping` is the playback flag; `markAsChanged()` on actual stored-state change (no undo;
+  unchanged values do not dirty). **Guards:** no session, recording / record pass, concert
+  RECORDING session, A/B measurement; enabling without a range refused (`"Set a loop range
+  first."`); clear resets points and `looping` (idempotent). **Open reset:** loop points survive
+  reopen; transient `looping` and `recordingPunchInOut` reset on open.
+- **`LoopRangeMath.h` (pure):** ordered range, minimum 0.1 s, clamp to `[0, maxEnd]`,
+  non-inverting `resizeStart`/`resizeEnd`, clamped `move`, `hitTest` (`none`/`start`/`end`/`move`),
+  non-finite sanitising.
+- **Record-pass safety (Defects 1/2):** `record()` verifies `isRecording()` after the engine and
+  rolls back mutes / monitor gate / automation write / `modelTakeActive` with canonical errors
+  `Engine_LoopNoRange`, `Engine_LoopRangeNotFinite`, `Engine_LoopRangeOutside`,
+  `Engine_LoopWhileRecording`, `Engine_LoopInConcertTake`, `Engine_RecordLoopTooShort`,
+  `Engine_RecordLoopPunchConflict`, `Engine_RecordRefused` (+ RU); `pollModelRecording` tears the
+  pass down on engine self-stop, `withRecordPassMutesLifted` re-mutes only while recording,
+  `beginRecordPassMutes` skips `pendingTakeFiles`; loop does not affect `WavExport`.
+- **Review (`code-reviewer`):** round 1 `changes requested` (M1 dirty) → `6d69c9c` (M1 dirty +
+  minors); **delta review pending**.
+- **Gate 2 ASan on `6d69c9c`:** build 1492.21 s, `ctest` **12/12**, **557.05 s** (integration
+  494.31 s); unit **307 / 275 906**; targeted **13/13 (301)**, regress **41/41 (5266)**,
+  **12/12 (280)**; Mac fast-set 3/3; `--i18n` OK; `add_test=12`.
+- **Decision A:** v1 = loop playback + punch; loop-record deferred (TE 3.5.0 probe gives 1 clip +
+  hidden `_take_`/duplicates/`<Deleted>` — recovery risks); 5b adds a guard/decision for
+  `record()` while `looping`.
+- **Status:** Epic 8 phase 5a delivered in code; remaining 5b/5c/5d; manual `[5]` pending;
+  `main` HEAD `116a4dd`. Docs synced: `EPIC8_GAPS.md`, `MANUAL_TEST_EPIC8.md`,
+  `EPIC8_UX_SPEC.md`, `PLAN_STUDIO_LEVEL.md`, `HANDOFF_MIX_MASTERING.md` §7.40/§1/§11,
+  `HANDOFF_NEXT_SESSION.md`, `docs/README.md`.
 
 ### [1.41.0] — 2026-12-25 — Epic 8: phase 4 follow gate, seconds-grid snap and ruler zoom controls
 
