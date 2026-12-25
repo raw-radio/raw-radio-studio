@@ -10507,6 +10507,21 @@ namespace rrs
         return fillClipInfo (*clip, info);
     }
 
+    void Session::clampLiveTakeToPunchWindow (double& startSeconds, double& endSeconds) const
+    {
+        if (! isPunchInOutEnabled())
+            return;
+
+        const auto range = getLoopRange();
+
+        if (! looprange::isUsable (range))
+            return;
+
+        startSeconds = juce::jmax (startSeconds, range.start);
+        endSeconds = juce::jmin (endSeconds, range.end);
+        endSeconds = juce::jmax (startSeconds, endSeconds);
+    }
+
     Session::ActiveTake Session::getActiveTake() const
     {
         ActiveTake take;
@@ -10533,8 +10548,11 @@ namespace rrs
                 if (file == juce::File())
                     continue;
 
-                const auto start = juce::jmax (0.0, instance->getPunchInTime (target).inSeconds());
-                const auto head = juce::jmax (start, getPositionSeconds());
+                auto start = juce::jmax (0.0, instance->getPunchInTime (target).inSeconds());
+                auto head = juce::jmax (start, getPositionSeconds());
+
+                // Epic 8 phase 5c: the same punch-window clamp as `getLiveRecordingClip`.
+                clampLiveTakeToPunchWindow (start, head);
 
                 if (! take.active)
                 {
@@ -10597,17 +10615,8 @@ namespace rrs
 
             // Epic 8 phase 5c: with punch armed the engine's punch-in time is
             // `loopStart - 0.5` (the pre-roll) while the real clip is cut to
-            // `[loopStart, loopEnd]` — show the same geometry live.
-            if (isPunchInOutEnabled())
-            {
-                const auto range = getLoopRange();
-
-                if (looprange::isUsable (range))
-                {
-                    startSeconds = juce::jmax (startSeconds, range.start);
-                    endSeconds = juce::jmin (endSeconds, range.end);
-                }
-            }
+            // `[max(punchIn, loopStart), loopEnd]` — show the same geometry live.
+            clampLiveTakeToPunchWindow (startSeconds, endSeconds);
 
             info.startSeconds = juce::jmax (0.0, startSeconds);
             info.endSeconds = juce::jmax (info.startSeconds, endSeconds);
@@ -20772,6 +20781,9 @@ namespace rrs
         endRecordPassMutes();
         endMonitorGate();
         modelTakeActive = false;
+        punchPrepActive = false;
+        punchTakeCoveredWindow = false;
+        punchPrepMutedClips.clear();
         if (guiDebugEnabled())
         {
             juce::String armed;
@@ -24779,21 +24791,29 @@ namespace rrs
         pendingTakeFiles.clear();
 
         // Epic 8 phase 5c: punch prep BEFORE the roll — split the armed tracks'
-        // existing clips at the window edges and mute the window piece (one undo
-        // step "Punch in/out", one save), then resolve the cursor: a cursor
-        // at/past loopEnd + 0.1 rewinds to loopStart - 1.0 (the engine's own
-        // rewind, done deterministically here). The dead zone was already
-        // refused in `record()`.
+        // existing clips at the EFFECTIVE window edges (B1: the muted window
+        // starts at `max(in, resolvedStart)` — a cursor inside the window
+        // records only `[cursor, out]`, muting from `in` would leave a silent
+        // hole `[in, cursor)`) and mute the window piece (one undo step "Punch
+        // in/out", one save). Then resolve the cursor: a cursor at/past
+        // loopEnd + 0.1 rewinds to loopStart - 1.0 (the engine's own rewind,
+        // done deterministically here). The dead zone was already refused in
+        // `record()`.
+        double punchRewindFrom = -1.0;
+
         if (isPunchInOutEnabled())
         {
-            preparePunchTracks();
-
             const auto range = getLoopRange();
             const auto cursor = getPositionSeconds();
             const auto resolved = punch::punchResolvedStart (cursor, range);
 
+            preparePunchTracks (punch::effectivePunchWindow (cursor, range));
+
             if (std::abs (resolved - cursor) > 1.0e-6)
+            {
+                punchRewindFrom = cursor;
                 setPositionSeconds (resolved);
+            }
         }
 
         // Owner's monitor gate: the studio must not soft-monitor the inputs it is
@@ -24852,6 +24872,14 @@ namespace rrs
             if (automationWriteSuspendedForRecording)
                 restoreAutomationWriteAfterRecording();
 
+            // Refused after the prep: put the transport back where the cursor
+            // was (the rewind must not stick) and undo the prep mutes — the
+            // pass ended without a take over the window (B2).
+            if (punchRewindFrom >= 0.0)
+                setPositionSeconds (punchRewindFrom);
+
+            finishPunchPrep (/*keepMutes*/ false);
+
             pendingTakeFiles.clear();
             lastError = describeEngineRecordRefusal();
 
@@ -24870,12 +24898,14 @@ namespace rrs
         return true;
     }
 
-    void Session::preparePunchTracks()
+    void Session::preparePunchTracks (looprange::LoopRange window)
     {
-        if (edit == nullptr || ! hasLoopRange())
-            return;
+        punchPrepActive = false;
+        punchTakeCoveredWindow = false;
+        punchPrepMutedClips.clear();
 
-        const auto window = getLoopRange();
+        if (edit == nullptr || ! looprange::isUsable (window))
+            return;
 
         std::vector<int> engineTracks;
 
@@ -24896,8 +24926,9 @@ namespace rrs
         if (engineTracks.empty())
             return;
 
-        // Plan first so a roll with nothing to split/mute does not open an empty
-        // undo transaction or save.
+        // Plan first over the UNMUTED clips only (already-muted clips need no
+        // split/mute — a repeated roll on already prepared clips must not open
+        // an empty transaction or save) so a no-op roll does nothing.
         struct TrackPlan
         {
             int engineIndex = -1;
@@ -24912,10 +24943,12 @@ namespace rrs
             std::vector<punch::ClipSpan> spans;
 
             for (const auto& clip : clips)
-                spans.push_back ({ clip.clipIndex, clip.startSeconds, clip.endSeconds });
+                if (! clip.isMuted)
+                    spans.push_back ({ clip.clipIndex, clip.startSeconds, clip.endSeconds });
 
             auto plan = punch::planPunchWindow (spans, window, minClipSeconds);
 
+            // Only clips that still need a split or a mute count as work.
             if (! plan.splitTimes.empty() || ! plan.muteClipIndices.empty())
                 plans.push_back ({ engineIndex, std::move (plan) });
         }
@@ -24924,6 +24957,7 @@ namespace rrs
             return;
 
         edit->getUndoManager().beginNewTransaction ("Punch in/out");
+        bool changed = false;
 
         for (const auto& trackPlan : plans)
         {
@@ -24934,13 +24968,15 @@ namespace rrs
 
             // Split at the window edges with the same mechanic as `splitClip`:
             // a copy at the original position, then trim both sides to `t`.
+            // B3: EVERY unmuted clip containing `t` is split (overlapping clips
+            // on one track each get cut — not just the first one found).
             for (const double t : trackPlan.plan.splitTimes)
             {
-                te::Clip::Ptr target;
+                std::vector<te::Clip::Ptr> targets;
 
                 for (auto* clip : engineTrack->getClips())
                 {
-                    if (clip == nullptr)
+                    if (clip == nullptr || clip->isMuted())
                         continue;
 
                     const auto pos = clip->getPosition();
@@ -24948,27 +24984,30 @@ namespace rrs
                     const auto end = pos.time.getEnd().inSeconds();
 
                     if (t > start + minClipSeconds && t < end - minClipSeconds)
-                    {
-                        target = clip;
-                        break;
-                    }
+                        targets.push_back (clip);
                 }
 
-                if (target == nullptr)
-                    continue;
-
-                if (auto* copy = te::insertClipCopy (*engineTrack,
-                                                     te::ClipCopy::fromClip (*target)
-                                                         .withNewItemID (*edit)))
+                for (auto& target : targets)
                 {
-                    copy->setStart (te::TimePosition::fromSeconds (t), true, false);
-                    target->setEnd (te::TimePosition::fromSeconds (t), true);
+                    if (target == nullptr)
+                        continue;
+
+                    if (auto* copy = te::insertClipCopy (*engineTrack,
+                                                         te::ClipCopy::fromClip (*target)
+                                                             .withNewItemID (*edit)))
+                    {
+                        copy->setStart (te::TimePosition::fromSeconds (t), true, false);
+                        target->setEnd (te::TimePosition::fromSeconds (t), true);
+                        changed = true;
+                    }
                 }
             }
 
             // Mute whatever now overlaps the open window (the middle piece(s)).
             // Pieces that only touch a boundary are left audible — the same
-            // strict overlap rule the take capture uses.
+            // strict overlap rule the take capture uses. Track only the clips
+            // THIS prep muted (user mutes are never touched), so the mutes can
+            // be restored if the pass ends without a take (B2).
             for (auto* clip : engineTrack->getClips())
             {
                 if (clip == nullptr || clip->isMuted())
@@ -24979,12 +25018,58 @@ namespace rrs
                                              pos.time.getEnd().inSeconds() };
 
                 if (punch::clipOverlapsWindow (span, window))
+                {
                     clip->setMuted (true);
+                    punchPrepMutedClips.push_back (clip);
+                    changed = true;
+                }
             }
+        }
+
+        if (! changed)
+            return;
+
+        if (! punchPrepMutedClips.empty())
+        {
+            punchPrepActive = true;
+            punchPrepWindow = window;
+            punchTakeCoveredWindow = false;
         }
 
         // One graph rebuild + one save, strictly BEFORE the roll (R6).
         commitStructural();
+    }
+
+    void Session::finishPunchPrep (bool keepMutes)
+    {
+        const bool wasActive = punchPrepActive;
+        punchPrepActive = false;
+        punchTakeCoveredWindow = false;
+
+        auto muted = std::move (punchPrepMutedClips);
+        punchPrepMutedClips.clear();
+
+        if (! wasActive || keepMutes)
+            return;
+
+        // B2: the pass ended WITHOUT a take over the window (early stop before
+        // audio, engine refusal after prep, any no-take teardown) — restore
+        // ONLY the mutes this prep placed. No new undo transaction is opened:
+        // an immediate restore joins the still-open "Punch in/out" transaction,
+        // so one Undo returns the original clip.
+        bool changed = false;
+
+        for (auto& clip : muted)
+        {
+            if (clip == nullptr || ! clip->isMuted())
+                continue;
+
+            clip->setMuted (false);
+            changed = true;
+        }
+
+        if (changed && edit != nullptr)
+            commitStructural();
     }
 
     void Session::pollPunchRecording()
@@ -25056,6 +25141,11 @@ namespace rrs
 
         if (captureTake)
             captureModelTakes();
+
+        // Epic 8 phase 5c (B2): the prep mutes stay only if the captured take
+        // covers the prep window; a no-take pass restores them (split stays).
+        const bool keepPrepMutes = punchPrepActive && captureTake && punchTakeCoveredWindow;
+        finishPunchPrep (keepPrepMutes);
 
         // No pending take name may survive the pass: a legacy take is never
         // captured through the model, and a stale name would otherwise suppress
@@ -25138,6 +25228,13 @@ namespace rrs
                 take.fileName = file.getFileName();
                 take.startSeconds = wave->getPosition().getStart().inSeconds();
                 take.endSeconds = wave->getPosition().getEnd().inSeconds();
+
+                // Epic 8 phase 5c (B2): does a captured take cover the punch prep
+                // window? Decide whether the prep mutes stay or are restored.
+                if (punchPrepActive
+                    && take.endSeconds > punchPrepWindow.start + 1.0e-6
+                    && take.startSeconds < punchPrepWindow.end - 1.0e-6)
+                    punchTakeCoveredWindow = true;
 
                 inputTrackModel.addTakeRecord (binding.index, take);
                 newTakes.push_back ({ binding.index, file, take.startSeconds, take.endSeconds });

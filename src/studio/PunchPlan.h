@@ -74,15 +74,25 @@ namespace rrs::punch
         double end = 0.0;
     };
 
+    /** One split point the prep must apply (per input clip, E8-5c review B3:
+        overlapping clips on the same track each get their own entry). */
+    struct SplitPoint
+    {
+        int clipIndex = -1;   ///< input clip (engine clip-array index)
+        double time = 0.0;    ///< split time inside that clip (seconds)
+    };
+
     /** Pre-roll plan for a punch window on one track (pure):
-        * `splitTimes` — sorted, unique times at which an overlapping clip must
-          be split before the roll (only the window edges that lie strictly
-          inside a clip, further than `minClipSeconds` from either clip edge);
+        * `splitPoints` — per-clip split entries (sorted by time, then clip
+          index); every overlapping clip that spans a window edge gets its own;
+        * `splitTimes` — sorted, unique times (track-wide; the Session splits
+          EVERY clip containing a time, not just the first one);
         * `muteClipIndices` — the input `clipIndex` values of clips that overlap
           the window; after splitting, the piece(s) overlapping the window are
           muted. Clips that merely touch a boundary are NOT listed. */
     struct Plan
     {
+        std::vector<SplitPoint> splitPoints;
         std::vector<double> splitTimes;
         std::vector<int> muteClipIndices;
     };
@@ -145,6 +155,8 @@ namespace rrs::punch
                 if (! (t > clip.start + margin && t < clip.end - margin))
                     continue;
 
+                plan.splitPoints.push_back ({ clip.clipIndex, t });
+
                 const bool alreadyAdded = std::any_of (plan.splitTimes.begin(), plan.splitTimes.end(),
                                                        [t] (double existing)
                                                        { return std::abs (existing - t) <= 1.0e-6; });
@@ -155,6 +167,14 @@ namespace rrs::punch
         }
 
         std::sort (plan.splitTimes.begin(), plan.splitTimes.end());
+        std::sort (plan.splitPoints.begin(), plan.splitPoints.end(),
+                   [] (const SplitPoint& a, const SplitPoint& b)
+                   {
+                       if (std::abs (a.time - b.time) > 1.0e-6)
+                           return a.time < b.time;
+
+                       return a.clipIndex < b.clipIndex;
+                   });
         return plan;
     }
 
@@ -197,6 +217,22 @@ namespace rrs::punch
             return std::max (0.0, range.start - engineRewindSeconds);
 
         return std::max (0.0, looprange::sanitisedTime (cursor));
+    }
+
+    /** The EFFECTIVE muted window for a roll started at `cursor` (B1): the
+        engine records only `[cursor, loopEnd]` when the cursor sits inside the
+        window, so the prep must not mute from `window.start` (a silent hole
+        `[in, cursor)` would stay). `punchResolvedStart` already maps a cursor
+        at/past `loopEnd + 0.1` to `loopStart - 1.0` (which clamps back to
+        `window.start`); a pre-roll before `in` likewise clamps to
+        `window.start`. A dead-zone cursor (refused by the Session before this
+        is used) yields an empty window. */
+    inline looprange::LoopRange effectivePunchWindow (double cursor,
+                                                      looprange::LoopRange window) noexcept
+    {
+        const auto resolved = punchResolvedStart (cursor, window);
+        const auto in = std::min (window.end, std::max (window.start, resolved));
+        return { in, window.end };
     }
 
     /** R5 auto-stop predicate: true once an armed punch roll that is recording

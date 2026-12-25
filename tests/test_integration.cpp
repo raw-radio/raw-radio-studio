@@ -46296,7 +46296,9 @@ TEST_CASE ("timeline: loop band hover, Esc cancel, disabled mid-drag and empty m
 // tree as regression on those engine facts; the fact block below is the
 // verified summary the 5c implementation is built on.
 //
-// FACT BLOCK — Tracktion Engine 3.5.0 punch-in/out, as measured below:
+// FACT BLOCK — Tracktion Engine 3.5.0 punch-in/out. The RAW engine facts are
+// pinned by the `punch probe: raw ...` cases (direct TransportControl, bypassing
+// the Session punch path); `punch probe: P1..P11` cover the Session on top.
 //  1. Punch = `Edit::recordingPunchInOut` (TRANSPORT `recordPunchInOut`,
 //     CachedValue um=nullptr) + the loop range (`TransportControl::getLoopRange`).
 //     Punch range = max(punchIn, loopStart - 0.5 s) .. loopEnd, applied ONLY
@@ -46312,14 +46314,16 @@ TEST_CASE ("timeline: loop band hover, Esc cancel, disabled mid-drag and empty m
 //     stopRecording(false); after stopRecording(false) the transport KEEPS
 //     playing and a second stopRecording(false) is a no-op.
 //  4. mergeMode default 0 = overlay: the old clip is kept; the model take stack
-//     mutes it WHOLE when the new take overlaps. Pre-split at in/out +
-//     setClipMuted on the middle keeps the outer parts audible (only strictly
-//     overlapping clips are muted by the capture).
+//     mutes it WHOLE when the new take overlaps. The Session prep splits EVERY
+//     overlapping clip at the EFFECTIVE window edges (`[max(in, resolvedStart),
+//     out]`, so a partial punch never leaves a muted hole before the cursor)
+//     and mutes the window pieces; the mutes are restored if no take covers
+//     the window (early stop / engine refusal).
 //  5. Short window: `jlimit(punchStart + 0.5 s, loopEnd, endPos)` has inverted
 //     bounds when punchStart > loopEnd - 0.5 s (release returns a bound; the
 //     `setEnd(loopEnd)` guard still clips). Playhead > loopEnd, or no range
-//     (loopEnd == 0), yields a ZERO-LENGTH clip — no refusal. Safe: window
-//     length >= 0.1 s and playhead < loopEnd - 0.5 s.
+//     (loopEnd == 0), yields a ZERO-LENGTH clip — no refusal from the engine;
+//     the Session refuses those before the roll (window >= 1.0 s, dead zone).
 //  6. Session::record() refuses looping first (5b guard). Legacy MIDI path:
 //     the engine applies punch to the MIDI clip, but no take stack and the old
 //     clip stays audible. WavExport ignores punch. The flag is persisted in
@@ -46632,10 +46636,11 @@ TEST_CASE ("punch probe: P2 playhead inside the window (3.0)")
     CHECK (take.endSeconds == doctest::Approx (5.0).epsilon (0.02));
     // Recorded from the playhead: 3.0 .. 5.8 = 2.8 s (no 0.5 s pre-roll).
     CHECK (wavSeconds (takeFile) == doctest::Approx (2.8).epsilon (0.05));
-    REQUIRE (clips.size() == 4);   // prep split [0,8] at 2/5 + the new take
+    REQUIRE (clips.size() == 4);   // prep split [0,8] at the EFFECTIVE window 3/5 + the take
     CHECK (hasClip (clips, 3.0, 5.0, /*take*/ true, /*muted*/ false, /*offset*/ 0.0));
-    CHECK (hasClip (clips, 0.0, 2.0, /*take*/ false, /*muted*/ false));
-    CHECK (hasClip (clips, 2.0, 5.0, /*take*/ false, /*muted*/ true));
+    // B1: the muted window starts at the cursor (3.0) — [0,3] stays audible.
+    CHECK (hasClip (clips, 0.0, 3.0, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (clips, 3.0, 5.0, /*take*/ false, /*muted*/ true));
     CHECK (hasClip (clips, 5.0, 8.0, /*take*/ false, /*muted*/ false));
 
     rig.close();
@@ -47695,6 +47700,17 @@ TEST_CASE ("punch recording: writes only the window and preserves the surroundin
     CHECK (undos >= 1);
     CHECK (undos <= 4);
 
+    // Redo brings the prepared pass state back (same number of steps).
+    for (int i = 0; i < undos; ++i)
+        REQUIRE (session.redo());
+
+    const auto redone = session.getClips (0);
+    REQUIRE (redone.size() == 4);
+    CHECK (hasClip (redone, 0.0, 2.0, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (redone, 2.0, 5.0, /*take*/ false, /*muted*/ true));
+    CHECK (hasClip (redone, 5.0, 8.0, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (redone, 2.0, 5.0, /*take*/ true, /*muted*/ false, /*offset*/ 0.5));
+
     rig.close();
 }
 
@@ -47726,8 +47742,11 @@ TEST_CASE ("punch recording: partial from inside the window; cursor beyond rewin
         CHECK (take.startSeconds == doctest::Approx (3.0).epsilon (0.02));
         CHECK (take.endSeconds == doctest::Approx (5.0).epsilon (0.02));
         REQUIRE (clips.size() == 4);
-        CHECK (hasClip (clips, 0.0, 2.0, /*take*/ false, /*muted*/ false));
-        CHECK (hasClip (clips, 2.0, 5.0, /*take*/ false, /*muted*/ true));
+
+        // B1: only the window the engine actually records ([3, 5]) is split and
+        // muted — [0, 3] stays audible (no silent hole [2, 3]).
+        CHECK (hasClip (clips, 0.0, 3.0, /*take*/ false, /*muted*/ false));
+        CHECK (hasClip (clips, 3.0, 5.0, /*take*/ false, /*muted*/ true));
         CHECK (hasClip (clips, 5.0, 8.0, /*take*/ false, /*muted*/ false));
         CHECK (hasClip (clips, 3.0, 5.0, /*take*/ true, /*muted*/ false, /*offset*/ 0.0));
 
@@ -47851,10 +47870,30 @@ TEST_CASE ("punch recording: guards refuse before any mutation")
         checkUntouched();
     }
 
-    // Just before the dead zone is allowed (partial punch).
+    // Just before the dead zone (4.4) is allowed: partial punch [4.4, 5.0]. B1:
+    // the prep splits/mutes only the effective window [4.4, 5.0]; [0, 4.4] and
+    // [5, 8] stay audible.
     session.setPositionSeconds (4.4);
     CHECK (session.isPunchInOutEnabled());
     CHECK_FALSE (session.isLoopEnabled());
+    REQUIRE (session.record());
+    rig.pumpSeconds (1.6);   // 4.4 -> 6.0
+    CHECK (session.isRecording());
+    session.stop();
+    REQUIRE (rig.waitForTakes (1));
+
+    const auto& take = session.getInputTrackModel().getTracks()[0].takes[0];
+    const auto partialClips = session.getClips (0);
+    INFO (describeClips (partialClips));
+
+    CHECK (take.startSeconds == doctest::Approx (4.4).epsilon (0.02));
+    CHECK (take.endSeconds == doctest::Approx (5.0).epsilon (0.02));
+    REQUIRE (partialClips.size() == 4);
+    CHECK (hasClip (partialClips, 0.0, 4.4, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (partialClips, 4.4, 5.0, /*take*/ false, /*muted*/ true));
+    CHECK (hasClip (partialClips, 5.0, 8.0, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (partialClips, 4.4, 5.0, /*take*/ true, /*muted*/ false, /*offset*/ 0.0));
+
     rig.close();
 }
 
@@ -47940,7 +47979,7 @@ TEST_CASE ("punch recording: legacy/MIDI armed is refused before mutations")
     }
 }
 
-TEST_CASE ("punch recording: engine refusal rolls back the pass but keeps the prep")
+TEST_CASE ("punch recording: engine refusal rolls back the pass and restores the prep mutes")
 {
     PunchProbeRig rig ("punch-record-engine-refusal");
     REQUIRE (rig.prepare (0.0, 8.0));
@@ -47964,11 +48003,16 @@ TEST_CASE ("punch recording: engine refusal rolls back the pass but keeps the pr
 
     REQUIRE (mutedInputs);
 
+    // Cursor past the window + 0.1: the roll rewinds to loopStart - 1.0 first;
+    // the refusal must put the transport back where the cursor was.
+    session.setPositionSeconds (6.0);
+
     const auto serialBefore = session.getRecordSerialForTest();
     CHECK_FALSE (session.record());
     CHECK (session.getLastError() == "The audio engine refused to start recording.");
+    CHECK (session.getPositionSeconds() == doctest::Approx (6.0).epsilon (0.01));
 
-    // Pass state rolled back cleanly; the prep stays (R6).
+    // Pass state rolled back cleanly.
     CHECK_FALSE (session.isRecording());
     CHECK_FALSE (session.isPlaying());
     CHECK_FALSE (session.isModelTakeActive());
@@ -47978,13 +48022,15 @@ TEST_CASE ("punch recording: engine refusal rolls back the pass but keeps the pr
     CHECK (session.getRecordSerialForTest() == serialBefore);
     CHECK (session.getEdit()->getAutomationRecordManager().isWritingAutomation());
 
+    // B2: the pass ended without a take over the window — the prep mutes are
+    // restored (all split pieces audible); the split itself stays.
     const auto clips = session.getClips (0);
     REQUIRE (clips.size() == 3);
     CHECK (hasClip (clips, 0.0, 2.0, /*take*/ false, /*muted*/ false));
-    CHECK (hasClip (clips, 2.0, 5.0, /*take*/ false, /*muted*/ true));
+    CHECK (hasClip (clips, 2.0, 5.0, /*take*/ false, /*muted*/ false));
     CHECK (hasClip (clips, 5.0, 8.0, /*take*/ false, /*muted*/ false));
 
-    // One undo restores the original clip (the prep is one undo step).
+    // One undo restores the original clip (prep + restore share one undo step).
     REQUIRE (session.undo());
     const auto restored = session.getClips (0);
     REQUIRE (restored.size() == 1);
@@ -48108,22 +48154,103 @@ TEST_CASE ("punch auto-stop: stopping before the punch-in leaves no clip")
     CHECK_FALSE (session.isMonitorGateActive());
     CHECK (session.getInputTrackModel().getTracks()[0].takes.empty());
 
-    // Prep stayed (3 pieces, no take clip): the window piece is still muted and
-    // one undo restores the original clip.
+    // B2: no take over the window — the prep mutes are restored (all three
+    // split pieces audible); the split itself may stay.
     auto clips = session.getClips (0);
+    INFO (describeClips (clips));
     REQUIRE (clips.size() == 3);
     CHECK (hasClip (clips, 0.0, 2.0, /*take*/ false, /*muted*/ false));
-    CHECK (hasClip (clips, 2.0, 5.0, /*take*/ false, /*muted*/ true));
+    CHECK (hasClip (clips, 2.0, 5.0, /*take*/ false, /*muted*/ false));
     CHECK (hasClip (clips, 5.0, 8.0, /*take*/ false, /*muted*/ false));
 
-    REQUIRE (session.undo());
+    // Undo back to the original single clip (bounded: the prep/restore grouping
+    // depends on the JUCE undo-transaction timer).
+    int undos = 0;
+
+    while (session.canUndo() && undos < 6)
+    {
+        const auto current = session.getClips (0);
+
+        if (current.size() == 1 && std::abs (current[0].startSeconds) < 0.01
+            && std::abs (current[0].endSeconds - 8.0) < 0.01 && ! current[0].isMuted)
+            break;
+
+        REQUIRE (session.undo());
+        ++undos;
+    }
+
     clips = session.getClips (0);
     REQUIRE (clips.size() == 1);
     CHECK (clips[0].startSeconds == doctest::Approx (0.0));
     CHECK (clips[0].endSeconds == doctest::Approx (8.0));
     CHECK_FALSE (clips[0].isMuted);
+    CHECK (undos >= 1);
 
     rig.close();
+}
+
+// E8-5c review minor: a repeated roll over already-muted clips must not open an
+// empty "Punch in/out" undo transaction or save in vain.
+TEST_CASE ("punch recording: already-muted clips open no empty prep transaction or save")
+{
+    // Baseline: the same already-muted clip, punch DISARMED — the one save that
+    // `record()` itself performs (`applyInputTrackModelToEngine` ->
+    // `setTrackInputMapping`) is the reference delta.
+    int baselineDelta = 0;
+
+    {
+        PunchProbeRig rig ("punch-record-already-muted-off");
+        REQUIRE (rig.prepare (0.0, 8.0));
+        auto& session = *rig.session;
+        juce::String error;
+        REQUIRE (session.setLoopRange (2.0, 5.0, error));
+        REQUIRE (session.setClipMuted (0, 0, true));
+        REQUIRE (session.save());
+
+        const auto before = session.getSaveInvocationCountForTest();
+        REQUIRE (session.record());
+        baselineDelta = session.getSaveInvocationCountForTest() - before;
+        session.stop();
+        rig.close();
+    }
+
+    // Punch armed on the same already-muted clip: the prep has nothing to do —
+    // no extra save, no empty "Punch in/out" undo step, no split.
+    {
+        PunchProbeRig rig ("punch-record-already-muted-on");
+        REQUIRE (rig.prepare (0.0, 8.0));
+        auto& session = *rig.session;
+        juce::String error;
+        REQUIRE (session.setLoopRange (2.0, 5.0, error));
+        REQUIRE (session.setPunchInOutEnabled (true, error));
+        REQUIRE (session.setClipMuted (0, 0, true));
+        REQUIRE (session.save());
+
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto undoBefore = session.getUndoDescription();
+        const auto serialBefore = session.getRecordSerialForTest();
+
+        REQUIRE (session.record());
+        CHECK (session.isRecording());
+        CHECK (session.getRecordSerialForTest() == serialBefore + 1);
+        CHECK (session.getSaveInvocationCountForTest() - savesBefore == baselineDelta);
+        CHECK (session.getUndoDescription() == undoBefore);   // no empty "Punch in/out"
+        CHECK (session.getClips (0).size() == 1);             // not split
+        CHECK (session.getClips (0)[0].isMuted);              // user mute kept
+
+        rig.pumpSeconds (6.2);
+        session.stop();
+        REQUIRE (rig.waitForTakes (1));
+
+        // The user mute is not ours to restore: the old clip stays muted, the
+        // take clip is audible.
+        const auto clips = session.getClips (0);
+        REQUIRE (clips.size() == 2);
+        CHECK (hasClip (clips, 0.0, 8.0, /*take*/ false, /*muted*/ true));
+        CHECK (hasClip (clips, 2.0, 5.0, /*take*/ true, /*muted*/ false, /*offset*/ 0.5));
+
+        rig.close();
+    }
 }
 
 TEST_CASE ("punch recording: multi-track armed only")
@@ -48462,4 +48589,452 @@ TEST_CASE ("timeline: armed punch draws the error frame and PUNCH badge; loop cl
     CHECK_FALSE (nearError (plain.getPixelAt (geometry.band.getCentreX(), geometry.band.getY())));
 
     session.close();
+}
+
+//==============================================================================
+// E8-5c review B3: two overlapping clips on an armed track — the prep splits
+// BOTH at the window edges; each clip's outside pieces stay audible.
+TEST_CASE ("punch recording: overlapping clips on the armed track are both split")
+{
+    PunchProbeRig rig ("punch-record-overlapping");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+
+    const auto tone = rig.dir.getChildFile ("tone.wav");
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (track->insertWaveClip ("second", tone,
+                                    { { te::TimePosition::fromSeconds (0.5),
+                                        te::TimeDuration::fromSeconds (6.5) }, {} },
+                                    false) != nullptr);
+    REQUIRE (session.getClips (0).size() == 2);
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 5.0, error));
+    REQUIRE (session.setPunchInOutEnabled (true, error));
+    session.setPositionSeconds (0.0);
+
+    REQUIRE (session.record());
+    rig.pumpSeconds (6.2);
+    session.stop();
+    REQUIRE (rig.waitForTakes (1));
+
+    auto countClips = [&] (double start, double end, bool take, bool muted)
+    {
+        int n = 0;
+
+        for (const auto& clip : session.getClips (0))
+            if (std::abs (clip.startSeconds - start) < 0.02
+                && std::abs (clip.endSeconds - end) < 0.02
+                && isTakeFile (clip.sourceFile) == take && clip.isMuted == muted)
+                ++n;
+
+        return n;
+    };
+
+    const auto clips = session.getClips (0);
+    INFO (describeClips (clips));
+
+    // Clip 1 [0,8] -> [0,2] | [2,5] | [5,8]; clip 2 [0.5,7] -> [0.5,2] | [2,5] | [5,7];
+    // plus the new take [2,5]: 7 clips in total, BOTH window pieces muted.
+    REQUIRE (clips.size() == 7);
+    CHECK (countClips (0.0, 2.0, false, false) == 1);
+    CHECK (countClips (0.5, 2.0, false, false) == 1);
+    CHECK (countClips (2.0, 5.0, false, true) == 2);
+    CHECK (countClips (5.0, 8.0, false, false) == 1);
+    CHECK (countClips (5.0, 7.0, false, false) == 1);
+    CHECK (countClips (2.0, 5.0, true, false) == 1);
+
+    rig.close();
+}
+
+//==============================================================================
+// Epic 8 phase 5c review B4: RAW-engine punch probes. These bypass
+// `Session::record()` / the punch prep / the auto-stop and drive
+// `TransportControl` directly (`edit->recordingPunchInOut = true`,
+// `transport.setLoopRange/record/stop`), so the pure constants in PunchPlan.h
+// (`engineDeadZoneSeconds = 0.5`, `engineRewindThresholdSeconds = 0.1`,
+// `engineRewindSeconds = 1.0`) stay pinned against the REAL Tracktion 3.5.0
+// behaviour, not against the studio's own guards. The Session-path cases above
+// (`punch probe: P1..P11`) cover the studio behaviour on top of these facts.
+namespace
+{
+    struct RawPunchRig
+    {
+        PunchProbeRig rig;
+        bool ready = false;
+
+        explicit RawPunchRig (const juce::String& name, double clipStart = 0.0,
+                              double clipLength = 8.0)
+            : rig (name)
+        {
+            ready = rig.prepare (clipStart, clipLength)
+                    && rig.session->applyInputTrackModelToEngine();
+
+            if (! ready)
+                return;
+
+            auto& session = *rig.session;
+
+            for (int i = 0; i < 400; ++i)
+            {
+                rig.audio->deviceManager().dispatchPendingUpdates();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+                if (session.isInputConfigured())
+                    break;
+
+                session.reconfigureInputs();
+            }
+
+            ready = ready && session.isInputConfigured();
+        }
+
+        /** Raw engine punch setup + roll from `cursor` (nothing goes through Session::record). */
+        bool roll (double in, double out, double cursor, bool punch = true)
+        {
+            if (! ready)
+                return false;
+
+            auto& session = *rig.session;
+            auto* edit = session.getEdit();
+            auto& transport = edit->getTransport();
+
+            edit->setCountInMode (te::Edit::CountIn::none);
+            edit->recordingPunchInOut = punch;
+            transport.looping = false;
+            transport.setLoopRange (te::TimeRange::between (
+                te::TimePosition::fromSeconds (in), te::TimePosition::fromSeconds (out)));
+            transport.setPosition (te::TimePosition::fromSeconds (cursor));
+            transport.record (false, false);
+
+            return transport.isRecording();
+        }
+
+        te::AudioTrack* track (int index = 0) const
+        {
+            return rig.session->getTrack (index);
+        }
+
+        /** Stops the raw engine transport (inserts the take clip synchronously). */
+        void stopRaw()
+        {
+            rig.session->getEdit()->getTransport().stop (false, false);
+        }
+
+        te::WaveAudioClip* recordedClip() const
+        {
+            auto* t = track();
+
+            if (t == nullptr)
+                return nullptr;
+
+            for (auto* clip : t->getClips())
+                if (auto* wave = dynamic_cast<te::WaveAudioClip*> (clip))
+                    if (isTakeFile (wave->getOriginalFile()))
+                        return wave;
+
+            return nullptr;
+        }
+
+        double recordedFileSeconds() const
+        {
+            if (auto* clip = recordedClip())
+                return wavSeconds (clip->getOriginalFile());
+
+            return -1.0;
+        }
+    };
+}
+
+// (1) Dead zone boundary: cursor at loopEnd - 0.5 (4.5) -> punch-out IGNORED
+// (strict `playStart < loopEnd - 0.5`); just before it (4.49) -> punch-out applies.
+TEST_CASE ("punch probe: raw dead zone - punch-out ignored from loopEnd - 0.5")
+{
+    {
+        RawPunchRig raw ("punch-probe-raw-dead-450");
+        REQUIRE (raw.ready);
+        REQUIRE (raw.roll (2.0, 5.0, 4.5));
+
+        raw.rig.pumpSeconds (2.2);   // 4.5 -> 6.7
+        raw.stopRaw();
+
+        auto* clip = raw.recordedClip();
+        REQUIRE (clip != nullptr);
+
+        const auto start = clip->getPosition().getStart().inSeconds();
+        const auto end = clip->getPosition().getEnd().inSeconds();
+        INFO ("clip [" << start << ".." << end << "] file=" << raw.recordedFileSeconds());
+
+        // Punch-out ignored: audio ran to the manual stop (well past the window);
+        // the clip is still clamped to loopEnd.
+        CHECK (start == doctest::Approx (4.5).epsilon (0.05));
+        CHECK (end == doctest::Approx (5.0).epsilon (0.05));
+        CHECK (raw.recordedFileSeconds() > 1.9);
+        raw.rig.close();
+    }
+
+    {
+        RawPunchRig raw ("punch-probe-raw-dead-449");
+        REQUIRE (raw.ready);
+        REQUIRE (raw.roll (2.0, 5.0, 4.49));
+
+        raw.rig.pumpSeconds (2.2);   // 4.49 -> 6.69
+        raw.stopRaw();
+
+        auto* clip = raw.recordedClip();
+        REQUIRE (clip != nullptr);
+
+        const auto start = clip->getPosition().getStart().inSeconds();
+        const auto end = clip->getPosition().getEnd().inSeconds();
+        INFO ("clip [" << start << ".." << end << "] file=" << raw.recordedFileSeconds());
+
+        // Punch-out applied: recording stopped at loopEnd + 0.8 s guard (~1.31 s).
+        CHECK (start == doctest::Approx (4.49).epsilon (0.05));
+        CHECK (end == doctest::Approx (5.0).epsilon (0.05));
+        CHECK (raw.recordedFileSeconds() < 1.5);
+        raw.rig.close();
+    }
+}
+
+// (2)+(3) Rewind threshold: cursor 5.05 (below loopEnd + 0.1 and 5.09) does NOT
+// rewind and yields a ZERO-LENGTH clip; cursor 5.1 (exactly loopEnd + 0.1) is
+// rewound to loopStart - 1.0 and records the full window.
+TEST_CASE ("punch probe: raw zero-length clip past loopEnd; rewind at loopEnd + 0.1")
+{
+    // (a) 5.05: below the rewind threshold, past loopEnd -> zero-length clip.
+    {
+        RawPunchRig raw ("punch-probe-raw-505");
+        REQUIRE (raw.ready);
+        REQUIRE (raw.roll (2.0, 5.0, 5.05));
+
+        CHECK (raw.rig.session->getPositionSeconds() == doctest::Approx (5.05).epsilon (0.01));
+
+        raw.rig.pumpSeconds (2.0);
+        raw.stopRaw();
+
+        auto* clip = raw.recordedClip();
+        REQUIRE (clip != nullptr);
+
+        const auto start = clip->getPosition().getStart().inSeconds();
+        const auto end = clip->getPosition().getEnd().inSeconds();
+        INFO ("clip [" << start << ".." << end << "] file=" << raw.recordedFileSeconds());
+
+        CHECK (start == doctest::Approx (5.05).epsilon (0.02));
+        CHECK (end == doctest::Approx (5.05).epsilon (0.02));
+        CHECK (raw.recordedFileSeconds() > 1.5);   // audio recorded, clip is zero-length
+        raw.rig.close();
+    }
+
+    // (b) 5.09: still below the threshold -> no rewind, zero-length at 5.09.
+    {
+        RawPunchRig raw ("punch-probe-raw-509");
+        REQUIRE (raw.ready);
+        REQUIRE (raw.roll (2.0, 5.0, 5.09));
+
+        CHECK (raw.rig.session->getPositionSeconds() == doctest::Approx (5.09).epsilon (0.01));
+
+        raw.rig.pumpSeconds (1.5);
+        raw.stopRaw();
+
+        auto* clip = raw.recordedClip();
+        REQUIRE (clip != nullptr);
+        CHECK (clip->getPosition().getStart().inSeconds() == doctest::Approx (5.09).epsilon (0.02));
+        CHECK (clip->getPosition().getEnd().inSeconds() == doctest::Approx (5.09).epsilon (0.02));
+        raw.rig.close();
+    }
+
+    // (c) 5.1 = loopEnd + 0.1: engine rewinds to loopStart - 1.0 = 1.0.
+    {
+        RawPunchRig raw ("punch-probe-raw-510");
+        REQUIRE (raw.ready);
+        REQUIRE (raw.roll (2.0, 5.0, 5.1));
+
+        CHECK (raw.rig.session->getPositionSeconds() == doctest::Approx (1.0).epsilon (0.02));
+
+        raw.rig.pumpSeconds (4.8);   // 1.0 -> 5.8
+        raw.stopRaw();
+
+        auto* clip = raw.recordedClip();
+        REQUIRE (clip != nullptr);
+
+        const auto start = clip->getPosition().getStart().inSeconds();
+        const auto end = clip->getPosition().getEnd().inSeconds();
+        INFO ("clip [" << start << ".." << end << "] file=" << raw.recordedFileSeconds());
+
+        CHECK (start == doctest::Approx (2.0).epsilon (0.03));
+        CHECK (end == doctest::Approx (5.0).epsilon (0.03));
+        CHECK (raw.recordedFileSeconds() == doctest::Approx (4.3).epsilon (0.1));   // 1.5 .. 5.8
+        raw.rig.close();
+    }
+}
+
+// (4)+(5) Short window: 0.5 s from the window start ignores the punch-out (the
+// strict `< loopEnd - 0.5` fails); 1.0 s applies it (from the window start and
+// from playhead 0 with the 0.5 s pre-roll + 0.8 s guard).
+TEST_CASE ("punch probe: raw short window 0.5 s ignores punch-out; 1.0 s applies it")
+{
+    // (a) window [2, 2.5], cursor 2.0: punch-out ignored -> file runs to stop.
+    {
+        RawPunchRig raw ("punch-probe-raw-win-050");
+        REQUIRE (raw.ready);
+        REQUIRE (raw.roll (2.0, 2.5, 2.0));
+
+        raw.rig.pumpSeconds (2.5);   // 2.0 -> 4.5
+        raw.stopRaw();
+
+        auto* clip = raw.recordedClip();
+        REQUIRE (clip != nullptr);
+
+        const auto start = clip->getPosition().getStart().inSeconds();
+        const auto end = clip->getPosition().getEnd().inSeconds();
+        INFO ("clip [" << start << ".." << end << "] file=" << raw.recordedFileSeconds());
+
+        CHECK (start == doctest::Approx (2.0).epsilon (0.03));
+        CHECK (end == doctest::Approx (2.5).epsilon (0.03));
+        CHECK (raw.recordedFileSeconds() > 2.0);   // 2.5 s recorded, not window + guard (1.3)
+        raw.rig.close();
+    }
+
+    // (b) window [2, 3], cursor 2.0: punch-out applied -> file 2.0 .. 3.8 = 1.8 s.
+    {
+        RawPunchRig raw ("punch-probe-raw-win-100");
+        REQUIRE (raw.ready);
+        REQUIRE (raw.roll (2.0, 3.0, 2.0));
+
+        raw.rig.pumpSeconds (3.5);   // 2.0 -> 5.5
+        raw.stopRaw();
+
+        auto* clip = raw.recordedClip();
+        REQUIRE (clip != nullptr);
+
+        const auto start = clip->getPosition().getStart().inSeconds();
+        const auto end = clip->getPosition().getEnd().inSeconds();
+        INFO ("clip [" << start << ".." << end << "] file=" << raw.recordedFileSeconds());
+
+        CHECK (start == doctest::Approx (2.0).epsilon (0.03));
+        CHECK (end == doctest::Approx (3.0).epsilon (0.03));
+        CHECK (raw.recordedFileSeconds() == doctest::Approx (1.8).epsilon (0.1));
+        raw.rig.close();
+    }
+
+    // (c) window [2, 3], cursor 0: pre-roll 1.5 .. 3.8 = 2.3 s; clip [2, 3] offset 0.5.
+    {
+        RawPunchRig raw ("punch-probe-raw-win-100-preroll");
+        REQUIRE (raw.ready);
+        REQUIRE (raw.roll (2.0, 3.0, 0.0));
+
+        raw.rig.pumpSeconds (4.2);   // 0 -> 4.2
+        raw.stopRaw();
+
+        auto* clip = raw.recordedClip();
+        REQUIRE (clip != nullptr);
+
+        const auto start = clip->getPosition().getStart().inSeconds();
+        const auto end = clip->getPosition().getEnd().inSeconds();
+        INFO ("clip [" << start << ".." << end << "] file=" << raw.recordedFileSeconds());
+
+        CHECK (start == doctest::Approx (2.0).epsilon (0.03));
+        CHECK (end == doctest::Approx (3.0).epsilon (0.03));
+        CHECK (raw.recordedFileSeconds() == doctest::Approx (2.3).epsilon (0.1));
+        CHECK (clip->getPosition().getOffset().inSeconds() == doctest::Approx (0.5).epsilon (0.03));
+        raw.rig.close();
+    }
+}
+
+// (6) Legacy MIDI: the engine punches the MIDI clip to [loopStart, loopEnd] with
+// the recorded note, but there is NO take stack and the old clip stays audible
+// (the fact behind refusing punch on the legacy/MIDI path).
+TEST_CASE ("punch probe: raw legacy MIDI punch has no take stack or old-clip mute")
+{
+    LegacyMidiRig rig ("punch-probe-raw-midi");
+    REQUIRE (rig.prepare());
+    auto& session = *rig.session;
+
+    REQUIRE (session.createMidiClip (rig.midiTrack, 0.0, 1.0) >= 0);
+
+    auto* edit = session.getEdit();
+    auto& transport = edit->getTransport();
+    edit->recordingPunchInOut = true;
+    transport.looping = false;
+    transport.setLoopRange (te::TimeRange::between (te::TimePosition::fromSeconds (2.0),
+                                                    te::TimePosition::fromSeconds (5.0)));
+    session.setPositionSeconds (0.0);
+    transport.record (false, false);
+    REQUIRE (transport.isRecording());
+    CHECK_FALSE (session.isModelTakeActive());   // legacy (engine) path
+
+    juce::AudioBuffer<float> input (2, 256);
+    input.clear();
+
+    const int totalBlocks = PunchProbeRig::blocksFor (6.2);
+    const int onBlock = (int) std::lround (2.5 * 48000.0 / 256.0);
+    const int offBlock = (int) std::lround (3.5 * 48000.0 / 256.0);
+
+    for (int b = 0; b < totalBlocks; ++b)
+    {
+        juce::MidiBuffer midi;
+
+        if (b == onBlock)
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+
+        if (b == offBlock)
+            midi.addEvent (juce::MidiMessage::noteOff (1, 60), 0);
+
+        rig.player->process (input, midi);
+    }
+
+    CHECK (transport.isRecording());
+    transport.stop (false, false);
+
+    for (int i = 0; i < 60; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+    const auto midiClips = session.getMidiClips (rig.midiTrack);
+    juce::String line;
+
+    for (const auto& clip : midiClips)
+        line << "[" << juce::String (clip.startSeconds, 3) << ".."
+             << juce::String (clip.startSeconds + clip.lengthSeconds, 3)
+             << " len=" << juce::String (clip.lengthSeconds, 3)
+             << " notes=" << clip.numNotes << (clip.isMuted ? " MUTED" : "") << "] ";
+
+    INFO ("raw legacy MIDI clips: " << line);
+
+    REQUIRE (midiClips.size() == 2);
+    CHECK (midiClips[0].startSeconds == doctest::Approx (0.0).epsilon (0.02));
+    CHECK (midiClips[0].lengthSeconds == doctest::Approx (1.0).epsilon (0.02));
+    CHECK_FALSE (midiClips[0].isMuted);
+    CHECK (midiClips[1].startSeconds == doctest::Approx (2.0).epsilon (0.02));
+    CHECK (midiClips[1].lengthSeconds == doctest::Approx (3.0).epsilon (0.02));
+    CHECK (midiClips[1].numNotes >= 1);
+    CHECK_FALSE (midiClips[1].isMuted);
+
+    session.close();
+}
+
+// (7) No range (loop points 0..0): the engine produces a ZERO-LENGTH clip at 0
+// while the audio was recorded to the manual stop.
+TEST_CASE ("punch probe: raw no range produces a zero-length clip")
+{
+    RawPunchRig raw ("punch-probe-raw-norange");
+    REQUIRE (raw.ready);
+    REQUIRE (raw.roll (0.0, 0.0, 0.0));
+
+    raw.rig.pumpSeconds (1.2);
+    raw.stopRaw();
+
+    auto* clip = raw.recordedClip();
+    REQUIRE (clip != nullptr);
+
+    const auto start = clip->getPosition().getStart().inSeconds();
+    const auto end = clip->getPosition().getEnd().inSeconds();
+    INFO ("clip [" << start << ".." << end << "] file=" << raw.recordedFileSeconds());
+
+    CHECK (start == doctest::Approx (0.0).epsilon (0.01));
+    CHECK (end == doctest::Approx (0.0).epsilon (0.01));
+    CHECK (raw.recordedFileSeconds() > 1.0);
+
+    raw.rig.close();
 }

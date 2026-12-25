@@ -21381,3 +21381,76 @@ TEST_CASE ("punch: refusal messages have EN/RU catalog entries")
         CHECK (uiText (key, UiLanguage::Ru) != en);
     }
 }
+
+//==============================================================================
+// Epic 8 phase 5c review fixes: B1 effective window, B3 overlapping clips.
+TEST_CASE ("punch plan: effective window follows the cursor (B1) and overlapping clips all split (B3)")
+{
+    using namespace rrs;
+    using namespace rrs::punch;
+
+    const looprange::LoopRange window { 2.0, 5.0 };
+
+    // B1: effective muted window = [max(in, resolvedStart), out].
+    auto eff = effectivePunchWindow (0.0, window);        // pre-roll before in
+    CHECK (eff.start == doctest::Approx (2.0));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (1.0, window);             // before the window
+    CHECK (eff.start == doctest::Approx (2.0));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (3.0, window);             // inside the window -> partial
+    CHECK (eff.start == doctest::Approx (3.0));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (4.4, window);             // just before the dead zone
+    CHECK (eff.start == doctest::Approx (4.4));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (6.0, window);             // rewind -> loopStart - 1.0 -> in
+    CHECK (eff.start == doctest::Approx (2.0));
+    CHECK (eff.end == doctest::Approx (5.0));
+
+    eff = effectivePunchWindow (5.1, window);             // exact rewind threshold
+    CHECK (eff.start == doctest::Approx (2.0));
+
+    // A dead-zone cursor (refused by the Session before the prep) yields an
+    // empty window (start clamped to end) — the plan is then empty.
+    eff = effectivePunchWindow (4.6, window);
+    CHECK (eff.start == doctest::Approx (4.6));
+    CHECK (planPunchWindow ({ { 0, 0.0, 8.0 } }, eff, 0.001).muteClipIndices
+           == std::vector<int> { 0 });   // just the piece [4.6, 5.0]
+
+    // B3: two overlapping clips spanning the window — BOTH get per-clip split
+    // entries at both edges; both are muted, their outside pieces are not.
+    const std::vector<ClipSpan> overlapping { { 0, 0.0, 8.0 }, { 1, 0.5, 7.0 } };
+    const auto plan = planPunchWindow (overlapping, window, 0.001);
+
+    REQUIRE (plan.splitTimes.size() == 2);
+    CHECK (plan.splitTimes[0] == doctest::Approx (2.0));
+    CHECK (plan.splitTimes[1] == doctest::Approx (5.0));
+
+    REQUIRE (plan.splitPoints.size() == 4);
+    CHECK (plan.splitPoints[0].clipIndex == 0);
+    CHECK (plan.splitPoints[0].time == doctest::Approx (2.0));
+    CHECK (plan.splitPoints[1].clipIndex == 1);
+    CHECK (plan.splitPoints[1].time == doctest::Approx (2.0));
+    CHECK (plan.splitPoints[2].clipIndex == 0);
+    CHECK (plan.splitPoints[2].time == doctest::Approx (5.0));
+    CHECK (plan.splitPoints[3].clipIndex == 1);
+    CHECK (plan.splitPoints[3].time == doctest::Approx (5.0));
+
+    CHECK (plan.muteClipIndices == std::vector<int> { 0, 1 });
+
+    // A clip overlapping only part of the window still gets only its own edge
+    // split; the other clip keeps its own entry independently.
+    const auto partial = planPunchWindow ({ { 0, 0.0, 3.0 }, { 1, 4.0, 8.0 } }, window, 0.001);
+    REQUIRE (partial.splitPoints.size() == 2);
+    CHECK (partial.splitPoints[0].clipIndex == 0);
+    CHECK (partial.splitPoints[0].time == doctest::Approx (2.0));
+    CHECK (partial.splitPoints[1].clipIndex == 1);
+    CHECK (partial.splitPoints[1].time == doctest::Approx (5.0));
+    CHECK (partial.splitTimes == std::vector<double> { 2.0, 5.0 });
+    CHECK (partial.muteClipIndices == std::vector<int> { 0, 1 });
+}

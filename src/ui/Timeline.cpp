@@ -920,8 +920,11 @@ namespace rrs
 
                     if (! labelRect.isEmpty())
                     {
+                        // 7 px fits the 6 px strip best; the glyphs are clipped by
+                        // the band rect on purpose (the caption is a secondary cue —
+                        // the error frame carries the state).
                         g.setColour (brand::error);
-                        g.setFont (brand::monoRegular (8.0f));
+                        g.setFont (brand::monoRegular (7.0f));
                         g.drawText (juce::String (punchBadgeText), labelRect,
                                     juce::Justification::centredLeft, false);
                     }
