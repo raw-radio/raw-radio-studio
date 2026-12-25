@@ -44403,3 +44403,754 @@ TEST_CASE ("runtime diagnostics: a headless engine reports no device, not zero")
     // The proportion -> percent scaling the app applies to the device manager.
     CHECK (diagnostics::cpuPercentFromFraction (0.23) == doctest::Approx (23.0f));
 }
+
+//==============================================================================
+// Epic 8 phase 5a (E8-5.1): loop range model + loop playback.
+// The range is stored in the Edit's TRANSPORT state, normalised to the timeline
+// (ordered, >= 0.1 s, never past the timeline) and guarded while recording / in
+// a concert recording session / during an A/B measurement.
+TEST_CASE ("loop range: set, normalize, clear and the recording guards")
+{
+    auto dir = scratchDirectory ("loop-range-api");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Loop.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (session.importAudioFile (tone));
+
+    juce::String error;
+
+    // Default: no range, loop off.
+    CHECK_FALSE (session.hasLoopRange());
+    CHECK_FALSE (session.isLoopEnabled());
+    CHECK (session.getLoopRange().start == doctest::Approx (0.0));
+    CHECK (session.getLoopRange().end == doctest::Approx (0.0));
+
+    // Enabling without a range is refused with the catalogued message.
+    CHECK_FALSE (session.setLoopEnabled (true, error));
+    CHECK (error == "Set a loop range first.");
+    CHECK (session.getLastError() == "Set a loop range first.");
+    CHECK_FALSE (session.isLoopEnabled());
+
+    // Reversed input is ordered and stored in the Edit's transport state.
+    REQUIRE (session.setLoopRange (6.0, 2.0, error));
+    CHECK (error.isEmpty());
+    CHECK (session.getLoopRange().start == doctest::Approx (2.0));
+    CHECK (session.getLoopRange().end == doctest::Approx (6.0));
+    CHECK (session.hasLoopRange());
+
+    // Minimum duration 0.1 s.
+    REQUIRE (session.setLoopRange (4.0, 4.0, error));
+    CHECK (session.getLoopRange().start == doctest::Approx (4.0));
+    CHECK (session.getLoopRange().end == doctest::Approx (4.1));
+
+    // Clamped to [0, timeline length] (the timeline floors at 10 s).
+    REQUIRE (session.setLoopRange (-3.0, 99.0, error));
+    CHECK (session.getLoopRange().start == doctest::Approx (0.0));
+    CHECK (session.getLoopRange().end == doctest::Approx (session.getTimelineLengthSeconds()));
+
+    // Non-finite input is refused and the stored range is untouched.
+    auto before = session.getLoopRange();
+    CHECK_FALSE (session.setLoopRange (std::numeric_limits<double>::quiet_NaN(), 2.0, error));
+    CHECK (error == "The loop range must be finite.");
+    CHECK (session.getLoopRange().end == doctest::Approx (before.end));
+
+    // A range entirely outside the timeline is refused, not collapsed.
+    CHECK_FALSE (session.setLoopRange (40.0, 50.0, error));
+    CHECK (error == "The loop range must be inside the timeline.");
+    CHECK (session.getLoopRange().start == doctest::Approx (before.start));
+    CHECK (session.getLoopRange().end == doctest::Approx (before.end));
+
+    // Enable/disable round trip.
+    REQUIRE (session.setLoopEnabled (true, error));
+    CHECK (session.isLoopEnabled());
+    REQUIRE (session.setLoopEnabled (false, error));
+    CHECK_FALSE (session.isLoopEnabled());
+
+    // Clear resets the points and switches loop playback off; idempotent.
+    REQUIRE (session.setLoopEnabled (true, error));
+    REQUIRE (session.clearLoopRange (error));
+    CHECK_FALSE (session.hasLoopRange());
+    CHECK_FALSE (session.isLoopEnabled());
+    CHECK (session.getLoopRange().start == doctest::Approx (0.0));
+    CHECK (session.getLoopRange().end == doctest::Approx (0.0));
+    REQUIRE (session.clearLoopRange (error));
+    CHECK_FALSE (session.setLoopEnabled (true, error));
+
+    // Guards: while a take rolls every loop mutation is refused and changes nothing.
+    REQUIRE (session.setLoopRange (1.0, 2.0, error));
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+    }
+
+    REQUIRE (session.record());
+    REQUIRE (session.isRecording());
+
+    CHECK_FALSE (session.setLoopRange (3.0, 4.0, error));
+    CHECK (error == "Cannot change loop range or loop playback while recording. Stop the take first.");
+    CHECK_FALSE (session.setLoopEnabled (true, error));
+    CHECK (error == "Cannot change loop range or loop playback while recording. Stop the take first.");
+    CHECK_FALSE (session.clearLoopRange (error));
+    CHECK (error == "Cannot change loop range or loop playback while recording. Stop the take first.");
+    CHECK (session.getLoopRange().start == doctest::Approx (1.0));
+    CHECK (session.getLoopRange().end == doctest::Approx (2.0));
+    CHECK_FALSE (session.isLoopEnabled());
+
+    session.stop();
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (! session.getInputTrackModel().getTracks()[0].takes.empty())
+            break;
+    }
+
+    session.close();
+    CHECK_FALSE (session.setLoopRange (0.0, 1.0, error));
+    CHECK (error == "No open session.");
+}
+
+// Loop playback: Tracktion starts at the loop start when the cursor is outside
+// the range, wraps at the loop end and holds the playhead inside the range.
+TEST_CASE ("loop range: loop playback starts at the loop start and wraps (measured)")
+{
+    AutomationPlayRig rig ("loop-playback");
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    const auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+    REQUIRE (session.importAudioFile (tone));
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (1.0, 1.4, error));
+    REQUIRE (session.setLoopEnabled (true, error));
+    CHECK (session.isLoopEnabled());
+
+    // Cursor OUTSIDE the loop: play starts at the loop start, not at 0.
+    session.setPositionSeconds (0.0);
+    session.play();
+    CHECK (session.isPlaying());
+    CHECK (session.getPositionSeconds() == doctest::Approx (1.0).epsilon (0.02));
+
+    // Run >2 loop lengths (0.4 s each): the position must stay inside the range
+    // (pump = 2 blocks * 256 / 48000 = 10.67 ms per tick -> 110 ticks ~ 1.17 s).
+    double maxPosition = 0.0;
+    double minPosition = 1.0e9;
+
+    for (int tick = 0; tick < 110; ++tick)
+    {
+        rig.pump (1);
+        const auto pos = session.getPositionSeconds();
+        maxPosition = juce::jmax (maxPosition, pos);
+        minPosition = juce::jmin (minPosition, pos);
+    }
+
+    INFO ("position range " << minPosition << " .. " << maxPosition);
+    CHECK (session.isPlaying());
+    CHECK (minPosition >= 1.0 - 0.05);
+    CHECK (maxPosition <= 1.4 + 0.05);
+    // It really wrapped: at least one observed position is inside the second half
+    // and the transport did not simply stop at the loop end.
+    CHECK (maxPosition > 1.35);
+
+    session.stop();
+    const auto stopPosition = session.getPositionSeconds();
+    CHECK (stopPosition >= 1.0 - 0.05);
+    CHECK (stopPosition <= 1.4 + 0.05);
+
+    // Turning loop playback off restores ordinary behaviour: play from 0 runs
+    // past the old loop end.
+    REQUIRE (session.setLoopEnabled (false, error));
+    session.setPositionSeconds (0.0);
+    session.play();
+    for (int tick = 0; tick < 160; ++tick)
+        rig.pump (1);
+    INFO ("position after unlooped play " << session.getPositionSeconds());
+    CHECK (session.getPositionSeconds() > 1.5);
+
+    session.stop();
+    session.close();
+}
+
+// Persistence / open reset: the loop POINTS survive a save/reopen, but the
+// transient intents (`looping`, `recordingPunchInOut`) must reset so an opened
+// session never starts looping or punching unexpectedly.
+TEST_CASE ("loop points survive reopen while looping and punch flags reset")
+{
+    auto dir = scratchDirectory ("loop-reopen");
+    const auto editFile = dir.getChildFile ("LoopReopen.tracktionedit");
+
+    juce::String error;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+
+        const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+        REQUIRE (session.importAudioFile (tone));
+
+        REQUIRE (session.setLoopRange (2.0, 5.0, error));
+        REQUIRE (session.setLoopEnabled (true, error));
+        // Punch is a flag on the Edit (E8-5c exposes it in the UI); set it here to
+        // prove the open reset clears it with the loop flag.
+        session.getEdit()->recordingPunchInOut = true;
+
+        REQUIRE (session.save());
+        REQUIRE (session.open (editFile));
+
+        // Loop POINTS stored, flags transient: loop playback off, punch off.
+        const auto reopened = session.getLoopRange();
+        CHECK (reopened.start == doctest::Approx (2.0).epsilon (0.01));
+        CHECK (reopened.end == doctest::Approx (5.0).epsilon (0.01));
+        CHECK (session.hasLoopRange());
+        CHECK_FALSE (session.isLoopEnabled());
+        CHECK_FALSE ((bool) session.getEdit()->recordingPunchInOut);
+
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    // The file on disk still carries the loop points and the reset flags.
+    auto reopened = te::loadEditFromFile (testEngine(), editFile);
+    REQUIRE (reopened != nullptr);
+    const auto stored = reopened->getTransport().getLoopRange();
+    CHECK (stored.getStart().inSeconds() == doctest::Approx (2.0).epsilon (0.01));
+    CHECK (stored.getEnd().inSeconds() == doctest::Approx (5.0).epsilon (0.01));
+    CHECK_FALSE ((bool) reopened->getTransport().looping);
+    CHECK_FALSE ((bool) reopened->recordingPunchInOut);
+
+    // A fresh Session open with the loop range intact and the flags off: play
+    // from 0 must not jump to the loop start.
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (editFile));
+        CHECK (session.getLoopRange().start == doctest::Approx (2.0).epsilon (0.01));
+        CHECK_FALSE (session.isLoopEnabled());
+        session.close();
+    }
+}
+
+//==============================================================================
+// Defect 1 (E8-5.0 probe): Tracktion's `record()` can refuse without an
+// exception (loop+punch conflict, loop shorter than 2 s). The studio must not
+// report success, and the pass state it opened before the roll (clip mutes,
+// monitor gate, automation write suspension, model flag) must be rolled back.
+namespace
+{
+    struct RefusalRig
+    {
+        juce::File dir;
+        std::unique_ptr<AudioEngine> audio;
+        std::unique_ptr<Session> session;
+        std::unique_ptr<te::test_utilities::EnginePlayer> player;
+
+        explicit RefusalRig (const juce::String& name)
+            : dir (scratchDirectory (name)),
+              audio (std::make_unique<AudioEngine> (false)),
+              session (std::make_unique<Session> (*audio))
+        {}
+
+        bool prepare (bool useModel)
+        {
+            if (! session->createNew (dir.getChildFile ("Refusal.tracktionedit")))
+                return false;
+
+            session->setCountInMode (te::Edit::CountIn::none);
+
+            auto take = writeSineWav (dir.getChildFile ("take.wav"), 48000.0, 0.5);
+
+            if (! take.existsAsFile())
+                return false;
+
+            auto* track = session->getTrack (0);
+
+            if (track == nullptr
+                || track->insertWaveClip ("take", take,
+                                          { { te::TimePosition(), te::TimeDuration::fromSeconds (0.5) }, {} },
+                                          false) == nullptr)
+                return false;
+
+            if (! setupModelRecordingDevice (*audio, *session, player))
+                return false;
+
+            if (useModel)
+            {
+                auto model = session->getInputTrackModel();
+                if (! model.setTrackArmed (1, true))
+                    return false;
+                session->setInputTrackModel (model);
+            }
+            else
+            {
+                if (! session->setTrackArmed (0, true))
+                    return false;
+            }
+
+            return true;
+        }
+
+        te::Clip* existingClip() const
+        {
+            auto* track = session->getTrack (0);
+            return track != nullptr && ! track->getClips().isEmpty() ? track->getClips()[0] : nullptr;
+        }
+
+        int clipCount() const
+        {
+            auto* track = session->getTrack (0);
+            return track != nullptr ? track->getClips().size() : 0;
+        }
+
+        bool takeDirectoryHasFiles() const
+        {
+            const auto dir = session->getTakeDirectory();
+            return dir.exists() && dir.getNumberOfChildFiles (juce::File::findFiles) > 0;
+        }
+    };
+
+    /** Shared assertions after a refused record(): nothing rolled, pass state
+        closed, model flag down, no new clip/take/file, automation write back. */
+    void checkRefusedPassClean (RefusalRig& rig, int expectedClipCount,
+                                int expectedTakeCount)
+    {
+        auto& session = *rig.session;
+
+        CHECK_FALSE (session.isRecording());
+        CHECK_FALSE (session.isModelTakeActive());
+        CHECK_FALSE (session.isMonitorGateActive());
+        CHECK_FALSE (session.isRecordPassActive());
+        CHECK_FALSE (session.isPlaying());
+
+        auto* clip = rig.existingClip();
+        REQUIRE (clip != nullptr);
+        CHECK_FALSE (clip->isMuted()); // the pass mute was rolled back
+
+        CHECK (rig.clipCount() == expectedClipCount);
+        CHECK ((int) session.getInputTrackModel().getTracks()[0].takes.size() == expectedTakeCount);
+        CHECK_FALSE (rig.takeDirectoryHasFiles());
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+        CHECK (edit->getAutomationRecordManager().isWritingAutomation());
+    }
+}
+
+TEST_CASE ("record refused when engine rejects (short loop) rolls back gates")
+{
+    RefusalRig rig ("record-refused-short-loop");
+    REQUIRE (rig.prepare (/*useModel*/ true));
+    auto& session = *rig.session;
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (0.0, 1.0, error));   // < 2 s: engine refuses loop recording
+    REQUIRE (session.setLoopEnabled (true, error));
+
+    CHECK_FALSE (session.record());
+    CHECK (session.getLastError()
+           == "To record in loop mode, the length of loop must be greater than 2 seconds.");
+
+    checkRefusedPassClean (rig, /*expectedClipCount*/ 1, /*expectedTakeCount*/ 0);
+
+    // Recovery: with loop playback off, the very same session records normally.
+    REQUIRE (session.setLoopEnabled (false, error));
+    REQUIRE (runModelPass (session, *rig.player, 0.6, 0.5f, 1));
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() >= 1);
+    REQUIRE (tracks[0].takes.size() == 1);
+    CHECK (session.getTakeDirectory().getChildFile (tracks[0].takes[0].fileName).existsAsFile());
+
+    session.setTrackArmed (0, false);
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+TEST_CASE ("record refused when engine rejects (loop+punch) rolls back gates")
+{
+    RefusalRig rig ("record-refused-loop-punch");
+    REQUIRE (rig.prepare (/*useModel*/ true));
+    auto& session = *rig.session;
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (0.0, 3.0, error));   // long enough for the loop itself
+    REQUIRE (session.setLoopEnabled (true, error));
+    session.getEdit()->recordingPunchInOut = true;      // punch flag + loop = engine refusal
+
+    CHECK_FALSE (session.record());
+    CHECK (session.getLastError()
+           == "Recording can be done in either loop mode or punch in/out mode, but not both at the same time!");
+
+    checkRefusedPassClean (rig, /*expectedClipCount*/ 1, /*expectedTakeCount*/ 0);
+
+    // Punch flag back off and loop off: a normal model take succeeds (no regression).
+    session.getEdit()->recordingPunchInOut = false;
+    REQUIRE (session.setLoopEnabled (false, error));
+    REQUIRE (runModelPass (session, *rig.player, 0.2, 0.5f, 1));
+    CHECK (session.getTakeDirectory().getChildFile (
+               session.getInputTrackModel().getTracks()[0].takes[0].fileName).existsAsFile());
+
+    session.setTrackArmed (0, false);
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+namespace
+{
+    /** Legacy (engine-level) recording rig: an armed MIDI track takes the
+        `record()` legacy path (the model path only handles audio input tracks),
+        which is the path the Epic 5 MIDI recorder uses. */
+    struct LegacyMidiRig
+    {
+        juce::File dir;
+        std::unique_ptr<AudioEngine> audio;
+        std::unique_ptr<Session> session;
+        std::unique_ptr<te::test_utilities::EnginePlayer> player;
+        int midiTrack = -1;
+
+        explicit LegacyMidiRig (const juce::String& name)
+            : dir (scratchDirectory (name)),
+              audio (std::make_unique<AudioEngine> (false)),
+              session (std::make_unique<Session> (*audio))
+        {}
+
+        bool prepare()
+        {
+            if (! session->createNew (dir.getChildFile ("LegacyMidi.tracktionedit")))
+                return false;
+
+            session->setCountInMode (te::Edit::CountIn::none);
+
+            te::HostedAudioDeviceInterface::Parameters params;
+            params.sampleRate = 48000.0;
+            params.blockSize = 256;
+            params.inputChannels = 2;
+            params.outputChannels = 2;
+            player = std::make_unique<te::test_utilities::EnginePlayer> (audio->engine(), params);
+
+            if (! audio->deviceManager().createVirtualMidiDevice ("RRS Test MIDI").wasOk())
+                return false;
+
+            for (int i = 0; i < 400; ++i)
+            {
+                audio->deviceManager().dispatchPendingUpdates();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+                if (session->getMidiInputDeviceNames().contains ("MIDI Input"))
+                    break;
+            }
+
+            if (! session->getMidiInputDeviceNames().contains ("MIDI Input"))
+                return false;
+
+            midiTrack = session->addMidiTrack ("Rec");
+
+            if (midiTrack < 0 || ! session->insertBuiltInInstrument (midiTrack, "4osc"))
+                return false;
+
+            if (! session->setSelectedMidiInput ("MIDI Input"))
+                return false;
+
+            if (! session->armMidiTrack (midiTrack, true))
+                return false;
+
+            return waitForDeviceManagerIdle (*audio);
+        }
+    };
+}
+
+TEST_CASE ("record refused when engine rejects (legacy path) rolls back the record pass")
+{
+    LegacyMidiRig rig ("record-refused-legacy");
+    REQUIRE (rig.prepare());
+    auto& session = *rig.session;
+
+    // A MIDI clip already on the armed track: the record pass mutes it and the
+    // refusal must unmute it again.
+    REQUIRE (session.createMidiClip (rig.midiTrack, 0.0, 1.0) >= 0);
+    auto* track = session.getTrack (rig.midiTrack);
+    REQUIRE (track != nullptr);
+    REQUIRE_FALSE (track->getClips().isEmpty());
+    auto* existingClip = track->getClips()[0];
+    REQUIRE_FALSE (existingClip->isMuted());
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (0.0, 1.0, error));   // < 2 s: engine refuses loop recording
+    REQUIRE (session.setLoopEnabled (true, error));
+
+    CHECK_FALSE (session.record());
+    CHECK (session.getLastError()
+           == "To record in loop mode, the length of loop must be greater than 2 seconds.");
+    CHECK_FALSE (session.isRecording());
+    CHECK_FALSE (session.isModelTakeActive());          // really the legacy (engine) path
+    CHECK_FALSE (session.isRecordPassActive());
+    CHECK_FALSE (session.isMonitorGateActive());
+    CHECK_FALSE (existingClip->isMuted());
+    CHECK (session.getEdit()->getAutomationRecordManager().isWritingAutomation());
+
+    // Recovery: loop off -> the legacy take rolls (still the legacy path), then stop.
+    REQUIRE (session.setLoopEnabled (false, error));
+    session.setPositionSeconds (0.5);
+    REQUIRE (session.record());
+    CHECK (session.isRecording());
+    CHECK_FALSE (session.isModelTakeActive());
+
+    juce::AudioBuffer<float> input (2, 256);
+    input.clear();
+
+    for (int block = 0; block < 8; ++block)
+        rig.player->process (input);
+
+    session.stop();
+    CHECK_FALSE (session.isRecording());
+    CHECK_FALSE (session.isRecordPassActive());
+
+    session.close();
+}
+
+//==============================================================================
+// Defect 2 (E8-5.0 probe): an engine-side stop ends `isRecording()` WITHOUT
+// calling `Session::stop()`. The record pass (clip mutes, monitor gate, pending
+// take) must still be torn down before the capture's save — and the new take
+// clip must never end up muted by a re-applied pass mute.
+TEST_CASE ("engine self-stop ends the record pass without leaving clips muted")
+{
+    auto dir = scratchDirectory ("self-stop-model");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("SelfStop.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    const auto existingWav = writeSineWav (dir.getChildFile ("take.wav"), 48000.0, 0.4);
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    REQUIRE (track->insertWaveClip ("take", existingWav,
+                                    { { te::TimePosition(), te::TimeDuration::fromSeconds (0.4) }, {} },
+                                    false) != nullptr);
+    auto* existingClip = track->getClips()[0];
+    REQUIRE_FALSE (existingClip->isMuted());
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+    }
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (0.0, 3.0, error));   // >= 2 s so the engine accepts the loop
+    REQUIRE (session.setLoopEnabled (true, error));
+
+    REQUIRE (session.record());
+    REQUIRE (session.isRecording());
+    REQUIRE (session.isModelTakeActive());
+    REQUIRE (session.isMonitorGateActive());
+    REQUIRE (session.isRecordPassActive());
+    CHECK (existingClip->isMuted());                     // pass mute is live
+
+    juce::AudioBuffer<float> input (2, 256);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.5f);
+
+    for (int block = 0; block < 60; ++block)
+        player->process (input);
+
+    // Engine-side self-stop: toggling `looping` makes Tracktion's TransportControl
+    // call `stopIfRecording()` -> the take ends without `Session::stop()`.
+    session.getEdit()->getTransport().looping = false;
+    REQUIRE_FALSE (session.isRecording());
+    CHECK_FALSE (session.isPlaying());
+
+    // Let the engine insert the take clip, then save BEFORE the session timer's
+    // teardown: `withRecordPassMutesLifted` must not re-mute the fresh take clip.
+    session.getEdit()->dispatchPendingUpdatesSynchronously();
+    REQUIRE (session.save());
+
+    // Pump the message loop until the model take is captured (pollModelRecording).
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (! session.getInputTrackModel().getTracks()[0].takes.empty())
+            break;
+    }
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() >= 1);
+    REQUIRE (tracks[0].takes.size() == 1);
+
+    const auto takeFile = session.getTakeDirectory().getChildFile (tracks[0].takes[0].fileName);
+    REQUIRE (takeFile.existsAsFile());
+
+    // Teardown complete: pass closed, gate released, model flag down.
+    CHECK_FALSE (session.isRecordPassActive());
+    CHECK_FALSE (session.isMonitorGateActive());
+    CHECK_FALSE (session.isModelTakeActive());
+    CHECK (session.getEdit()->getAutomationRecordManager().isWritingAutomation());
+
+    // The new take clip is in the Edit and is NOT muted; the older overlapping
+    // take is muted by the non-destructive take stack (expected).
+    bool foundNewClip = false;
+    int newAudible = 0;
+
+    for (auto* clip : track->getClips())
+        if (auto* wave = dynamic_cast<te::WaveAudioClip*> (clip))
+            if (wave->getOriginalFile().getFileName() == takeFile.getFileName())
+            {
+                foundNewClip = true;
+
+                if (! clip->isMuted())
+                    ++newAudible;
+            }
+
+    INFO ("clips " << track->getClips().size() << " newAudible " << newAudible);
+    CHECK (foundNewClip);
+    CHECK (newAudible == 1);
+    CHECK (track->getClips().size() >= 2);
+    CHECK (existingClip->isMuted()); // stack mutes the older overlapping take
+
+    // A normal `Session::stop()` path still works after all this.
+    session.setTrackArmed (0, false);
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+// Same self-stop teardown on the LEGACY record path (no model flag): the pass
+// mutes and the suspended automation write are still released.
+TEST_CASE ("engine self-stop ends the record pass without leaving clips muted (legacy)")
+{
+    LegacyMidiRig rig ("self-stop-legacy");
+    REQUIRE (rig.prepare());
+    auto& session = *rig.session;
+
+    REQUIRE (session.createMidiClip (rig.midiTrack, 0.0, 1.0) >= 0);
+    auto* track = session.getTrack (rig.midiTrack);
+    REQUIRE (track != nullptr);
+    REQUIRE_FALSE (track->getClips().isEmpty());
+    auto* existingClip = track->getClips()[0];
+    REQUIRE_FALSE (existingClip->isMuted());
+
+    session.setPositionSeconds (0.5);
+    REQUIRE (session.record());
+    REQUIRE (session.isRecording());
+    CHECK_FALSE (session.isModelTakeActive());          // legacy (engine) path
+    REQUIRE (session.isRecordPassActive());
+    CHECK (existingClip->isMuted());                    // pass mute is live
+
+    juce::AudioBuffer<float> input (2, 256);
+    input.clear();
+
+    for (int block = 0; block < 20; ++block)
+        rig.player->process (input);
+
+    // Seek while recording: Tracktion's `performPositionChange` stops the
+    // recording itself (self-stop without Session::stop()).
+    session.setPositionSeconds (0.1);
+    REQUIRE_FALSE (session.isRecording());
+
+    // Timer teardown (no model take to capture on the legacy path).
+    for (int i = 0; i < 40; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+    CHECK_FALSE (session.isRecordPassActive());
+    CHECK_FALSE (session.isMonitorGateActive());
+    CHECK_FALSE (session.isModelTakeActive());
+    CHECK_FALSE (existingClip->isMuted());
+    CHECK (session.getEdit()->getAutomationRecordManager().isWritingAutomation());
+
+    session.close();
+}
+
+//==============================================================================
+// Export ignores loop playback: enabling a short loop must not shorten or alter
+// an offline render (the render range comes from the export request, not the
+// transport's loop times).
+TEST_CASE ("WavExport ignores loop playback: rendered file matches the loop-off export")
+{
+    auto dir = scratchDirectory ("export-loop-ignored");
+    const auto editFile = dir.getChildFile ("Loop Export.tracktionedit");
+    const auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (wavFile.existsAsFile());
+
+    auto edit = makeEditWithClip (editFile, wavFile, 1.5);
+    REQUIRE (edit != nullptr);
+
+    auto renderTo = [&] (const juce::File& dest)
+    {
+        dest.deleteFile();
+        std::atomic<bool> finished { false };
+        bool succeeded = false;
+        juce::String error;
+
+        auto handle = WavExport::start (*edit, dest,
+                                        [&] (bool success, juce::File, juce::String message)
+                                        {
+                                            succeeded = success;
+                                            error = message;
+                                            finished = true;
+                                        });
+        REQUIRE (handle != nullptr);
+
+        for (int i = 0; i < 400 && ! finished.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+
+        REQUIRE (finished.load());
+        INFO ("render error: " << error);
+        REQUIRE (succeeded);
+        return dest;
+    };
+
+    auto readSamples = [] (const juce::File& file, juce::AudioBuffer<float>& out)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        out.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+        REQUIRE (reader->read (&out, 0, (int) reader->lengthInSamples, 0, true, true));
+        return out.getNumSamples();
+    };
+
+    // Loop OFF reference.
+    edit->getTransport().looping = false;
+    const auto offFile = renderTo (dir.getChildFile ("loop-off.wav"));
+
+    // Loop ON with a short range (0.2 s) and a much longer session material.
+    edit->getTransport().setLoopRange (te::TimeRange::between (
+        te::TimePosition::fromSeconds (0.2), te::TimePosition::fromSeconds (0.4)));
+    edit->getTransport().looping = true;
+    const auto onFile = renderTo (dir.getChildFile ("loop-on.wav"));
+    CHECK ((bool) edit->getTransport().looping); // the export never toggles the flag
+
+    juce::AudioBuffer<float> offSamples, onSamples;
+    const auto offN = readSamples (offFile, offSamples);
+    const auto onN = readSamples (onFile, onSamples);
+
+    REQUIRE (offN > 0);
+    REQUIRE (onN == offN);
+    REQUIRE (offSamples.getNumChannels() == onSamples.getNumChannels());
+
+    float maxDiff = 0.0f;
+
+    for (int ch = 0; ch < offSamples.getNumChannels(); ++ch)
+        for (int i = 0; i < offN; ++i)
+            maxDiff = juce::jmax (maxDiff, std::abs (offSamples.getSample (ch, i)
+                                                     - onSamples.getSample (ch, i)));
+
+    INFO ("max sample diff " << maxDiff << " samples " << offN);
+    CHECK (maxDiff == doctest::Approx (0.0f));
+}

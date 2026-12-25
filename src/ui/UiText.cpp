@@ -415,6 +415,14 @@ namespace rrs::detail
             case TextKey::Engine_TransferSourceChainEmpty: return "the source chain is empty";
             case TextKey::Engine_TransferWarnBusNotDefined: return "skipped: incompatible bus \"{name}\" is not defined in the target recipe";
             case TextKey::Engine_TransferTrackOutside: return "track {n} is outside 1 .. {m}";
+            case TextKey::Engine_LoopNoRange: return "Set a loop range first.";
+            case TextKey::Engine_LoopRangeNotFinite: return "The loop range must be finite.";
+            case TextKey::Engine_LoopRangeOutside: return "The loop range must be inside the timeline.";
+            case TextKey::Engine_LoopWhileRecording: return "Cannot change loop range or loop playback while recording. Stop the take first.";
+            case TextKey::Engine_LoopInConcertTake: return "Loop range and loop playback are not available in a concert recording session.";
+            case TextKey::Engine_RecordLoopTooShort: return "To record in loop mode, the length of loop must be greater than 2 seconds.";
+            case TextKey::Engine_RecordLoopPunchConflict: return "Recording can be done in either loop mode or punch in/out mode, but not both at the same time!";
+            case TextKey::Engine_RecordRefused: return "The audio engine refused to start recording.";
             case TextKey::Common_Ok: return "OK";
             case TextKey::Common_Cancel: return "Cancel";
             case TextKey::Common_Close: return "Close";

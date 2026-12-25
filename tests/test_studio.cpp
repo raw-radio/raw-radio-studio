@@ -74,6 +74,7 @@
 #include "ui/ClipSnap.h"
 #include "ui/TimeGridSnap.h"
 #include "ui/TimelineRulerControls.h"
+#include "studio/LoopRangeMath.h"
 #include "ui/InputMeterPairs.h"
 #include "ui/MeterPanelSource.h"
 #include "ui/ClipWaveform.h"
@@ -20566,4 +20567,171 @@ TEST_CASE ("runtime diagnostics: triad text fits the reserved status strip budge
 
     // The RU triad keeps the same placeholders and the same structure.
     CHECK (formatTriad (state) == triad);
+}
+
+//==============================================================================
+// Epic 8 phase 5a (E8-5.1): the loop range is a pure, header-only model shared
+// by `Session` (validation/normalisation before `TransportControl::setLoopRange`)
+// and the timeline's 6 px loop band (phase 5b). Ordered, clamped to the
+// timeline, minimum duration 0.1 s, never inverted by a resize/move.
+TEST_CASE ("loop range: ordered range and minimum duration")
+{
+    using namespace rrs::looprange;
+
+    CHECK (minDurationSeconds == doctest::Approx (0.1));
+
+    // Reversed input is ordered; the clamp is to `[0, maxEnd]`.
+    auto r = clampToTimeline (6.0, 2.0, 10.0);
+    CHECK (r.start == doctest::Approx (2.0));
+    CHECK (r.end == doctest::Approx (6.0));
+    CHECK (isUsable (r));
+    CHECK (isValid (r, 10.0));
+
+    r = clampToTimeline (-3.0, 12.0, 10.0);
+    CHECK (r.start == doctest::Approx (0.0));
+    CHECK (r.end == doctest::Approx (10.0));
+
+    // A request shorter than the minimum grows to 0.1 s...
+    r = clampToTimeline (4.0, 4.01, 10.0);
+    CHECK (r.start == doctest::Approx (4.0));
+    CHECK (r.end == doctest::Approx (4.1));
+    CHECK (isValid (r, 10.0));
+
+    // ...degenerate point in the middle grows right, same as a tiny span.
+    r = clampToTimeline (5.0, 5.0, 10.0);
+    CHECK (r.start == doctest::Approx (5.0));
+    CHECK (r.end == doctest::Approx (5.1));
+
+    // At the timeline edge it grows LEFT instead (never past maxEnd).
+    r = clampToTimeline (9.95, 10.0, 10.0);
+    CHECK (r.start == doctest::Approx (9.9));
+    CHECK (r.end == doctest::Approx (10.0));
+    r = clampToTimeline (10.0, 10.0, 10.0);
+    CHECK (r.start == doctest::Approx (9.9));
+    CHECK (r.end == doctest::Approx (10.0));
+
+    // A range entirely outside the timeline is refused (empty, invalid) — not
+    // collapsed into a tiny loop at the edge.
+    r = clampToTimeline (20.0, 25.0, 10.0);
+    CHECK_FALSE (isUsable (r));
+    CHECK_FALSE (isValid (r, 10.0));
+    r = clampToTimeline (-5.0, -1.0, 10.0);
+    CHECK_FALSE (isUsable (r));
+
+    // Non-finite input is refused; a timeline too short for the minimum too.
+    CHECK_FALSE (isUsable (clampToTimeline (std::numeric_limits<double>::quiet_NaN(), 1.0, 10.0)));
+    CHECK_FALSE (isUsable (clampToTimeline (0.0, std::numeric_limits<double>::infinity(), 10.0)));
+    CHECK_FALSE (isUsable (clampToTimeline (0.0, 0.05, 0.05)));
+
+    // Default (empty) range is not enable-able.
+    CHECK_FALSE (isUsable (LoopRange {}));
+    CHECK (isUsable (LoopRange { 1.0, 2.0 }));
+    CHECK (isValid (LoopRange { 1.0, 2.0 }, 10.0));
+    CHECK_FALSE (isValid (LoopRange { 1.0, 2.0 }, 1.5));
+    CHECK_FALSE (isValid (LoopRange { 1.0, 1.05 }, 10.0));
+    CHECK_FALSE (isUsable (LoopRange { -1.0, 2.0 }));
+
+    CHECK (ordered (3.0, 1.0).start == doctest::Approx (1.0));
+    CHECK (ordered (3.0, 1.0).end == doctest::Approx (3.0));
+    CHECK_FALSE (isUsable (ordered (std::numeric_limits<double>::quiet_NaN(), 1.0)));
+}
+
+TEST_CASE ("loop range: creates, resizes and moves without inversion")
+{
+    using namespace rrs::looprange;
+
+    const LoopRange base { 2.0, 5.0 };
+
+    // Resize start: dragged past the end -> stops 0.1 s before it; negative -> 0.
+    auto r = resizeStart (base, 9.0, 10.0);
+    CHECK (r.start == doctest::Approx (4.9));
+    CHECK (r.end == doctest::Approx (5.0));
+    CHECK (isUsable (r));
+    r = resizeStart (base, -4.0, 10.0);
+    CHECK (r.start == doctest::Approx (0.0));
+    CHECK (r.end == doctest::Approx (5.0));
+    r = resizeStart (base, 3.25, 10.0);
+    CHECK (r.start == doctest::Approx (3.25));
+    CHECK (r.end == doctest::Approx (5.0));
+    // Non-finite input leaves the range unchanged.
+    r = resizeStart (base, std::numeric_limits<double>::quiet_NaN(), 10.0);
+    CHECK (r.start == doctest::Approx (2.0));
+    CHECK (r.end == doctest::Approx (5.0));
+
+    // Resize end: dragged before the start -> stops 0.1 s after it; past the
+    // timeline -> maxEnd.
+    r = resizeEnd (base, 1.0, 10.0);
+    CHECK (r.start == doctest::Approx (2.0));
+    CHECK (r.end == doctest::Approx (2.1));
+    CHECK (isUsable (r));
+    r = resizeEnd (base, 99.0, 10.0);
+    CHECK (r.end == doctest::Approx (10.0));
+    r = resizeEnd (base, 7.5, 10.0);
+    CHECK (r.start == doctest::Approx (2.0));
+    CHECK (r.end == doctest::Approx (7.5));
+
+    // Move keeps the length and stays inside `[0, maxEnd]`.
+    r = move (base, 100.0, 10.0);
+    CHECK (r.start == doctest::Approx (7.0));
+    CHECK (r.end == doctest::Approx (10.0));
+    CHECK (length (r) == doctest::Approx (3.0));
+    r = move (base, -100.0, 10.0);
+    CHECK (r.start == doctest::Approx (0.0));
+    CHECK (r.end == doctest::Approx (3.0));
+    CHECK (length (r) == doctest::Approx (3.0));
+    r = move (base, 1.5, 10.0);
+    CHECK (r.start == doctest::Approx (3.5));
+    CHECK (r.end == doctest::Approx (6.5));
+
+    // Move never shrinks a too-short range into inversion: it enforces the
+    // minimum duration and clamps to the timeline.
+    r = move (LoopRange { 1.0, 1.02 }, 0.5, 10.0);
+    CHECK (length (r) == doctest::Approx (minDurationSeconds));
+    CHECK (r.start == doctest::Approx (1.5));
+    CHECK (r.end == doctest::Approx (1.6));
+
+    // Hit-test: the nearer edge wins within the tolerance, inside = move.
+    CHECK (hitTest (base, 2.01, 0.05) == Handle::start);
+    CHECK (hitTest (base, 4.99, 0.05) == Handle::end);
+    CHECK (hitTest (base, 3.0, 0.05) == Handle::move);
+    CHECK (hitTest (base, 0.0, 0.05) == Handle::none);
+    CHECK (hitTest (base, 8.0, 0.05) == Handle::none);
+    // Non-positive tolerance disables the edge grab.
+    CHECK (hitTest (base, 2.0, 0.0) == Handle::none);
+    // Nearest of two overlapping edge zones on a tiny range.
+    CHECK (hitTest (LoopRange { 2.0, 2.2 }, 2.05, 0.1) == Handle::start);
+    CHECK (hitTest (LoopRange { 2.0, 2.2 }, 2.16, 0.1) == Handle::end);
+}
+
+TEST_CASE ("loop range: engine refusal messages have EN/RU catalog entries")
+{
+    using namespace rrs;
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+
+    CHECK (localizeEngineMessage ("Set a loop range first.")
+           == uiText (TextKey::Engine_LoopNoRange, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("The loop range must be finite.")
+           == uiText (TextKey::Engine_LoopRangeNotFinite, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("The loop range must be inside the timeline.")
+           == uiText (TextKey::Engine_LoopRangeOutside, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Cannot change loop range or loop playback while recording. Stop the take first.")
+           == uiText (TextKey::Engine_LoopWhileRecording, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Loop range and loop playback are not available in a concert recording session.")
+           == uiText (TextKey::Engine_LoopInConcertTake, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("To record in loop mode, the length of loop must be greater than 2 seconds.")
+           == uiText (TextKey::Engine_RecordLoopTooShort, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Recording can be done in either loop mode or punch in/out mode, but not both at the same time!")
+           == uiText (TextKey::Engine_RecordLoopPunchConflict, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("The audio engine refused to start recording.")
+           == uiText (TextKey::Engine_RecordRefused, UiLanguage::Ru));
+
+    // The A/B action dictionary localises the two loop actions.
+    const auto abRange = localizeEngineMessage ("Cannot change the loop range while an A/B measurement is running.");
+    CHECK (containsCyrillic (abRange));
+    CHECK (abRange.contains (juce::String::fromUTF8 ("loop-диапазон")));
+
+    const auto abPlayback = localizeEngineMessage ("Cannot change loop playback while an A/B measurement is running.");
+    CHECK (containsCyrillic (abPlayback));
+    CHECK (abPlayback.contains (juce::String::fromUTF8 ("воспроизведение по кругу")));
 }

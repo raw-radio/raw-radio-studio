@@ -415,6 +415,14 @@ namespace rrs::detail
             case TextKey::Engine_TransferSourceChainEmpty: return "исходная цепочка пуста";
             case TextKey::Engine_TransferWarnBusNotDefined: return "пропущено: несовместимая шина \"{name}\" не определена в целевом рецепте";
             case TextKey::Engine_TransferTrackOutside: return "трек {n} вне диапазона 1 .. {m}";
+            case TextKey::Engine_LoopNoRange: return "Сначала задайте loop-диапазон.";
+            case TextKey::Engine_LoopRangeNotFinite: return "Границы loop-диапазона должны быть конечными числами.";
+            case TextKey::Engine_LoopRangeOutside: return "Loop-диапазон должен находиться в пределах таймлайна.";
+            case TextKey::Engine_LoopWhileRecording: return "Нельзя менять loop-диапазон или воспроизведение по кругу во время записи. Сначала остановите дубль.";
+            case TextKey::Engine_LoopInConcertTake: return "Loop-диапазон и воспроизведение по кругу недоступны в концертной сессии записи.";
+            case TextKey::Engine_RecordLoopTooShort: return "Для записи в loop-режиме длина петли должна быть больше 2 секунд.";
+            case TextKey::Engine_RecordLoopPunchConflict: return "Записывать можно либо в loop-режиме, либо в режиме punch in/out, но не одновременно!";
+            case TextKey::Engine_RecordRefused: return "Аудиодвижок отказался начать запись.";
             case TextKey::Common_Ok: return "ОК";
             case TextKey::Common_Cancel: return "Отмена";
             case TextKey::Common_Close: return "Закрыть";
@@ -1426,6 +1434,8 @@ namespace rrs::detail
                 { "change a track pan", "изменить панораму трека" },
                 { "change a track solo", "изменить соло трека" },
                 { "change mastering targets", "изменить цели мастеринга" },
+                { "change the loop range", "изменить loop-диапазон" },
+                { "change loop playback", "изменить воспроизведение по кругу" },
                 { "change the master gain", "изменить усиление мастера" },
                 { "change the master mute", "изменить заглушение мастера" },
                 { "change the master pan", "изменить панораму мастера" },

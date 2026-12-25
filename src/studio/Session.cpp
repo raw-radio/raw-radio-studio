@@ -1085,6 +1085,17 @@ namespace rrs
         edit->playInStopEnabled = true;
         inputsConfigured = false;
 
+        // Epic 8 phase 5a: loop range and punch-in/out are persisted in the Edit's
+        // TRANSPORT state, but the two ACTIVE flags are transient intents: an opened
+        // session must not unexpectedly start playing in a loop or recording in
+        // punch mode. Keep the saved loop POINTS (the band still shows the region),
+        // reset the flags. `setLoopEnabled`/punch are re-engaged explicitly.
+        if ((bool) edit->getTransport().looping)
+            edit->getTransport().looping = false;
+
+        if ((bool) edit->recordingPunchInOut)
+            edit->recordingPunchInOut = false;
+
         // P2-1b (FR-AUT-3): automation read/write are always on in the studio; a
         // foreign Edit saved with `automationRead=false`/`automationWrite=false`
         // must not silence curves or write-on-move.
@@ -10078,6 +10089,161 @@ namespace rrs
     }
 
     //==============================================================================
+    // Loop range and loop playback (Epic 8 phase 5a, E8-5.1)
+    bool Session::rejectLoopStateMutation (const juce::String& action, juce::String& error)
+    {
+        if (rejectAbMeasurementMutation (action, &error))
+            return true;
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return true;
+        }
+
+        // A take rolling / its pass still open: changing loop state would either
+        // cut the take (Tracktion stops recording on a `looping` change) or change
+        // the engine's record rules mid-pass.
+        if (isRecording() || recordPassActive || modelTakeActive)
+        {
+            error = lastError = "Cannot change loop range or loop playback while recording. Stop the take first.";
+            return true;
+        }
+
+        // A concert RECORDING session's channel plan owns the transport (the
+        // recorded channels must all stay the same length, FR-CAP-31). Loop state
+        // is not offered there; an ordinary concert studio session (playback/mix)
+        // may use loop playback like any other.
+        if (isConcertRecordingSession())
+        {
+            error = lastError = "Loop range and loop playback are not available in a concert recording session.";
+            return true;
+        }
+
+        return false;
+    }
+
+    bool Session::setLoopRange (double startSeconds, double endSeconds, juce::String& error)
+    {
+        error.clear();
+
+        if (rejectLoopStateMutation ("change the loop range", error))
+            return false;
+
+        if (! looprange::isFinite (startSeconds) || ! looprange::isFinite (endSeconds))
+        {
+            error = lastError = "The loop range must be finite.";
+            return false;
+        }
+
+        const auto maxEnd = getTimelineLengthSeconds();
+        const auto range = looprange::clampToTimeline (startSeconds, endSeconds, maxEnd);
+
+        if (! looprange::isValid (range, maxEnd))
+        {
+            error = lastError = "The loop range must be inside the timeline.";
+            return false;
+        }
+
+        // Tracktion stores the loop points in the Edit's TRANSPORT state (not the
+        // undo manager) and clamps to its own maximum, so the range persists with
+        // the session without becoming an undo step.
+        edit->getTransport().setLoopRange (te::TimeRange::between (
+            te::TimePosition::fromSeconds (range.start),
+            te::TimePosition::fromSeconds (range.end)));
+
+        clearLastError();
+        notifyChanged();
+        return true;
+    }
+
+    bool Session::clearLoopRange (juce::String& error)
+    {
+        error.clear();
+
+        if (rejectLoopStateMutation ("change the loop range", error))
+            return false;
+
+        auto& transport = edit->getTransport();
+        transport.setLoopRange (te::TimeRange::between (te::TimePosition(), te::TimePosition()));
+
+        if ((bool) transport.looping)
+            transport.looping = false;
+
+        clearLastError();
+        notifyChanged();
+        return true;
+    }
+
+    looprange::LoopRange Session::getLoopRange() const
+    {
+        if (edit == nullptr)
+            return {};
+
+        const auto stored = edit->getTransport().getLoopRange();
+        const auto a = stored.getStart().inSeconds();
+        const auto b = stored.getEnd().inSeconds();
+
+        // `TimeRange::between` keeps the two positions as given; order them here so
+        // the model always reports `start <= end` even for an engine-set range.
+        return { juce::jmin (a, b), juce::jmax (a, b) };
+    }
+
+    bool Session::hasLoopRange() const
+    {
+        return edit != nullptr && looprange::isUsable (getLoopRange());
+    }
+
+    bool Session::setLoopEnabled (bool enabled, juce::String& error)
+    {
+        error.clear();
+
+        if (rejectLoopStateMutation ("change loop playback", error))
+            return false;
+
+        if (enabled && ! hasLoopRange())
+        {
+            error = lastError = "Set a loop range first.";
+            return false;
+        }
+
+        auto& transport = edit->getTransport();
+
+        if ((bool) transport.looping != enabled)
+            transport.looping = enabled;
+
+        clearLastError();
+        notifyChanged();
+        return true;
+    }
+
+    bool Session::isLoopEnabled() const
+    {
+        return edit != nullptr && (bool) edit->getTransport().looping;
+    }
+
+    juce::String Session::describeEngineRecordRefusal() const
+    {
+        if (edit == nullptr)
+            return "The audio engine refused to start recording.";
+
+        const auto& transport = edit->getTransport();
+
+        // Same order and wording as Tracktion's `TransportControl::performRecord`:
+        // the loop length is checked before the loop/punch conflict.
+        if ((bool) transport.looping)
+        {
+            if (transport.getLoopRange().getLength().inSeconds() < 2.0)
+                return "To record in loop mode, the length of loop must be greater than 2 seconds.";
+
+            if ((bool) edit->recordingPunchInOut)
+                return "Recording can be done in either loop mode or punch in/out mode, but not both at the same time!";
+        }
+
+        return "The audio engine refused to start recording.";
+    }
+
+    //==============================================================================
     // Region selection (FR-EXP-2)
     void Session::setSelectionSeconds (double startSeconds, double endSeconds)
     {
@@ -11502,8 +11668,24 @@ namespace rrs
 
         suspendAutomationWriteForRecording();
         edit->getTransport().record (false, /*allowRecordingIfNoInputsArmed=*/concertRecorder != nullptr);
+
         if (! isRecording())
-            restoreAutomationWriteAfterRecording();
+        {
+            // Defect 1 (E8-5.0 probe): Tracktion's `record()` can refuse WITHOUT an
+            // exception (loop+punch conflict, loop shorter than 2 s, no playable
+            // context): the call returns normally with `isRecording()` false. Never
+            // report success then — roll back the pass mutes/automation suspension
+            // taken above and report the reason.
+            endRecordPassMutes();
+
+            if (automationWriteSuspendedForRecording)
+                restoreAutomationWriteAfterRecording();
+
+            lastError = describeEngineRecordRefusal();
+            dbg ("record: refused by engine: " + lastError);
+            return false;
+        }
+
         ++recordSerial;
         return true;
     }
@@ -11532,6 +11714,20 @@ namespace rrs
             {
                 if (clip == nullptr || clip->isMuted())
                     continue; // already muted: leave it (and don't restore it)
+
+                // Defect 2 (E8-5.0 probe): a take the engine already inserted during
+                // THIS pass (an engine-side stop landed before the pass was torn
+                // down, e.g. a `looping` change -> `stopIfRecording`) is not a
+                // pre-pass clip. Muting it would silence the fresh take for good —
+                // `recordPassClips` only unmutes at the end of the pass, and the
+                // new take's clip outlives it.
+                if (auto* wave = dynamic_cast<te::WaveAudioClip*> (clip))
+                {
+                    const auto fileName = wave->getOriginalFile().getFileName();
+
+                    if (fileName.isNotEmpty() && pendingTakeFiles.contains (fileName))
+                        continue;
+                }
 
                 clip->setMuted (true);
                 recordPassClips.push_back ({ tracktion::Clip::Ptr (clip) });
@@ -24399,8 +24595,29 @@ namespace rrs
         // "record from the cursor" behaviour (nothing rewinds to 0 here).
         suspendAutomationWriteForRecording();
         edit->getTransport().record (false, false);
+
         if (! isRecording())
-            restoreAutomationWriteAfterRecording();
+        {
+            // Defect 1 (E8-5.0 probe): the engine refuses without an exception
+            // (loop+punch, loop < 2 s, no playable context). Roll back everything
+            // the pass opened (model flag, clip mutes, monitor gate, automation
+            // write) and report the reason — never leave a phantom pass behind.
+            modelTakeActive = false;
+            endRecordPassMutes();
+            endMonitorGate();
+            applyPendingMonitorChange();
+
+            if (automationWriteSuspendedForRecording)
+                restoreAutomationWriteAfterRecording();
+
+            pendingTakeFiles.clear();
+            lastError = describeEngineRecordRefusal();
+
+            dbg ("record: model take refused by engine: " + lastError
+                 + " recording=" + juce::String (isRecording() ? 1 : 0));
+            return false;
+        }
+
         ++recordSerial;
         modelTakeActive = true;
 
@@ -24413,21 +24630,49 @@ namespace rrs
 
     void Session::pollModelRecording()
     {
-        if (! modelTakeActive)
+        if (edit == nullptr)
             return;
 
-        if (edit != nullptr && isRecording())
+        // Defect 2 (E8-5.0 probe): an engine-side stop (a `looping` change ->
+        // `stopIfRecording`, a seek, a `stopRecording`) ends `isRecording()` without
+        // calling `Session::stop()`. The pass state (clip mutes, monitor gate,
+        // suspended automation write, pending take capture) must still be torn down
+        // here — BEFORE the capture's save(), or `withRecordPassMutesLifted` would
+        // re-mute the just-inserted take clip. A legacy pass leaves no
+        // `modelTakeActive` but still holds mutes/automation, so look at the whole
+        // pass state, not only the model flag.
+        const bool passOpen = modelTakeActive || recordPassActive || monitorGateActive
+                              || automationWriteSuspendedForRecording;
+
+        if (! passOpen)
+            return;
+
+        if (isRecording())
             return;
 
         // A count-in leaves the transport "recording" before any audio lands; the
         // pass is only over once the transport really stopped.
-        if (edit != nullptr && edit->getTransport().isPlaying())
+        if (edit->getTransport().isPlaying())
             return;
 
+        const bool captureTake = modelTakeActive;
         modelTakeActive = false;
+
+        endRecordPassMutes();
         endMonitorGate();
         applyPendingMonitorChange();
-        captureModelTakes();
+
+        // Same order as `Session::stop()`: seal an open automation pass first (it
+        // may save; the record-pass mutes are already lifted and stay off because
+        // the engine is not recording), then restore write mode.
+        if (! edit->isRendering())
+            finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
+
+        if (automationWriteSuspendedForRecording)
+            restoreAutomationWriteAfterRecording();
+
+        if (captureTake)
+            captureModelTakes();
     }
 
     void Session::captureModelTakes()

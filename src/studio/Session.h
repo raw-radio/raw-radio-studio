@@ -28,6 +28,7 @@
 #include "ConcertRecording.h"
 #include "InputLevels.h"
 #include "InputTrackModel.h"
+#include "LoopRangeMath.h"
 #include "RoutingModel.h"
 #include "AbReference.h"
 #include "MasteringTargets.h"
@@ -1077,6 +1078,45 @@ namespace rrs
             small minimum so the strip is always clickable and never divided by
             zero. */
         double getTimelineLengthSeconds() const;
+
+        //==============================================================================
+        // Loop range and loop playback (Epic 8 phase 5a, E8-5.1)
+        //
+        // The range lives in the Edit's TRANSPORT state (Tracktion's
+        // `loopPoint1`/`loopPoint2`, not undoable) and persists with the session;
+        // `looping` is the playback flag. Message-thread only. A studio session
+        // may play in a loop; a concert RECORDING session refuses loop state
+        // changes (the channel plan owns the transport), and nothing here is
+        // allowed while a take rolls (`isRecording()` / a record pass).
+        //
+        // `setLoopRange` normalises (orders the ends, clamps to
+        // `[0, getTimelineLengthSeconds()]`, minimum duration 0.1 s — see
+        // `looprange::clampToTimeline`), refuses non-finite input and a range
+        // that lies entirely outside the timeline. On success `getLoopRange()`
+        // returns the range the engine actually stored.
+        bool setLoopRange (double startSeconds, double endSeconds, juce::String& error);
+
+        /** Clears the loop points and switches loop playback off. Refused under
+            the same guards as `setLoopRange`. Idempotent. */
+        bool clearLoopRange (juce::String& error);
+
+        /** Current loop points in seconds (ordered). `{}` when no session. */
+        looprange::LoopRange getLoopRange() const;
+
+        /** True when the loop points form a usable range (`looprange::isUsable`). */
+        bool hasLoopRange() const;
+
+        /** Enables/disables loop playback (`TransportControl::looping`). Enabling
+            without a usable range is refused with "Set a loop range first."; the
+            guards (recording/pass/concert recording/A/B measurement) are the same
+            as for `setLoopRange`. Disabling is always allowed outside those guards. */
+        bool setLoopEnabled (bool enabled, juce::String& error);
+        bool isLoopEnabled() const;
+
+        /** True while the record-pass clip mutes are held (`beginRecordPassMutes`
+            until `endRecordPassMutes`). Diagnostic: the self-stop teardown relies
+            on the pass never outliving the engine's recording state. */
+        bool isRecordPassActive() const noexcept { return recordPassActive; }
 
         //==============================================================================
         // Offline-render transport preservation (FR-EXP-1/2/3).
@@ -3195,7 +3235,13 @@ namespace rrs
 
             write();
 
-            if (resumeMutes)
+            // Reinstate ONLY while the pass is still rolling in the engine: an
+            // engine-side stop (seek, `looping` toggle, `stopIfRecording`) can land
+            // during the write and insert the new take clip into the Edit, and a
+            // blind re-mute would capture that new clip into `recordPassClips` —
+            // muting the fresh take for the rest of its life. When the engine
+            // stopped, `pollModelRecording()` finishes the teardown instead.
+            if (resumeMutes && isRecording())
                 beginRecordPassMutes();
         }
 
@@ -3710,6 +3756,17 @@ namespace rrs
         void enforceDeviceMonitorOff();
         void beginMonitorGate();
         void endMonitorGate();
+        /** Epic 8 phase 5a: shared guard for loop-range/loop-playback mutations —
+            refuses when there is no edit, a take is rolling/record pass is open, the
+            session is a concert RECORDING session, or an A/B measurement is running.
+            Sets `error` + `lastError` and returns true when the mutation is refused.
+            `action` is the A/B refusal action ("change the loop range" / "change loop
+            playback"). */
+        bool rejectLoopStateMutation (const juce::String& action, juce::String& error);
+        /** Canonical EN reason for an engine-side record refusal (`performRecord`
+            returns nullopt without an exception): loop+punch conflict, loop shorter
+            than 2 s, otherwise a generic refusal. Mirrors the engine's own checks. */
+        juce::String describeEngineRecordRefusal() const;
         /** Installs the STUDIO take namer (`<session>_<track>_take<N>.wav`). The
             concert namer overrides it while a concert session is active and it is
             restored when the concert session ends. */
