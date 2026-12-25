@@ -10147,10 +10147,18 @@ namespace rrs
 
         // Tracktion stores the loop points in the Edit's TRANSPORT state (not the
         // undo manager) and clamps to its own maximum, so the range persists with
-        // the session without becoming an undo step.
+        // the session without becoming an undo step. The CachedValue write has
+        // `um=nullptr` and does NOT mark the Edit dirty — mark it here so the
+        // autosave, quit guard and save paths actually see the new range.
+        const auto before = getLoopRange();
         edit->getTransport().setLoopRange (te::TimeRange::between (
             te::TimePosition::fromSeconds (range.start),
             te::TimePosition::fromSeconds (range.end)));
+        const auto after = getLoopRange();
+
+        if (std::abs (after.start - before.start) > 1.0e-9
+            || std::abs (after.end - before.end) > 1.0e-9)
+            edit->markAsChanged();
 
         clearLastError();
         notifyChanged();
@@ -10165,10 +10173,16 @@ namespace rrs
             return false;
 
         auto& transport = edit->getTransport();
+        const auto before = getLoopRange();
+        const bool wasLooping = (bool) transport.looping;
+
         transport.setLoopRange (te::TimeRange::between (te::TimePosition(), te::TimePosition()));
 
-        if ((bool) transport.looping)
+        if (wasLooping)
             transport.looping = false;
+
+        if (wasLooping || std::abs (before.start) > 1.0e-9 || std::abs (before.end) > 1.0e-9)
+            edit->markAsChanged();
 
         clearLastError();
         notifyChanged();
@@ -10210,7 +10224,12 @@ namespace rrs
         auto& transport = edit->getTransport();
 
         if ((bool) transport.looping != enabled)
+        {
+            // `looping` is persisted in the Edit's TRANSPORT state (same as the
+            // range), so the change is a real edit: mark it dirty (no undo).
             transport.looping = enabled;
+            edit->markAsChanged();
+        }
 
         clearLastError();
         notifyChanged();
@@ -11658,6 +11677,10 @@ namespace rrs
         // rolls: a new take must not play the previous take back to the
         // performer, and muting first also keeps the old-take audio out of the
         // first block of monitoring. Other (backing/minus) tracks keep playing.
+        // The pending take-file list belongs to THIS pass (legacy takes are not
+        // captured through the model, so a stale name must never leak into the
+        // next model pass or the pass-mute skip).
+        pendingTakeFiles.clear();
         beginRecordPassMutes();
 
         // Re-assert the session's count-in on the engine immediately before the
@@ -11681,6 +11704,7 @@ namespace rrs
             if (automationWriteSuspendedForRecording)
                 restoreAutomationWriteAfterRecording();
 
+            pendingTakeFiles.clear();
             lastError = describeEngineRecordRefusal();
             dbg ("record: refused by engine: " + lastError);
             return false;
@@ -24673,6 +24697,11 @@ namespace rrs
 
         if (captureTake)
             captureModelTakes();
+
+        // No pending take name may survive the pass: a legacy take is never
+        // captured through the model, and a stale name would otherwise suppress
+        // the pass mute of that clip in a later pass.
+        pendingTakeFiles.clear();
     }
 
     void Session::captureModelTakes()

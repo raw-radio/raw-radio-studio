@@ -20690,6 +20690,64 @@ TEST_CASE ("loop range: creates, resizes and moves without inversion")
     CHECK (r.start == doctest::Approx (1.5));
     CHECK (r.end == doctest::Approx (1.6));
 
+    // Non-finite fields in the stored range are sanitised (never propagate NaN).
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    auto nanRange = resizeStart (LoopRange { nan, 4.0 }, 1.0, 10.0);
+    CHECK (nanRange.start == doctest::Approx (1.0));
+    CHECK (nanRange.end == doctest::Approx (4.0));
+    nanRange = resizeStart (LoopRange { 1.0, nan }, 0.5, 10.0);
+    CHECK (std::isfinite (nanRange.start));
+    CHECK (std::isfinite (nanRange.end));
+    CHECK (nanRange.end >= nanRange.start);
+    nanRange = resizeStart (base, nan, 10.0);              // non-finite drag value: no move
+    CHECK (nanRange.start == doctest::Approx (2.0));
+    CHECK (nanRange.end == doctest::Approx (5.0));
+    nanRange = resizeEnd (LoopRange { nan, 3.0 }, 5.0, 10.0);
+    CHECK (nanRange.start == doctest::Approx (0.0));
+    CHECK (nanRange.end == doctest::Approx (5.0));
+    nanRange = resizeEnd (LoopRange { 2.0, nan }, 5.0, 10.0);
+    CHECK (nanRange.start == doctest::Approx (2.0));
+    CHECK (nanRange.end == doctest::Approx (5.0));
+    nanRange = resizeEnd (base, nan, 10.0);                // non-finite drag value: no move
+    CHECK (nanRange.start == doctest::Approx (2.0));
+    CHECK (nanRange.end == doctest::Approx (5.0));
+    nanRange = move (LoopRange { nan, nan }, 1.0, 10.0);
+    CHECK (std::isfinite (nanRange.start));
+    CHECK (std::isfinite (nanRange.end));
+    CHECK (nanRange.start == doctest::Approx (1.0));
+    CHECK (nanRange.end == doctest::Approx (1.1));
+    nanRange = move (base, nan, 10.0);                     // non-finite delta: no move
+    CHECK (nanRange.start == doctest::Approx (2.0));
+    CHECK (nanRange.end == doctest::Approx (5.0));
+
+    // Non-finite / non-positive maxEnd yields the empty range (never NaN).
+    CHECK_FALSE (isUsable (resizeStart (base, 1.0, nan)));
+    CHECK_FALSE (isUsable (resizeStart (base, 1.0, 0.0)));
+    CHECK_FALSE (isUsable (resizeEnd (base, 3.0, nan)));
+    CHECK_FALSE (isUsable (resizeEnd (base, 3.0, -1.0)));
+    CHECK_FALSE (isUsable (move (base, 1.0, nan)));
+    CHECK_FALSE (isUsable (move (base, 1.0, 0.0)));
+
+    // A timeline shorter than the minimum duration cannot hold 0.1 s: the resize
+    // and move still keep the range inside [0, maxEnd] and never invert it.
+    const auto tiny = 0.05;
+    auto tinyRange = resizeStart (LoopRange { 0.0, 0.05 }, 1.0, tiny);
+    CHECK (tinyRange.start == doctest::Approx (0.0));
+    CHECK (tinyRange.end == doctest::Approx (tiny));
+    tinyRange = resizeEnd (LoopRange { 0.01, 0.02 }, 1.0, tiny);
+    CHECK (tinyRange.start == doctest::Approx (0.01));
+    CHECK (tinyRange.end == doctest::Approx (tiny));
+    CHECK (tinyRange.end >= tinyRange.start);
+    tinyRange = resizeEnd (LoopRange { 0.04, 0.05 }, -1.0, tiny);
+    CHECK (tinyRange.start == doctest::Approx (0.04));
+    CHECK (tinyRange.end >= tinyRange.start);
+    tinyRange = move (LoopRange { 0.01, 0.03 }, 1.0, tiny);
+    CHECK (tinyRange.start == doctest::Approx (0.0));
+    CHECK (tinyRange.end == doctest::Approx (tiny));
+    CHECK (tinyRange.end >= tinyRange.start);
+    // clampToTimeline refuses a timeline that cannot hold the minimum at all.
+    CHECK_FALSE (isUsable (clampToTimeline (0.0, 0.02, tiny)));
+
     // Hit-test: the nearer edge wins within the tolerance, inside = move.
     CHECK (hitTest (base, 2.01, 0.05) == Handle::start);
     CHECK (hitTest (base, 4.99, 0.05) == Handle::end);

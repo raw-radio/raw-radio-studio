@@ -114,32 +114,58 @@ namespace rrs::looprange
         return { lo, hi };
     }
 
+    /** A stored range with non-finite ends is treated as 0 (the caller's input may
+        come from a corrupt edit or a bad drag); keeps the arithmetic below free of
+        NaN propagation. */
+    inline double sanitisedTime (double t) noexcept
+    {
+        return isFinite (t) ? t : 0.0;
+    }
+
     /** Drags the START edge to `newStart`, keeping the end. Never inverts: the
         start stops `minDurationSeconds` short of the end and is clamped to
-        `[0, end - minDuration]`. Non-finite input leaves the range unchanged. */
+        `[0, end - minDuration]`. Non-finite `r.start`/`r.end` are sanitised
+        (non-finite end -> 0, so the result never carries NaN); a non-finite
+        `newStart` leaves the (sanitised) start where it was. A `maxEnd` that is
+        non-finite or <= 0 yields the empty range. When `maxEnd` is shorter than
+        the minimum duration the range is simply kept inside `[0, maxEnd]` (length
+        above 0 — the minimum does not apply to a timeline that cannot hold it). */
     inline LoopRange resizeStart (LoopRange r, double newStart, double maxEnd) noexcept
     {
-        if (! isFinite (newStart) || ! isFinite (maxEnd))
-            return r;
+        if (! isFinite (maxEnd) || maxEnd <= 0.0)
+            return {};
 
-        const auto minLen = std::min (minDurationSeconds, std::max (0.0, maxEnd));
-        const auto end = juce::jlimit (0.0, maxEnd, r.end);
+        const auto minLen = std::min (minDurationSeconds, maxEnd);
+        const auto end = juce::jlimit (0.0, maxEnd, sanitisedTime (r.end));
         const auto low = 0.0;
         const auto high = juce::jmax (low, end - minLen);
-        const auto start = juce::jlimit (low, high, newStart);
-        return { start, end };
+
+        if (! isFinite (newStart))
+            return { juce::jlimit (low, high, sanitisedTime (r.start)), end };
+
+        return { juce::jlimit (low, high, newStart), end };
     }
 
     /** Drags the END edge to `newEnd`, keeping the start. Never inverts: the
         end stops `minDurationSeconds` past the start and is clamped to
-        `[start + minDuration, maxEnd]`. */
+        `[start + minDuration, maxEnd]`. Non-finite `r.start`/`r.end` are
+        sanitised (they never propagate NaN); a non-finite `newEnd` keeps the
+        sanitised end. `maxEnd` non-finite or <= 0 -> empty range; a timeline
+        shorter than the minimum keeps the range inside `[0, maxEnd]`. */
     inline LoopRange resizeEnd (LoopRange r, double newEnd, double maxEnd) noexcept
     {
-        if (! isFinite (newEnd) || ! isFinite (maxEnd))
-            return r;
+        if (! isFinite (maxEnd) || maxEnd <= 0.0)
+            return {};
 
-        const auto minLen = std::min (minDurationSeconds, std::max (0.0, maxEnd));
-        const auto start = juce::jlimit (0.0, juce::jmax (0.0, maxEnd), r.start);
+        const auto minLen = std::min (minDurationSeconds, maxEnd);
+        const auto start = juce::jlimit (0.0, maxEnd, sanitisedTime (r.start));
+
+        if (! isFinite (newEnd))
+        {
+            const auto current = juce::jlimit (start, maxEnd, sanitisedTime (r.end));
+            return { start, current };
+        }
+
         const auto low = juce::jmin (maxEnd, start + minLen);
         const auto end = juce::jlimit (low, maxEnd, newEnd);
         return { start, end };
@@ -147,14 +173,20 @@ namespace rrs::looprange
 
     /** Moves the whole range by `deltaSeconds`, keeping its length and keeping
         it inside `[0, maxEnd]`. A range longer than the timeline is clamped to
-        the timeline first. Non-finite input leaves the range unchanged. */
+        the timeline first. Non-finite `r.start`/`r.end` are sanitised, a
+        non-finite `deltaSeconds` moves nothing (the sanitised range is returned),
+        and a non-finite/ non-positive `maxEnd` yields the empty range. */
     inline LoopRange move (LoopRange r, double deltaSeconds, double maxEnd) noexcept
     {
-        if (! isFinite (deltaSeconds) || ! isFinite (maxEnd) || maxEnd <= 0.0)
-            return r;
+        if (! isFinite (maxEnd) || maxEnd <= 0.0)
+            return {};
 
-        auto start = juce::jlimit (0.0, maxEnd, r.start);
-        auto end = juce::jlimit (start, maxEnd, r.end);
+        auto start = juce::jlimit (0.0, maxEnd, sanitisedTime (r.start));
+        auto end = juce::jlimit (start, maxEnd, sanitisedTime (r.end));
+
+        if (! isFinite (deltaSeconds))
+            return { start, end };
+
         auto len = juce::jlimit (std::min (minDurationSeconds, maxEnd), maxEnd, end - start);
         const auto newStart = juce::jlimit (0.0, juce::jmax (0.0, maxEnd - len), start + deltaSeconds);
         return { newStart, newStart + len };

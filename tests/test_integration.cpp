@@ -44597,25 +44597,44 @@ TEST_CASE ("loop points survive reopen while looping and punch flags reset")
 
         const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 4.0);
         REQUIRE (session.importAudioFile (tone));
+        REQUIRE (session.save());
+        CHECK_FALSE (session.hasUnsavedChanges());
 
+        // M1: the loop range lives in a CachedValue (um=nullptr), which does NOT
+        // mark the Edit dirty by itself — the setter must, or autosave/quit-guard
+        // never see the new range.
         REQUIRE (session.setLoopRange (2.0, 5.0, error));
+        CHECK (session.hasUnsavedChanges());
+        REQUIRE (session.save());
+        CHECK_FALSE (session.hasUnsavedChanges());
+
+        // `looping` is persisted too: enabling marks the edit dirty, save clears it.
         REQUIRE (session.setLoopEnabled (true, error));
+        CHECK (session.hasUnsavedChanges());
+        REQUIRE (session.save());
+        CHECK_FALSE (session.hasUnsavedChanges());
+
         // Punch is a flag on the Edit (E8-5c exposes it in the UI); set it here to
         // prove the open reset clears it with the loop flag.
         session.getEdit()->recordingPunchInOut = true;
-
         REQUIRE (session.save());
+        CHECK_FALSE (session.hasUnsavedChanges());
+
         REQUIRE (session.open (editFile));
 
         // Loop POINTS stored, flags transient: loop playback off, punch off.
+        // The open reset must NOT mark the Edit dirty (it only drops transient
+        // playback/record intents; the points stay as saved).
         const auto reopened = session.getLoopRange();
         CHECK (reopened.start == doctest::Approx (2.0).epsilon (0.01));
         CHECK (reopened.end == doctest::Approx (5.0).epsilon (0.01));
         CHECK (session.hasLoopRange());
         CHECK_FALSE (session.isLoopEnabled());
         CHECK_FALSE ((bool) session.getEdit()->recordingPunchInOut);
+        CHECK_FALSE (session.hasUnsavedChanges());
 
         REQUIRE (session.save());
+        CHECK_FALSE (session.hasUnsavedChanges());
         session.close();
     }
 
@@ -44629,13 +44648,21 @@ TEST_CASE ("loop points survive reopen while looping and punch flags reset")
     CHECK_FALSE ((bool) reopened->recordingPunchInOut);
 
     // A fresh Session open with the loop range intact and the flags off: play
-    // from 0 must not jump to the loop start.
+    // from 0 must not jump to the loop start. Clearing the range marks it dirty
+    // and saving clears the flag again.
     {
         AudioEngine audio (false);
         Session session (audio);
         REQUIRE (session.open (editFile));
         CHECK (session.getLoopRange().start == doctest::Approx (2.0).epsilon (0.01));
         CHECK_FALSE (session.isLoopEnabled());
+        CHECK_FALSE (session.hasUnsavedChanges());
+
+        REQUIRE (session.clearLoopRange (error));
+        CHECK (session.hasUnsavedChanges());
+        CHECK_FALSE (session.hasLoopRange());
+        REQUIRE (session.save());
+        CHECK_FALSE (session.hasUnsavedChanges());
         session.close();
     }
 }
@@ -45153,4 +45180,232 @@ TEST_CASE ("WavExport ignores loop playback: rendered file matches the loop-off 
 
     INFO ("max sample diff " << maxDiff << " samples " << offN);
     CHECK (maxDiff == doctest::Approx (0.0f));
+}
+
+//==============================================================================
+// Review M1 follow-ups / guards: loop state mutations are refused while an A/B
+// measurement owns the Edit, and in a concert RECORDING session.
+TEST_CASE ("loop range: refused while an A/B measurement is running")
+{
+    AbTestHooksCleanup hooks;
+
+    auto dir = scratchDirectory ("loop-ab-guard");
+    const auto mixFile = dir.getChildFile ("mix.wav");
+    const auto refFile = dir.getChildFile ("ref.wav");
+    REQUIRE (writeSineWav (mixFile, 48000.0, 2.0, 0.2f, 440.0).existsAsFile());
+    REQUIRE (writeSineWav (refFile, 48000.0, 2.0, 0.4f, 440.0).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("LoopAbGuard.tracktionedit")));
+    REQUIRE (session.importAudioFile (mixFile));
+
+    juce::String error;
+    REQUIRE (session.loadAbReference (refFile, error));
+    REQUIRE (session.setLoopRange (1.0, 2.0, error));
+    REQUIRE (session.setLoopEnabled (true, error));
+    REQUIRE (session.save());
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = false;
+        juce::String error;
+    };
+    const auto state = std::make_shared<State>();
+
+    // Keep the measurement alive long enough to exercise the guards.
+    Session::setAbMeasurementTestDelayMsForTests (4000);
+
+    REQUIRE (session.startAbMeasurement (
+        0.0, 2.0, error,
+        [state] (bool ok, const juce::String& message)
+        {
+            state->ok = ok;
+            state->error = message;
+            state->finished.store (true);
+        }));
+    CHECK (session.isAbMeasuring());
+    CHECK (session.isEditLockedByAbMeasurement());
+
+    const auto before = session.getLoopRange();
+
+    CHECK_FALSE (session.setLoopRange (3.0, 4.0, error));
+    CHECK (error == "Cannot change the loop range while an A/B measurement is running.");
+    CHECK_FALSE (session.clearLoopRange (error));
+    CHECK (error == "Cannot change the loop range while an A/B measurement is running.");
+    CHECK_FALSE (session.setLoopEnabled (false, error));
+    CHECK (error == "Cannot change loop playback while an A/B measurement is running.");
+
+    CHECK (session.getLoopRange().start == doctest::Approx (before.start));
+    CHECK (session.getLoopRange().end == doctest::Approx (before.end));
+    CHECK (session.isLoopEnabled());
+
+    session.cancelAbMeasurement();
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 15000.0;
+
+    while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    REQUIRE (state->finished.load());
+    CHECK_FALSE (session.isEditLockedByAbMeasurement());
+
+    // Once the measurement released the Edit the loop API works again.
+    CHECK (session.setLoopRange (3.0, 4.0, error));
+    CHECK (session.clearLoopRange (error));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("loop range: refused in a concert recording session")
+{
+    auto dir = scratchDirectory ("loop-concert-guard");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Loop Guard";
+    request.roles = { "kick", "snare" };
+    REQUIRE (session.beginConcertRecording (request));
+    REQUIRE (session.isConcertRecordingSession());
+
+    const auto refused = juce::String ("Loop range and loop playback are not available in a concert recording session.");
+    juce::String error;
+
+    CHECK_FALSE (session.setLoopRange (0.0, 1.0, error));
+    CHECK (error == refused);
+    CHECK_FALSE (session.hasLoopRange());
+    CHECK_FALSE (session.clearLoopRange (error));
+    CHECK (error == refused);
+    CHECK_FALSE (session.setLoopEnabled (true, error));
+    CHECK (error == refused);
+    CHECK_FALSE (session.isLoopEnabled());
+    CHECK (session.getLoopRange().start == doctest::Approx (0.0));
+    CHECK (session.getLoopRange().end == doctest::Approx (0.0));
+
+    session.close();
+}
+
+// Generic refusal classification (no loop, no punch): the engine's silent
+// `record()` refusal is reported with the generic canonical EN message, which
+// localises through `Engine_RecordRefused`. The classifier mirrors the engine's
+// own order (loop length before loop/punch conflict).
+TEST_CASE ("record refused message: generic engine refusal without loop or punch")
+{
+    auto dir = scratchDirectory ("record-refusal-generic-message");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Generic.tracktionedit")));
+
+    const auto generic = juce::String ("The audio engine refused to start recording.");
+    const auto tooShort = juce::String (
+        "To record in loop mode, the length of loop must be greater than 2 seconds.");
+    const auto conflict = juce::String (
+        "Recording can be done in either loop mode or punch in/out mode, but not both at the same time!");
+
+    // No loop, no punch -> generic message (and RU localisation via the catalog).
+    CHECK (session.describeEngineRecordRefusal() == generic);
+    CHECK (rrs::localizeEngineMessage (generic, rrs::UiLanguage::Ru)
+           == rrs::uiText (rrs::TextKey::Engine_RecordRefused, rrs::UiLanguage::Ru));
+
+    juce::String error;
+
+    // A short loop only matters while looping is ON; with looping off the engine
+    // would record normally -> generic.
+    REQUIRE (session.setLoopRange (0.0, 1.0, error));
+    CHECK (session.describeEngineRecordRefusal() == generic);
+    REQUIRE (session.setLoopEnabled (true, error));
+    CHECK (session.describeEngineRecordRefusal() == tooShort);
+
+    // Long loop without punch: the engine would accept a loop record -> generic.
+    REQUIRE (session.setLoopRange (0.0, 3.0, error));
+    CHECK (session.describeEngineRecordRefusal() == generic);
+
+    // Long loop + punch: conflict (engine's wording).
+    session.getEdit()->recordingPunchInOut = true;
+    CHECK (session.describeEngineRecordRefusal() == conflict);
+
+    session.getEdit()->recordingPunchInOut = false;
+    REQUIRE (session.setLoopEnabled (false, error));
+    CHECK (session.describeEngineRecordRefusal() == generic);
+
+    session.close();
+}
+
+// `setLoopEnabled` on a SAVED loop range that now lies beyond a shortened
+// timeline. Documented behaviour: enabling validates USABILITY (finite,
+// non-negative, >= 0.1 s), NOT the current timeline length — the saved range is
+// data and is neither clamped nor discarded; the engine simply loops over it
+// (silence past the material). A fresh `setLoopRange` still clamps to the
+// current timeline.
+TEST_CASE ("loop range: saved loop beyond a shortened timeline still enables")
+{
+    auto dir = scratchDirectory ("loop-shortened-timeline");
+    const auto editFile = dir.getChildFile ("Shortened.tracktionedit");
+
+    juce::String error;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+
+        const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+        REQUIRE (session.importAudioFile (tone));
+
+        // Stretch the timeline past 10 s with the playhead and set a range there.
+        session.setPositionSeconds (20.0);
+        REQUIRE (session.getTimelineLengthSeconds() >= 20.0);
+        REQUIRE (session.setLoopRange (18.0, 20.0, error));
+        REQUIRE (session.setLoopEnabled (true, error));
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (editFile));
+
+        // Rewind: the timeline falls back to the 10 s floor, below the saved range.
+        session.setPositionSeconds (0.0);
+        const auto timeline = session.getTimelineLengthSeconds();
+        INFO ("timeline " << timeline);
+        CHECK (timeline < 18.0);
+        CHECK (session.getLoopRange().start == doctest::Approx (18.0).epsilon (0.01));
+        CHECK (session.getLoopRange().end == doctest::Approx (20.0).epsilon (0.01));
+        CHECK_FALSE (session.isLoopEnabled());          // open reset
+        CHECK_FALSE (session.hasUnsavedChanges());
+
+        // Enabling a saved range outside the current timeline is allowed: the
+        // range stays exactly as stored (not clamped, not discarded).
+        REQUIRE (session.setLoopEnabled (true, error));
+        CHECK (session.isLoopEnabled());
+        CHECK (session.hasUnsavedChanges());
+        CHECK (session.getLoopRange().start == doctest::Approx (18.0).epsilon (0.01));
+        CHECK (session.getLoopRange().end == doctest::Approx (20.0).epsilon (0.01));
+
+        // A new setLoopRange still clamps to the CURRENT timeline (the part that
+        // overlaps it is kept, the rest is cut at the timeline end).
+        REQUIRE (session.setLoopRange (2.0, 24.0, error));
+        CHECK (session.getLoopRange().start == doctest::Approx (2.0));
+        CHECK (session.getLoopRange().end == doctest::Approx (timeline).epsilon (0.01));
+
+        session.close();
+    }
 }

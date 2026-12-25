@@ -1113,6 +1113,12 @@ namespace rrs
         bool setLoopEnabled (bool enabled, juce::String& error);
         bool isLoopEnabled() const;
 
+        /** Diagnostically classifies an engine-side record refusal in the current
+            state (the same canonical EN strings the engine emits: loop shorter
+            than 2 s, loop+punch conflict, otherwise the generic refusal). Shown
+            locally through the `Engine_Record*` keys. */
+        juce::String describeEngineRecordRefusal() const;
+
         /** True while the record-pass clip mutes are held (`beginRecordPassMutes`
             until `endRecordPassMutes`). Diagnostic: the self-stop teardown relies
             on the pass never outliving the engine's recording state. */
@@ -3763,10 +3769,6 @@ namespace rrs
             `action` is the A/B refusal action ("change the loop range" / "change loop
             playback"). */
         bool rejectLoopStateMutation (const juce::String& action, juce::String& error);
-        /** Canonical EN reason for an engine-side record refusal (`performRecord`
-            returns nullopt without an exception): loop+punch conflict, loop shorter
-            than 2 s, otherwise a generic refusal. Mirrors the engine's own checks. */
-        juce::String describeEngineRecordRefusal() const;
         /** Installs the STUDIO take namer (`<session>_<track>_take<N>.wav`). The
             concert namer overrides it while a concert session is active and it is
             restored when the concert session ends. */
