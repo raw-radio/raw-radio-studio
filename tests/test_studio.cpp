@@ -75,6 +75,7 @@
 #include "ui/TimeGridSnap.h"
 #include "ui/TimelineRulerControls.h"
 #include "studio/LoopRangeMath.h"
+#include "ui/TimelineLoopBand.h"
 #include "ui/InputMeterPairs.h"
 #include "ui/MeterPanelSource.h"
 #include "ui/ClipWaveform.h"
@@ -20781,8 +20782,20 @@ TEST_CASE ("loop range: engine refusal messages have EN/RU catalog entries")
            == uiText (TextKey::Engine_RecordLoopTooShort, UiLanguage::Ru));
     CHECK (localizeEngineMessage ("Recording can be done in either loop mode or punch in/out mode, but not both at the same time!")
            == uiText (TextKey::Engine_RecordLoopPunchConflict, UiLanguage::Ru));
+    CHECK (localizeEngineMessage ("Stop loop playback before recording. Loop recording is not available yet.")
+           == uiText (TextKey::Engine_RecordWhileLooping, UiLanguage::Ru));
     CHECK (localizeEngineMessage ("The audio engine refused to start recording.")
            == uiText (TextKey::Engine_RecordRefused, UiLanguage::Ru));
+
+    // Loop band strings exist in both languages (no empty keys).
+    for (const auto key : { TextKey::Timeline_LoopBandTooltip, TextKey::Timeline_LoopMenuHeader,
+                            TextKey::Timeline_LoopMenuEnable, TextKey::Timeline_LoopMenuDisable,
+                            TextKey::Timeline_LoopMenuClear, TextKey::Timeline_LoopStatusOn,
+                            TextKey::Timeline_LoopStatusOff, TextKey::Timeline_LoopStatusCleared })
+    {
+        CHECK (uiText (key, UiLanguage::En).isNotEmpty());
+        CHECK (uiText (key, UiLanguage::Ru).isNotEmpty());
+    }
 
     // The A/B action dictionary localises the two loop actions.
     const auto abRange = localizeEngineMessage ("Cannot change the loop range while an A/B measurement is running.");
@@ -20792,4 +20805,198 @@ TEST_CASE ("loop range: engine refusal messages have EN/RU catalog entries")
     const auto abPlayback = localizeEngineMessage ("Cannot change loop playback while an A/B measurement is running.");
     CHECK (containsCyrillic (abPlayback));
     CHECK (abPlayback.contains (juce::String::fromUTF8 ("воспроизведение по кругу")));
+}
+
+//==============================================================================
+// Epic 8 phase 5b (E8-5b): the timeline's 6 px loop band — geometry and pure
+// gesture priority (band vs scrub / Shift selection / marker / zoom / snap).
+TEST_CASE ("loop band: geometry uses the 6 px strip and 8 px handles")
+{
+    using namespace rrs;
+    using namespace rrs::loopband;
+
+    const juce::Rectangle<int> bounds (0, 0, 800, 28);
+    const timeline_view::Window window { 0.0, 30.0 };
+    const looprange::LoopRange range { 6.0, 15.0 };
+
+    // The strip is 2 px inset from the top and exactly 6 px tall; horizontally it
+    // lives inside the mapping inset.
+    const auto row = bandRow (bounds);
+    CHECK (row.getY() == 2);
+    CHECK (row.getHeight() == 6);
+    CHECK (row.getX() == timeline_view::hInset);
+    CHECK (row.getRight() == bounds.getRight() - timeline_view::hInset);
+    CHECK (inBandRow (bounds, { 300, 2 }));
+    CHECK (inBandRow (bounds, { 300, 7 }));
+    CHECK_FALSE (inBandRow (bounds, { 300, 1 }));
+    CHECK_FALSE (inBandRow (bounds, { 300, 8 }));
+    CHECK_FALSE (inBandRow (bounds, { 0, 4 }));       // outside the mapping inset
+
+    const auto geometry = layout (range, window, bounds);
+    REQUIRE (geometry.visible);
+    CHECK (geometry.band.getY() == bounds.getY() + bandInsetTop);
+    CHECK (geometry.band.getHeight() == bandHeight);
+    CHECK (geometry.startX == timeline_view::xForTime (6.0, window, bounds));
+    CHECK (geometry.endX == timeline_view::xForTime (15.0, window, bounds));
+    CHECK (geometry.band.getX() == geometry.startX);
+    CHECK (geometry.band.getWidth() == geometry.endX - geometry.startX);
+
+    // Handles are 8x8 visual triangles centred on the edges (1 px above/below the
+    // 6 px strip; gestures are still restricted to the strip rows).
+    CHECK (geometry.startHandle.getWidth() == handleSize);
+    CHECK (geometry.startHandle.getHeight() == handleSize);
+    CHECK (geometry.startHandle.getY() == 1);
+    CHECK (geometry.startHandle.getCentreX() == geometry.startX);
+    CHECK (geometry.endHandle.getCentreX() == geometry.endX);
+
+    const auto triangle = handleTriangle (geometry.startHandle);
+    CHECK (triangle.getBounds().getX() == doctest::Approx ((float) geometry.startHandle.getX()));
+    CHECK (triangle.getBounds().getY() == doctest::Approx ((float) geometry.startHandle.getY()));
+    CHECK (triangle.getBounds().getWidth() == doctest::Approx ((float) handleSize));
+    CHECK (triangle.getBounds().getHeight() == doctest::Approx ((float) handleSize));
+
+    // A range at the very left edge clamps its start handle inside the mapping.
+    const auto atZero = layout ({ 0.0, 2.0 }, window, bounds);
+    REQUIRE (atZero.visible);
+    CHECK (atZero.startHandle.getX() == timeline_view::hInset);
+
+    // Unusable / entirely off-screen ranges paint nothing (never pinned to an edge).
+    CHECK_FALSE (layout ({}, window, bounds).visible);
+    CHECK_FALSE (layout ({ 5.0, 5.02 }, window, bounds).visible);
+    CHECK_FALSE (layout ({ 100.0, 120.0 }, window, bounds).visible);
+    CHECK_FALSE (layout ({ 6.0, 15.0 }, window, juce::Rectangle<int> (0, 0, 800, 7)).visible);
+
+    // A range partly visible is clamped to the strip.
+    const auto partial = layout ({ 28.0, 40.0 }, window, bounds);
+    REQUIRE (partial.visible);
+    CHECK (partial.band.getRight() <= bounds.getRight() - timeline_view::hInset);
+}
+
+TEST_CASE ("loop band: gesture priority (band vs scrub / Shift / marker / controls)")
+{
+    using namespace rrs;
+    using namespace rrs::loopband;
+
+    const juce::Rectangle<int> bounds (0, 0, 800, 28);
+    const timeline_view::Window window { 0.0, 30.0 };
+    const looprange::LoopRange range { 6.0, 15.0 };
+    const auto geometry = layout (range, window, bounds);
+    REQUIRE (geometry.visible);
+
+    auto makeContext = [&] (juce::Point<int> position)
+    {
+        GestureContext context;
+        context.position = position;
+        context.bounds = bounds;
+        context.window = window;
+        context.range = range;
+        context.enabled = true;
+        context.hasEdit = true;
+        context.hasLoopRange = true;
+        return context;
+    };
+
+    const auto bandY = 4;
+
+    // Band body click = toggle; handles = resize; Alt on either = move.
+    auto context = makeContext ({ 300, bandY });
+    CHECK (resolveGesture (context) == Owner::bandToggle);
+    context.altDown = true;
+    CHECK (resolveGesture (context) == Owner::bandMove);
+    context.altDown = false;
+
+    context = makeContext ({ geometry.startX, bandY });
+    CHECK (resolveGesture (context) == Owner::bandResizeStart);
+    context.altDown = true;
+    CHECK (resolveGesture (context) == Owner::bandMove);
+    context.altDown = false;
+
+    context = makeContext ({ geometry.endX, bandY });
+    CHECK (resolveGesture (context) == Owner::bandResizeEnd);
+    context.altDown = true;
+    CHECK (resolveGesture (context) == Owner::bandMove);
+    context.altDown = false;
+
+    // Handle hit zone: 8 px visual + 4 px slop horizontally; outside it the body
+    // is toggle or the empty strip creates a new range.
+    context = makeContext ({ geometry.startX + handleHitHalfWidth, bandY });
+    CHECK (resolveGesture (context) == Owner::bandResizeStart);
+    context = makeContext ({ geometry.endX - handleHitHalfWidth, bandY });
+    CHECK (resolveGesture (context) == Owner::bandResizeEnd);
+    context = makeContext ({ geometry.endX + handleHitHalfWidth + 1, bandY });
+    CHECK (resolveGesture (context) == Owner::bandCreate);
+    context = makeContext ({ geometry.startX - handleHitHalfWidth - 1, bandY });
+    CHECK (resolveGesture (context) == Owner::bandCreate);
+
+    // A short range with overlapping grab zones picks the nearer edge.
+    const looprange::LoopRange tiny { 6.0, 6.2 };
+    const auto tinyGeometry = layout (tiny, window, bounds);
+    REQUIRE (tinyGeometry.visible);
+    auto tinyContext = makeContext ({ tinyGeometry.startX + 1, bandY });
+    tinyContext.range = tiny;
+    CHECK (resolveGesture (tinyContext) == Owner::bandResizeStart);
+    tinyContext.position.x = tinyGeometry.endX - 1;
+    CHECK (resolveGesture (tinyContext) == Owner::bandResizeEnd);
+
+    // Empty strip (outside the range) creates; with no range the whole strip creates.
+    context = makeContext ({ geometry.endX + 40, bandY });
+    CHECK (resolveGesture (context) == Owner::bandCreate);
+    context = makeContext ({ 300, bandY });
+    context.hasLoopRange = false;
+    context.range = {};
+    CHECK (resolveGesture (context) == Owner::bandCreate);
+
+    // Alt outside the band keeps the old scrub/marker owner (nothing special).
+    context = makeContext ({ 300, 12 });
+    context.altDown = true;
+    CHECK (resolveGesture (context) == Owner::scrub);
+    context.altDown = false;
+
+    // Gestures never leave the 6 px strip: 1 px above / below is not the band.
+    context = makeContext ({ 300, 1 });
+    CHECK (resolveGesture (context) == Owner::scrub);
+    context = makeContext ({ 300, 8 });
+    CHECK (resolveGesture (context) == Owner::scrub);
+
+    // Shift wins in the band too (export selection never broken).
+    context = makeContext ({ 300, bandY });
+    context.shiftDown = true;
+    CHECK (resolveGesture (context) == Owner::selection);
+
+    // Band wins over a marker flag inside the strip; below it the marker wins.
+    context = makeContext ({ 100, bandY });
+    context.markerHit = true;
+    CHECK (resolveGesture (context) == Owner::bandCreate);
+    context = makeContext ({ 300, 12 });
+    context.markerHit = true;
+    CHECK (resolveGesture (context) == Owner::marker);
+
+    // Right-cluster controls win over the band (their rects overlap the strip).
+    const auto controlsLayout = ruler_controls::layout (bounds);
+    REQUIRE (controlsLayout.valid);
+    context = makeContext ({ controlsLayout.zoomIn.getCentreX(), controlsLayout.zoomIn.getY() });
+    CHECK (resolveGesture (context) == Owner::zoomControls);
+    context = makeContext ({ controlsLayout.zoomOut.getCentreX(), controlsLayout.zoomOut.getY() });
+    CHECK (resolveGesture (context) == Owner::zoomControls);
+    REQUIRE (! controlsLayout.snap.isEmpty());
+    context = makeContext ({ controlsLayout.snap.getCentreX(), controlsLayout.snap.getY() });
+    CHECK (resolveGesture (context) == Owner::snapChip);
+
+    // Disabled ruler / no edit owns nothing (the ruler's fallback path handles it).
+    context = makeContext ({ 300, bandY });
+    context.enabled = false;
+    CHECK (resolveGesture (context) == Owner::none);
+    context = makeContext ({ 300, bandY });
+    context.hasEdit = false;
+    CHECK (resolveGesture (context) == Owner::none);
+
+    // A ruler too narrow for the controls: no control owner, band still works.
+    const juce::Rectangle<int> narrow (0, 0, 100, 28);
+    GestureContext narrowContext;
+    narrowContext.position = { 50, bandY };
+    narrowContext.bounds = narrow;
+    narrowContext.window = window;
+    narrowContext.range = range;
+    narrowContext.hasLoopRange = false;
+    CHECK (resolveGesture (narrowContext) == Owner::bandCreate);
 }

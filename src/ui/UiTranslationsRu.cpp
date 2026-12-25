@@ -422,6 +422,7 @@ namespace rrs::detail
             case TextKey::Engine_LoopInConcertTake: return "Loop-диапазон и воспроизведение по кругу недоступны в концертной сессии записи.";
             case TextKey::Engine_RecordLoopTooShort: return "Для записи в loop-режиме длина петли должна быть больше 2 секунд.";
             case TextKey::Engine_RecordLoopPunchConflict: return "Записывать можно либо в loop-режиме, либо в режиме punch in/out, но не одновременно!";
+            case TextKey::Engine_RecordWhileLooping: return "Остановите воспроизведение по кругу перед записью. Запись в loop-режиме пока недоступна.";
             case TextKey::Engine_RecordRefused: return "Аудиодвижок отказался начать запись.";
             case TextKey::Common_Ok: return "ОК";
             case TextKey::Common_Cancel: return "Отмена";
@@ -606,6 +607,14 @@ namespace rrs::detail
             case TextKey::Timeline_SnapOptionTenth: return "0.1 с";
             case TextKey::Timeline_SnapOptionQuarter: return "0.25 с";
             case TextKey::Timeline_SnapOptionSecond: return "1 с";
+            case TextKey::Timeline_LoopBandTooltip: return "Loop-полоса: протяжка в полосе задаёт диапазон, маркер тянется для смены границы, Alt+протяжка переносит диапазон, клик внутри переключает воспроизведение по кругу, правый клик открывает меню.";
+            case TextKey::Timeline_LoopMenuHeader: return "Loop";
+            case TextKey::Timeline_LoopMenuEnable: return "Включить воспроизведение по кругу";
+            case TextKey::Timeline_LoopMenuDisable: return "Выключить воспроизведение по кругу";
+            case TextKey::Timeline_LoopMenuClear: return "Убрать loop-диапазон";
+            case TextKey::Timeline_LoopStatusOn: return "Воспроизведение по кругу включено.";
+            case TextKey::Timeline_LoopStatusOff: return "Воспроизведение по кругу выключено.";
+            case TextKey::Timeline_LoopStatusCleared: return "Loop-диапазон убран.";
             case TextKey::Sidebar_Device: return "Устройство";
             case TextKey::Sidebar_Channels: return "Каналы";
             case TextKey::Sidebar_Status: return "Статус";

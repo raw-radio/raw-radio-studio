@@ -90,6 +90,198 @@ namespace rrs
     }
 
     //==============================================================================
+    // Epic 8 phase 5b: loop-band gestures (only in the ruler's top 6 px strip).
+    void Timeline::reportLoopError (const juce::String& error)
+    {
+        const auto message = error.isNotEmpty() ? error : session.getLastError();
+
+        if (onLoopStatus != nullptr && message.isNotEmpty())
+            onLoopStatus (message, true);
+    }
+
+    void Timeline::reportLoopStatus (const juce::String& message)
+    {
+        if (onLoopStatus != nullptr)
+            onLoopStatus (message, false);
+    }
+
+    void Timeline::startLoopPress (rrs::loopband::Owner owner, const juce::MouseEvent& e)
+    {
+        loopPress = LoopPress {};
+        loopPress.owner = owner;
+        loopPress.downX = e.getPosition().x;
+        loopPress.downSeconds = timeForX (e.getPosition().x, window, getLocalBounds());
+
+        const auto range = session.getLoopRange();
+        loopPress.originalStart = range.start;
+        loopPress.originalEnd = range.end;
+
+        if (owner == rrs::loopband::Owner::bandResizeStart)
+            loopPress.grabOffsetSeconds = loopPress.downSeconds - range.start;
+        else if (owner == rrs::loopband::Owner::bandResizeEnd)
+            loopPress.grabOffsetSeconds = loopPress.downSeconds - range.end;
+    }
+
+    void Timeline::dragLoopTo (int x)
+    {
+        if (! loopPress.active() || ! isEnabled())
+            return;
+
+        const auto maxEnd = session.getTimelineLengthSeconds();
+        const auto original = rrs::looprange::LoopRange { loopPress.originalStart,
+                                                          loopPress.originalEnd };
+        const auto pointerSeconds = timeForX (x, window, getLocalBounds());
+        rrs::looprange::LoopRange next;
+
+        switch (loopPress.owner)
+        {
+            case rrs::loopband::Owner::bandCreate:
+                next = rrs::looprange::clampToTimeline (loopPress.downSeconds,
+                                                        pointerSeconds, maxEnd);
+                break;
+
+            case rrs::loopband::Owner::bandResizeStart:
+                next = rrs::looprange::resizeStart (
+                    original, pointerSeconds - loopPress.grabOffsetSeconds, maxEnd);
+                break;
+
+            case rrs::loopband::Owner::bandResizeEnd:
+                next = rrs::looprange::resizeEnd (
+                    original, pointerSeconds - loopPress.grabOffsetSeconds, maxEnd);
+                break;
+
+            case rrs::loopband::Owner::bandMove:
+                next = rrs::looprange::move (original,
+                                             pointerSeconds - loopPress.downSeconds,
+                                             maxEnd);
+                break;
+
+            case rrs::loopband::Owner::bandToggle:
+            case rrs::loopband::Owner::none:
+            default:
+                return;
+        }
+
+        if (! rrs::looprange::isValid (next, maxEnd))
+            return;
+
+        const auto current = session.getLoopRange();
+
+        if (std::abs (current.start - next.start) <= 1.0e-9
+            && std::abs (current.end - next.end) <= 1.0e-9)
+            return;
+
+        juce::String error;
+
+        if (! session.setLoopRange (next.start, next.end, error))
+        {
+            reportLoopError (error);
+            loopPress = LoopPress {};
+        }
+
+        repaint();
+    }
+
+    void Timeline::showLoopBandMenu (juce::Point<int> screenPosition)
+    {
+        if (session.getEdit() == nullptr)
+            return;
+
+        const bool looping = session.isLoopEnabled();
+        const bool hasRange = session.hasLoopRange();
+
+        juce::PopupMenu menu;
+        menu.addSectionHeader (tr (TextKey::Timeline_LoopMenuHeader));
+        menu.addItem (1, tr (looping ? TextKey::Timeline_LoopMenuDisable
+                                     : TextKey::Timeline_LoopMenuEnable),
+                      hasRange);
+        menu.addSeparator();
+        menu.addItem (2, tr (TextKey::Timeline_LoopMenuClear), hasRange || looping);
+
+        juce::Component::SafePointer<Timeline> safe (this);
+
+        menu.showMenuAsync (
+            juce::PopupMenu::Options().withTargetScreenArea (
+                juce::Rectangle<int> (screenPosition.x, screenPosition.y, 1, 1)),
+            [safe] (int result)
+            {
+                auto* self = safe.getComponent();
+
+                if (self == nullptr || result == 0)
+                    return;
+
+                if (self->session.getEdit() == nullptr)
+                    return;
+
+                juce::String error;
+
+                if (result == 1)
+                {
+                    const bool enable = ! self->session.isLoopEnabled();
+
+                    if (self->session.setLoopEnabled (enable, error))
+                        self->reportLoopStatus (tr (enable ? TextKey::Timeline_LoopStatusOn
+                                                           : TextKey::Timeline_LoopStatusOff));
+                    else
+                        self->reportLoopError (error);
+
+                    self->repaint();
+                }
+                else if (result == 2)
+                {
+                    if (self->session.clearLoopRange (error))
+                        self->reportLoopStatus (tr (TextKey::Timeline_LoopStatusCleared));
+                    else
+                        self->reportLoopError (error);
+
+                    self->repaint();
+                }
+            });
+    }
+
+    bool Timeline::updateLoopBandHover (juce::Point<int> position)
+    {
+        const auto bounds = getLocalBounds();
+
+        if (! isEnabled() || session.getEdit() == nullptr
+            || ! rrs::loopband::inBandRow (bounds, position))
+            return false;
+
+        setTooltip (tr (TextKey::Timeline_LoopBandTooltip));
+
+        if (! session.hasLoopRange())
+        {
+            setMouseCursor (juce::MouseCursor::CrosshairCursor);
+            return true;
+        }
+
+        const auto geometry = rrs::loopband::layout (session.getLoopRange(), window, bounds);
+
+        if (geometry.visible)
+        {
+            const auto x = position.x;
+            const auto dxStart = std::abs (x - geometry.startX);
+            const auto dxEnd = std::abs (x - geometry.endX);
+
+            if (dxStart <= rrs::loopband::handleHitHalfWidth
+                || dxEnd <= rrs::loopband::handleHitHalfWidth)
+            {
+                setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+                return true;
+            }
+
+            if (x > geometry.startX && x < geometry.endX)
+            {
+                setMouseCursor (juce::MouseCursor::PointingHandCursor);
+                return true;
+            }
+        }
+
+        setMouseCursor (juce::MouseCursor::CrosshairCursor);
+        return true;
+    }
+
+    //==============================================================================
     // Marker gestures on the ruler (owner decision 2026-12-14): a point marker's flag
     // drags it, a region's edge resizes it and a region's body moves it. Lanes keep
     // their clip gestures; a click that never moves still seeks.
@@ -235,18 +427,48 @@ namespace rrs
             markerPress = MarkerPress {};
         }
 
-        // Epic 8 phase 4: the painted right-cluster controls (`[-][Fit][+]` and the
-        // snap chip) own their rects. A click on them never seeks/scrubs, and a
-        // disabled zoom button consumes the click instead of starting a seek.
-        if (isEnabled() && session.getEdit() != nullptr)
-        {
-            const auto controlsLayout = ruler_controls::layout (getLocalBounds());
-            const auto part = ruler_controls::hitTest (controlsLayout, e.getPosition());
+        loopPress = LoopPress {};
 
-            if (part != ruler_controls::Part::none)
+        // Resolve the gesture owner through the pure priority helper: controls,
+        // Shift selection, the 6 px loop band, markers, then plain scrub.
+        rrs::markers::Hit markerHit {};
+
+        if (isEnabled() && ! e.mods.isShiftDown() && session.getEdit() != nullptr)
+            markerHit = rrs::markers::hitTest (markers, window, getLocalBounds(),
+                                               e.getPosition().x);
+
+        const bool markerDraggable = markerHit.isMarker()
+                                     && juce::isPositiveAndBelow (markerHit.index, (int) markers.size())
+                                     && markers[(size_t) markerHit.index].markerId > 0;
+
+        rrs::loopband::GestureContext context;
+        context.position = e.getPosition();
+        context.bounds = getLocalBounds();
+        context.window = window;
+        context.range = session.getLoopRange();
+        context.enabled = isEnabled();
+        context.hasEdit = session.getEdit() != nullptr;
+        context.hasLoopRange = session.hasLoopRange();
+        context.shiftDown = e.mods.isShiftDown();
+        context.altDown = e.mods.isAltDown();
+        context.markerHit = markerDraggable;
+
+        const auto owner = rrs::loopband::resolveGesture (context);
+
+        switch (owner)
+        {
+            case rrs::loopband::Owner::zoomControls:
+            case rrs::loopband::Owner::snapChip:
             {
+                // Epic 8 phase 4: the painted right-cluster controls (`[-][Fit][+]`
+                // and the snap chip) own their rects. A click on them never
+                // seeks/scrubs, and a disabled zoom button consumes the click
+                // instead of starting a seek.
                 scrubbing = false;
                 selecting = false;
+
+                const auto controlsLayout = ruler_controls::layout (getLocalBounds());
+                const auto part = ruler_controls::hitTest (controlsLayout, e.getPosition());
 
                 if (part == ruler_controls::Part::snap)
                 {
@@ -268,28 +490,56 @@ namespace rrs
 
                 return;
             }
-        }
 
-        // A plain press ON a marker remembers it: it becomes a seek on mouse-up and a
-        // move/resize as soon as the pointer travels past the drag threshold. Shift is
-        // checked FIRST so the export selection (FR-EXP-2) always works, marker under
-        // the pointer or not.
-        if (isEnabled() && ! e.mods.isShiftDown() && session.getEdit() != nullptr)
-        {
-            const auto hit = rrs::markers::hitTest (markers, window, getLocalBounds(),
-                                                   e.getPosition().x);
-
-            if (hit.isMarker())
+            case rrs::loopband::Owner::selection:
             {
-                startMarkerPress (hit, e);
+                // Shift-drag creates an export region (FR-EXP-2).
+                selecting = true;
+                scrubbing = false;
+                selectAnchorSeconds = timeForX (e.getPosition().x, window, getLocalBounds());
+                session.setSelectionSeconds (selectAnchorSeconds, selectAnchorSeconds);
+                repaint();
+                return;
+            }
 
-                if (markerPress.active())
+            case rrs::loopband::Owner::bandCreate:
+            case rrs::loopband::Owner::bandResizeStart:
+            case rrs::loopband::Owner::bandResizeEnd:
+            case rrs::loopband::Owner::bandMove:
+            case rrs::loopband::Owner::bandToggle:
+            {
+                if (e.mods.isPopupMenu())
                 {
-                    scrubbing = false;
-                    selecting = false;
+                    showLoopBandMenu (localPointToGlobal (e.getPosition()));
                     return;
                 }
+
+                scrubbing = false;
+                selecting = false;
+                startLoopPress (owner, e);
+                return;
             }
+
+            case rrs::loopband::Owner::marker:
+            {
+                if (markerDraggable)
+                {
+                    startMarkerPress (markerHit, e);
+
+                    if (markerPress.active())
+                    {
+                        scrubbing = false;
+                        selecting = false;
+                        return;
+                    }
+                }
+                break;
+            }
+
+            case rrs::loopband::Owner::scrub:
+            case rrs::loopband::Owner::none:
+            default:
+                break;
         }
 
         // Shift-drag creates an export region (FR-EXP-2); a plain click keeps
@@ -313,6 +563,38 @@ namespace rrs
 
     void Timeline::mouseDrag (const juce::MouseEvent& e)
     {
+        if (loopPress.active())
+        {
+            // A ruler disabled under the gesture stops editing (the session API
+            // applies each drag step; nothing is left open to roll back).
+            if (! isEnabled())
+            {
+                loopPress = LoopPress {};
+                return;
+            }
+
+            if (loopPress.owner == rrs::loopband::Owner::bandToggle)
+            {
+                if (std::abs (e.getPosition().x - loopPress.downX)
+                    >= rrs::loopband::dragThresholdPx)
+                    loopPress.moved = true;
+
+                return; // no range write, no scrub/seek/selection
+            }
+
+            if (! loopPress.moved)
+            {
+                if (std::abs (e.getPosition().x - loopPress.downX)
+                    < rrs::loopband::dragThresholdPx)
+                    return;   // still a click: nothing was written
+
+                loopPress.moved = true;
+            }
+
+            dragLoopTo (e.getPosition().x);
+            return;
+        }
+
         if (markerPress.active())
         {
             // Defensive, like `seekFromX`: a ruler that was disabled under the gesture
@@ -362,6 +644,32 @@ namespace rrs
 
     void Timeline::mouseUp (const juce::MouseEvent&)
     {
+        if (loopPress.active())
+        {
+            const auto press = loopPress;
+            loopPress = LoopPress {};
+            scrubbing = false;
+            selecting = false;
+
+            // A click (never moved past the drag threshold) inside the range body
+            // toggles loop playback through the Session API.
+            if (press.owner == rrs::loopband::Owner::bandToggle && ! press.moved
+                && isEnabled() && session.getEdit() != nullptr)
+            {
+                const bool enable = ! session.isLoopEnabled();
+                juce::String error;
+
+                if (session.setLoopEnabled (enable, error))
+                    reportLoopStatus (tr (enable ? TextKey::Timeline_LoopStatusOn
+                                                 : TextKey::Timeline_LoopStatusOff));
+                else
+                    reportLoopError (error);
+            }
+
+            repaint();
+            return;
+        }
+
         if (markerPress.active())
         {
             finishMarkerPress (true);
@@ -394,6 +702,11 @@ namespace rrs
             setTooltip (controlTooltip (part));
             return;
         }
+
+        // Epic 8 phase 5b: the loop band owns its own cursor/tooltip inside the
+        // 6 px strip (above the marker hover below it).
+        if (updateLoopBandHover (e.getPosition()))
+            return;
 
         setTooltip (tr (TextKey::Timeline_Tooltip));
 
@@ -440,6 +753,14 @@ namespace rrs
         if (key == juce::KeyPress::escapeKey && markerPress.active())
         {
             finishMarkerPress (false);
+            return true;
+        }
+
+        // Esc also cancels a pending band toggle / abandon-live drag.
+        if (key == juce::KeyPress::escapeKey && loopPress.active())
+        {
+            loopPress = LoopPress {};
+            repaint();
             return true;
         }
 
@@ -581,7 +902,7 @@ namespace rrs
 
             g.setColour (enabled ? brand::textTertiary : brand::textDisabled);
             g.drawText (formatRulerTime (t),
-                        juce::Rectangle<int> ((int) tx - 26, bounds.getY() + 2, 52, 12),
+                        juce::Rectangle<int> ((int) tx - 26, bounds.getY() + 9, 52, 12),
                         juce::Justification::centred);
         }
 
@@ -600,7 +921,7 @@ namespace rrs
             const auto width = juce::jlimit (1, juce::jmax (1, placement.labelBudgetPx),
                                              textWidth + 4);
 
-            const juce::Rectangle<int> labelRect (placement.labelX, bounds.getY() + 1,
+            const juce::Rectangle<int> labelRect (placement.labelX, bounds.getY() + 9,
                                                   width, 12);
 
             g.setColour (brand::bgWindow.withAlpha (0.88f));
@@ -609,6 +930,37 @@ namespace rrs
             g.setColour (brand::remote);
             g.drawText (placement.label, labelRect.reduced (2, 0),
                         juce::Justification::centredLeft, true);
+        }
+
+        // Epic 8 phase 5b: the loop band in the ruler's top 6 px strip (2 px
+        // inset). Drawn only when the session has a usable range; the active
+        // loop-playback indicator is the stronger fill plus the solid accent
+        // bar along the bottom of the band (UX §7.4 "Loop активен").
+        if (session.hasLoopRange())
+        {
+            const auto geometry = rrs::loopband::layout (session.getLoopRange(), window, bounds);
+
+            if (geometry.visible)
+            {
+                const bool active = session.isLoopEnabled();
+
+                g.setColour (brand::accent.withAlpha (active ? rrs::loopband::activeFillAlpha
+                                                             : rrs::loopband::fillAlpha));
+                g.fillRect (geometry.band);
+
+                if (active)
+                {
+                    g.setColour (brand::accent);
+                    g.fillRect (juce::Rectangle<int> (
+                        geometry.band.getX(),
+                        geometry.band.getBottom() - rrs::loopband::activeBarHeight,
+                        geometry.band.getWidth(), rrs::loopband::activeBarHeight));
+                }
+
+                g.setColour (brand::accent);
+                g.fillPath (rrs::loopband::handleTriangle (geometry.startHandle));
+                g.fillPath (rrs::loopband::handleTriangle (geometry.endHandle));
+            }
         }
 
         // Playhead: a full-height line with a small triangular head so it reads

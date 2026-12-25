@@ -23,6 +23,7 @@
 
 #include "studio/Session.h"
 #include "ui/MarkerLayout.h"
+#include "ui/TimelineLoopBand.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineRulerControls.h"
 #include "ui/TrackLaneLayout.h"
@@ -74,6 +75,9 @@ namespace rrs
         std::function<void()> onZoomFit;
         /** Snap chip: `showMenu` = right click, otherwise cycle the step. */
         std::function<void (bool showMenu, juce::Point<int> screenPosition)> onSnapClicked;
+        /** Loop band outcome: errors carry the canonical/engine text (MainComponent
+            localises it), successes carry an already-translated status text. */
+        std::function<void (const juce::String& message, bool isError)> onLoopStatus;
 
         /** X at which `seconds` sits for `window` — the arrangement's window, which is
             frozen while a take records (JIT). Shared with MainComponent, so the lane
@@ -123,6 +127,32 @@ namespace rrs
         };
 
         MarkerPress markerPress;
+
+        /** Epic 8 phase 5b: the loop-band gesture in flight. */
+        struct LoopPress
+        {
+            rrs::loopband::Owner owner = rrs::loopband::Owner::none;
+            int downX = 0;
+            double downSeconds = 0.0;
+            double originalStart = 0.0;
+            double originalEnd = 0.0;
+            /** Pointer-to-edge distance at the press (resize handles stay under
+                the pointer without jumping). */
+            double grabOffsetSeconds = 0.0;
+            bool moved = false;
+
+            bool active() const noexcept { return rrs::loopband::isBandOwner (owner); }
+        };
+
+        LoopPress loopPress;
+
+        void startLoopPress (rrs::loopband::Owner owner, const juce::MouseEvent&);
+        void dragLoopTo (int x);
+        void showLoopBandMenu (juce::Point<int> screenPosition);
+        void reportLoopError (const juce::String& error);
+        void reportLoopStatus (const juce::String& message);
+        /** Cursor/tooltip for a hovered band position (false when not in the strip). */
+        bool updateLoopBandHover (juce::Point<int> position);
 
         /** Remembers `hit` for the press (only a marker with a real engine ID is
             draggable, so a stale/anonymous span still behaves like empty ruler). */

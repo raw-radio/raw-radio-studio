@@ -11546,6 +11546,17 @@ namespace rrs
         if (edit == nullptr)
             return false;
 
+        // Epic 8 phase 5b (decision A): loop recording is deferred — v1 records
+        // with loop playback OFF (loop = playback, punch = recording). Refuse
+        // before ANY record-pass state is opened (mutes, gate, automation
+        // suspension, model flag), on both the model and the legacy path.
+        if (isLoopEnabled())
+        {
+            lastError = "Stop loop playback before recording. Loop recording is not available yet.";
+            dbg ("record: refused while loop playback is on");
+            return false;
+        }
+
         // A concert session records exactly one take: cm appends further takes to
         // the same WAV (FR-CLP-02), which the studio does not implement yet - and
         // Tracktion would truncate the existing take. Refuse instead of destroying

@@ -1366,6 +1366,9 @@ namespace rrs
         juce::String getUndoDescription() const;
         juce::String getRedoDescription() const;
 
+        /** Starts recording on the armed tracks. Refused while any guard holds
+            (A/B measurement, finalized concert take, loop playback active —
+            loop recording is deferred, decision A). */
         bool record();
         bool isAnyTrackArmed() const;
 
