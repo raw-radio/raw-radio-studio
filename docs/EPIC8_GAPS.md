@@ -1,9 +1,10 @@
 # Epic 8 — open gaps (explicit)
 
-> Status (**Epic 8 phase 5a sync, 2026-12-25**): **Epic 8 in progress — phases 1a, 1b, 2, the
+> Status (**Epic 8 phase 5b sync, 2026-12-25**): **Epic 8 in progress — phases 1a, 1b, 2, the
 > input-routing & recording-semantics package, phase 3 (3a/3b, code), phase 4
-> (E8-4.1/4.2a/4.2b/4.3, code) and phase 5a (loop-range/playback core + record-pass safety, code)
-> are delivered; phase 5b/5c (loop-band UI, punch UI) are next.** Phase 1a (device panel
+> (E8-4.1/4.2a/4.2b/4.3, code), phase 5a (loop-range/playback core + record-pass safety, code) and
+> phase 5b (loop-band UI/gestures in the ruler + record-while-looping guard, code) are delivered;
+> phase 5c (punch UI) is next.** Phase 1a (device panel
 > → left collapsible sidebar; manual mixer collapse; lane-height floor 56 px + vertical scroll +
 > 56/72/96 preset) and phase 1b (in-lane arm/mute/solo + input selector + mini level indicator,
 > hotkeys) are implemented on `main`; phase 2 (waves) — **delivered** (`3c710cc`, `a0b4dfd`,
@@ -16,13 +17,17 @@
 > merge `6a80bec`; manual acceptance `MANUAL_TEST_EPIC8.md` `[3]` pending with the owner); **phase
 > 5a (E8-5.1 model/playback + E8-5.0 probe safety) — delivered in code** (merge `116a4dd`;
 > `feat/e8-5a-loop-core` from `7b58035`: `0bdd55c` + fix `6d69c9c`; 8 files, +1825/−8; new
-> `src/studio/LoopRangeMath.h`; **remaining phase 5: E8-5b loop-band UI/gestures in the ruler,
-> E8-5c punch UI, E8-5d docs/acceptance/final dmg; loop-record deferred — decision A; delta review
-> pending**). This file records the owner-agreed, phase-ordered plan and what is still open in
+> `src/studio/LoopRangeMath.h`; delta review `approve`); **phase 5b (loop band in the ruler +
+> record-while-looping guard) — delivered in code** (merge `cc9cc0c`;
+> `feat/e8-5b-loop-band` from `main` `2ebc069`: `2d86720` + review fix `831676a`; 11 files,
+> +2038/−54; new `src/ui/TimelineLoopBand.h`; review round 1 `changes requested` → `831676a` →
+> delta review `approve`; **remaining phase 5: E8-5c punch-in/out UI/behavior, E8-5d
+> docs/acceptance/final dmg; loop-record deferred — decision A; loop-record guard decision A
+> implemented (`Engine_RecordWhileLooping`)**). This file records the owner-agreed, phase-ordered plan and what is still open in
 > each phase, so the epic is not silently marked done as it is implemented. It is not a substitute
 > for the epic definition in [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §9 (Epic 8 — Arrangement UX).
 > Manual checklist for phases 1a–5: [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (phases
-> 1a/1b/2/input/3/4/5a statuses filled; manual runs pending).
+> 1a/1b/2/input/3/4/5a/5b statuses filled; manual runs pending).
 >
 > The detailed interaction design is being authored separately in **`docs/EPIC8_UX_SPEC.md`**
 > (a companion plan — it may not exist yet when this file was written). Where this file says
@@ -53,10 +58,25 @@
   range/playback core + record-pass safety (E8-5a)`) + review fix `6d69c9c` (`fix(studio): E8-5a
   review — mark loop edits dirty, sanitise loop maths, guards/tests`) → **merge `116a4dd`**
   (`--no-ff --signoff`; 8 files, +1825/−8; new `src/studio/LoopRangeMath.h`). Review round 1
-  `changes requested` (M1 dirty) → `6d69c9c`; **delta review pending**. **Remaining (phase 5):**
-  E8-5b loop band/gestures in the ruler (6 px band, 8×8 handles, `Alt`+drag move; don't break
-  scrub / Shift-export / markers / zoom controls), E8-5c punch-in/out UI/behavior, E8-5d
-  docs/acceptance/final dmg; **loop-record deferred — decision A** (see «Phase 5»).
+  `changes requested` (M1 dirty) → `6d69c9c` (M1 dirty + minors); **delta review `approve`**
+  (nit-ы m1–m3 — необязательные, см. «Phase 5»). **Remaining (phase 5):**
+  E8-5c punch-in/out UI/behavior, E8-5d docs/acceptance/final dmg; **loop-record deferred —
+  decision A** (see «Phase 5»).
+- **Phase 5b (E8-5b loop band/gestures in the ruler + record-while-looping guard)** —
+  **delivered in code** (2026-12-25; see «Phase 5» below): `feat/e8-5b-loop-band` from `main`
+  `2ebc069`: `2d86720` (`feat(studio): Epic 8 phase 5b — loop band in ruler + record guard while
+  looping`) + review fix `831676a` (`fix(studio): Epic 8 phase 5b review — rollback tests,
+  band/marker priority, minors`) → **merge `cc9cc0c`** (`--no-ff --signoff`; 11 files,
+  +2038/−54; new `src/ui/TimelineLoopBand.h`). Review round 1 `changes requested` (M1 lost
+  rollback coverage for Defect 1 after the guard; M2 marker conflict with the band in the 6 px
+  strip; minors) → `831676a` → **delta review `approve`** (cosmetic nits only). Gate 2 ASan on
+  `831676a`: build rc=0, full `ctest` **12/12**, **553.41 s** (integration 495.64 s, unit
+  7.69 s); unit **310 / 276 895**; integration **448** cases; targeted new/touched **11/283**.
+  Mac fast-set **3/3**; `python3 tools/check_ui_ascii.py src --i18n` → `ui-ascii: OK`,
+  `ui-i18n: OK`; `add_test=12`. **Remaining (phase 5):** E8-5c punch-in/out
+  (`recordingPunchInOut`, `looping=false` on punch, split old clips at in/out + mute window,
+  optional auto-stop, concert/legacy refusals), E8-5d docs/acceptance/final dmg;
+  **loop-record deferred — decision A**.
 - **Phase 3 (3a/3b)** — **delivered** (2026-12-25; see «Phase 3» below):
   `feat/e8-3a-runtime-diagnostics` from `e319528`: `ab6ed79` + fix `05aaa7b` → merge `678374a`
   (11 files, +1463/−8; new `src/ui/RuntimeDiagnostics.h`); `feat/e8-3b-input-meters` from
@@ -70,7 +90,7 @@
 |---|---|---|
 | **3 — runtime diagnostics** | **E8-3.1** `AudioEngine` counters (RT-safe `std::atomic`: xrun via wrapped `getXRunCount()`, CPU via `te::DeviceManager::getCpuUsage()`; read on message thread 30 Hz) · **E8-3.2** status-line 28 px (message + LAT/XRUN/CPU triad + compact meter) · **E8-3.3** active-channel input meters in L/R pairs (status-line compact + `MeterPanel` pairs) · **E8-3.4** tests (pure formatting/gating) + manual `MANUAL_TEST_EPIC8.md` `[3]` | **Delivered (3a `678374a`, 3b `6a80bec`)**: 3.1/3.2/3.3 (status-line compact + `MeterPanel` IN pairs) and 3.4 (pure tests) in code; manual `[3]` pending; **no per-phase dmg**. XRUN = `--`/unavailable when not exposed (LAT+CPU now; **no Tracktion patch** — JUCE `getXRunCount()` is wrapped directly) |
 | **4 — timeline zoom/snap** | **E8-4.1** follow gate (follow only while playing/recording) · **E8-4.2a** seconds-grid pure math (`TimeGridSnap.h`) · **E8-4.2b** snap UI/settings/grid hairlines + snap chip (off by default; 0.1 / 0.25 / 1 s) on the Phase 1b edit paths · **E8-4.3** ruler zoom controls `[-][Fit][+]` + snap chip · **E8-4.4** pure-math tests + manual `[4]` | **Delivered in code (4.1/4.2a/4.2b/4.3 = `e82514c`; base R3-5 `d91b3b2`)**; manual `[4]` pending; reviews `approve with comments`; **deviations from UX §7:** no 4–400 px/s clamp (R3 span model kept; min span 1 s ≈ 1000 px/s, max `min(6h, 1.05×session)`; on Fit `[-]` still active to 1.05× length, `[+]` stops at 1 s), hairline readability threshold **6 px** (spec 8), alpha **0.55** (spec @60 %), split snaps to grid only, button step 1.25× (keyboard 1.5×), zoom anchor = playhead if in window else centre, ruler cluster overlaps edge ticks, grid painted over clips; default `timeSnapEnabled=false` = no whole-second snap (edges/0/playhead only); **no per-phase dmg** |
-| **5 — loop/punch (5a delivered; 5b/5c next)** | **E8-5.0** mandatory probe of Tracktion 3.5 loop/punch semantics → **E8-5.1** model-side **loop range** (`TransportControl::setLoopIn/Out/Range`) + loop playback core → **E8-5b** loop-band gesture/UI **only in the 6 px ruler band** (not on clips, R-C) — 8×8 handles, `Alt`+drag move, don't break scrub/Shift-export/markers/zoom controls · **E8-5c** **punch-in/out** (`recordingPunchInOut = true` + same loop range; `looping=false` on punch; split old clips at in/out + mute window; optional auto-stop; concert/legacy refused) · **E8-5d** docs/acceptance/final dmg | **5a delivered (`116a4dd`)** — model/playback core + record-pass safety (`LoopRangeMath.h`, `Session` loop API, guards, open reset, Defect1/2 rollbacks; `6d69c9c` M1 dirty + minors; delta review pending); **loop-record deferred — decision A** (v1 = loop playback + punch); **next: 5b → 5c → 5d**; defaults: loop/punch **model-driven only** — concert/legacy refused; loop gesture only in the 6 px band; **no per-phase dmg** |
+| **5 — loop/punch (5a/5b delivered; 5c next)** | **E8-5.0** mandatory probe of Tracktion 3.5 loop/punch semantics → **E8-5.1** model-side **loop range** (`TransportControl::setLoopIn/Out/Range`) + loop playback core → **E8-5b** loop-band gesture/UI **only in the 6 px ruler band** (not on clips, R-C) — 8×8 handles, `Alt`+drag move, don't break scrub/Shift-export/markers/zoom controls · **E8-5c** **punch-in/out** (`recordingPunchInOut = true` + same loop range; `looping=false` on punch; split old clips at in/out + mute window; optional auto-stop; concert/legacy refused) · **E8-5d** docs/acceptance/final dmg | **5a delivered (`116a4dd`)** — model/playback core + record-pass safety (`LoopRangeMath.h`, `Session` loop API, guards, open reset, Defect1/2 rollbacks; `6d69c9c` M1 dirty + minors; delta review `approve`); **5b delivered (`cc9cc0c`)** — `TimelineLoopBand.h` (6 px band, `▼` 8×8 handles, hit rows y 1..8, short-range split, `resolveGesture` priority controls → Shift → handle → marker → body → scrub), band paint (idle 18 % / active 30 % + 2 px bar, under markers), create/resize/`Alt`-move/toggle, ПКМ-меню, labels `y+9`, `record()` guard while looping (`Engine_RecordWhileLooping`, both paths), 1 engine + 8 `Timeline_Loop*` keys EN/RU; review round 1 `changes requested` (M1 rollback tests, M2 marker/band priority) → `831676a` → delta `approve`; ASan on `831676a` 12/12 `553.41 s`, unit **310 / 276 895**; **loop-record deferred — decision A**; **next: 5c → 5d**; defaults: loop/punch **model-driven only** — concert/legacy refused; loop gesture only in the 6 px band; **no per-phase dmg** |
 
 **Orchestrator defaults (decisions of record for the remaining phases):** XRUN =
 `--`/`unavailable` when the backend exposes no counter (LAT+CPU now, no Tracktion patch; JUCE
@@ -895,21 +915,24 @@ pure-math tests + manual `[4]`.
 
 **UX spec:** `docs/EPIC8_UX_SPEC.md` (zoom/snap affordances).
 
-## Phase 5 — loop/punch (5a delivered; 5b/5c next)
+## Phase 5 — loop/punch (5a/5b delivered; 5c next)
 
-**Delivered in part — E8-5a** (2026-12-25; **5b/5c pending**; loop-record **deferred**). Merge
+**Delivered in part — E8-5a** (2026-12-25; **5b delivered, 5c pending**; loop-record
+**deferred**). Merge
 **`116a4dd`** (`merge: Epic 8 phase 5a — loop range/playback core and record-pass safety
 (E8-5.1/safety)`; `--no-ff --signoff`; branch `feat/e8-5a-loop-core` from `main` `7b58035`:
 `0bdd55c` `feat(studio): loop range/playback core + record-pass safety (E8-5a)` + review fix
 `6d69c9c` `fix(studio): E8-5a review — mark loop edits dirty, sanitise loop maths, guards/tests`;
 **8 files, +1825/−8**; new `src/studio/LoopRangeMath.h`). **Review:** round 1 `changes requested`
-(M1 dirty) → `6d69c9c` (M1 dirty + minors); **delta review pending**. **Gate 2 ASan on `6d69c9c`:**
+(M1 dirty) → `6d69c9c` (M1 dirty + minors); **delta review `approve`** (nit-ы m1–m3
+необязательные: нет ассертов на unchanged-values-no-dirty/no-undo-step; `std::abs(after-before)
+> 1e-9` при не-финитном `before`; `describeEngineRecordRefusal` EN-строки только через
+`localizeEngineMessage`). **Gate 2 ASan on `6d69c9c`:**
 build 1492.21 s, `ctest` **12/12**, **557.05 s** (integration 494.31 s); unit **307 / 275 906**;
 targeted **13/13 (301)**, regress **41/41 (5266)**, **12/12 (280)**; Mac fast-set 3/3; `--i18n`
 OK; `add_test=12`. **Status:** Epic 8 phase 5a — **delivered in code**; loop playback core +
-record-pass safety; **no per-phase dmg**; `main` HEAD `116a4dd`. **Remaining phase 5:**
-E8-5b loop band/gestures in the ruler (6 px band, 8×8 handles, `Alt`+drag move; must not break
-scrub / Shift-export / markers / zoom controls), E8-5c punch-in/out (UI `recordingPunchInOut`,
+record-pass safety; **no per-phase dmg**; `main` HEAD `116a4dd` (затем 5b). **Remaining phase 5:**
+E8-5c punch-in/out (UI `recordingPunchInOut`,
 `looping=false` on punch, split old clips at in/out + mute window, optional auto-stop, concert/
 legacy refusals), E8-5d docs/acceptance/final dmg.
 
@@ -949,7 +972,8 @@ legacy refusals), E8-5d docs/acceptance/final dmg.
   E8-5.0 facts: `record()` on a looped transport gives **1 clip** plus hidden `_take_` files /
   duplicates / `<Deleted>` — recovery risks. **Open guard question for 5b:** with no studio gate
   today, `record()` while `looping` is possible; when the loop UI lands (5b) add a guard/decision
-  (self-stop tests deliberately use loop, so the guard must not break them). **Follow-ups:**
+  (self-stop tests deliberately use loop, so the guard must not break them). *(Implemented in
+  5b — `Engine_RecordWhileLooping`, see the E8-5b block above.)* **Follow-ups:**
   `pendingTakeFiles` hygiene, teardown at `stopRecording` on a playing transport, A/B + concert
   guard tests already added, `-Wshadow` nit (if any).
 - **Tests (added):** unit — `loop range: ordered range and minimum duration`, `loop range:
@@ -961,7 +985,99 @@ legacy refusals), E8-5d docs/acceptance/final dmg.
   in concert recording session, generic `Engine_RecordRefused`, saved loop beyond shortened
   timeline still enables.
 
-**Scope (original common plan; order adjusted by decision A — 5b/5c/5d below).** Order:
+**Delivered in part — E8-5b** (2026-12-25; **5c pending**; loop-record **deferred**). Merge
+**`cc9cc0c`** (`merge: Epic 8 phase 5b — loop band gestures/UI and record-while-looping guard
+(E8-5b)`; `--no-ff --signoff`; branch `feat/e8-5b-loop-band` from `main` `2ebc069`: `2d86720`
+`feat(studio): Epic 8 phase 5b — loop band in ruler + record guard while looping` + review fix
+`831676a` `fix(studio): Epic 8 phase 5b review — rollback tests, band/marker priority, minors`;
+**11 files, +2038/−54**; new `src/ui/TimelineLoopBand.h` 341 lines). **Review:** round 1
+`changes requested` (M1 lost rollback coverage for Defect 1 after the guard; M2 marker conflict
+with the band in the 6 px strip; minors) → `831676a` → **delta review `approve`** (cosmetic
+nits only: Alt-hover cursor on a handle shows resize; marker exactly on the boundary is drawn
+over the handle; disabled cursor of marks in Normal state). **Gate 2 ASan on `831676a` (105):**
+build `rc=0`; full `ctest` **12/12**, **553.41 s** (integration 495.64 s, unit 7.69 s); unit
+**310 / 276 895**; integration **448** cases; targeted new/touched **11/283** passed. Mac
+fast-set **3/3** (`raw_radio_studio_tests`, `concert_check_helpers`, `ui_ascii`);
+`python3 tools/check_ui_ascii.py src --i18n` → `ui-ascii: OK`, `ui-i18n: OK`; `add_test=12`.
+**Status:** Epic 8 phase 5b — **delivered in code** (merge `cc9cc0c`); **no per-phase dmg**.
+**Remaining phase 5:** E8-5c punch-in/out (`recordingPunchInOut`, `looping=false` on punch,
+split old clips at in/out + mute window, optional auto-stop, concert/legacy refusals), E8-5d
+docs/acceptance/final dmg.
+
+- **E8-5b fact block (loop band in the ruler).** **`src/ui/TimelineLoopBand.h`** (pure,
+  `juce_graphics` + pure): band geometry **6 px** tall, inset **2 px** from the top
+  (`bandInsetTop=2`, rows y 2..7), only in the ruler's 6 px strip; handles `▼` **8×8**
+  (visual y 1..9), hit zones ±8 px in x from the range edge (8 px visual + slop; half-width
+  8 px), handle hit rows **y 1..8** (`inHandleRows()`); `resolveGesture()` priority: **controls
+  (`[-][Fit][+]` / snap chip) → Shift selection → loop handle zones (resize; `Alt` = move) →
+  marker → band body (toggle / `Alt` move / create on an empty strip) → scrub**; disabled /
+  no-edit → `none`; `Alt` outside the strip does not change prior behaviour;
+  `loopMenuState()`; shared `loopband::dragThresholdPx = 3` (duplicate removed from
+  `Timeline.h`, marker drag uses the same). **Short range:** band width
+  `< 2×handleHitHalfWidth` (16 px) → the zone is split in half: left half = `resizeStart`,
+  right = `resizeEnd`, toggle unavailable; width exactly 16 px — normal "nearest edge" branch.
+  **`Timeline.{h,cpp}`:** band paint — idle `accent`@18 %, active loop playback `accent`@30 %
+  + 2 px accent bar at the band bottom; handles `accent` full; **band is painted under
+  markers**; tick/marker labels shifted to `y+9` (labels y 9..21, ticks y 21..25) to free the
+  top 6 px; gestures: drag handle → resize (`LoopRangeMath`, `Session::setLoopRange`), `Alt` +
+  drag on band/handle → `move`, drag on empty strip → new range, click on range body → toggle
+  loop playback (`setLoopEnabled`), right-click on strip → menu «Turn loop playback on/off» +
+  «Clear loop range» (`clearLoopRange`, hidden when `!hasRange && !looping`, items enabled when
+  `hasRange || looping`); `Esc` cancels an unfinished press (already-applied live range changes
+  are not rolled back); cursors/tooltip; hover uses the same `resolveGesture` as mouseDown;
+  errors/statuses via callback `onLoopStatus` → existing `showStatus` (EN engine errors are
+  localised as before, e.g. «Set a loop range first.»); `main`/`MainComponent.cpp` — subscribes
+  `onLoopStatus`, `timeline.repaint()` after open.
+- **`Session.{h,cpp}` — `record()` guard during loop playback:** refusal **before** any
+  pass-state change (mutes/gate/automation write/model flag/`pendingTakeFiles`/`recordSerial`),
+  common for the model and legacy paths; EN `"Stop loop playback before recording. Loop
+  recording is not available yet."` (key `Engine_RecordWhileLooping`), RU «Остановите
+  воспроизведение по кругу перед записью. Запись в loop-режиме пока недоступна.». Owner
+  decision A: loop-record deferred. `describeEngineRecordRefusal()` looping branches
+  (`Engine_LoopNoRange/…`) kept as defensive/diagnostic mirror with a comment — unreachable via
+  `record()` now (the guard runs earlier). New public test hooks
+  `Session::getRecordSerialForTest()` / `hasPendingTakeFilesForTest()` (const, message thread,
+  not RT).
+- **i18n:** 1 engine key (`Engine_RecordWhileLooping`) + 8 `Timeline_Loop*` keys (EN/RU):
+  tooltips/menu/statuses.
+- **Tests:** unit — band/handle geometry (triangle, window clipping, narrow ruler), priority of
+  all owners (6 px boundary, y=1/8 for handle, body 2..7, overlapping handles, controls/snap
+  over band, disabled/no-edit → none, Alt), short-range split, `loopMenuState`, EN/RU keys;
+  integration — drag create/resize/Alt-move/clamp/toggle + error «Set a loop range first.» →
+  callback; priority outside the strip (scrub, Shift, marker drag, zoom/snap over band, Alt
+  outside strip); open with a saved range → band visible (idle/active/indicator pixels); marker
+  flag wins over band body, loop handle wins over marker (`marker flag wins over band body;
+  loop handle wins over marker`); hover/Esc/disabled-mid-drag/right-click menu (`loop band
+  hover, Esc cancel, disabled mid-drag and empty menu`); **M1 fix:** `record refused by engine
+  with an open pass rolls back (model)` and `(legacy)` — reachable engine refusal with an open
+  pass-state (model: all `WaveInputDevice` in merge mode «Don't make recordings from this
+  device»; legacy: MIDI `recordingEnabled=false`), check rollback
+  (mutes/gate/automation/`modelTakeActive`/`recordSerial`/`pendingTakeFiles`) and recovery
+  after clearing the condition. Changed 5a tests: three «record refused (short loop / loop+punch
+  / legacy)» now test the studio guard while looping (rollback + RU), recovery after loop off;
+  model `engine self-stop` — loop trigger replaced by seek (`setPositionSeconds(0.1)` →
+  `performPositionChange` → `stop()`), Defect 2 coverage (capture/save/`modelTakeActive`/
+  `pendingTakeFiles`/anti-re-mute) preserved; legacy self-stop unchanged.
+- **Deviations from `EPIC8_UX_SPEC.md` §7 (recorded in the UX spec status block):** active fill
+  30 % + 2 px accent bar (idle 18 %); click on the range body = toggle (with `Esc` cancel);
+  right-click menu (toggle/clear; hidden when `!hasRange && !looping`); tick/marker labels at
+  `y+9`; no text labels `loop-in`/`loop-out` (only `▼` 8×8); priority handle → marker → body
+  (marker wins over body/create/toggle, handle zone wins over marker; band painted under
+  markers); handle hit rows y 1..8 (body/create/toggle only 6 px, y 2..7); short range (<16 px)
+  — split without toggle; horizontal handle hit zone ±8 px from the edge; `Esc` cancels an
+  unfinished press without rollback of already-applied live changes.
+- **Follow-ups (not blockers):** review nits (m1–m3 from 5a; Alt-hover cursor on a handle,
+  marker exactly on the boundary drawn over the handle, disabled cursor of marks in Normal),
+  earlier 5a follow-ups (`pendingTakeFiles` hygiene, teardown at `stopRecording` on a playing
+  transport). Installed build NOT changed: dmg
+  `c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7` (15 295 314 B), binary
+  `d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6` (33 118 144 B,
+  `--version 0.1.3`) from `a1dbdf4`/`a922bbe` — does not contain E8-3/E8-4/E8-5 and R7,
+  awaiting owner acceptance; rollback
+  `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261224T165747Z/`
+  (prior `f52f156`).
+
+**Scope (original common plan; order adjusted by decision A — 5b delivered, 5c/5d below).** Order:
 **E8-5.0** mandatory probe of Tracktion 3.5 loop/punch semantics → **E8-5.1** model-side loop
 range (`TransportControl::setLoopIn/Out/Range`) + loop playback core (5a, delivered) →
 **E8-5b** loop-band gestures/UI **only in the 6 px ruler band** (6 px band, 8×8 handles,
@@ -973,13 +1089,11 @@ existing count-in) + guards/i18n/tests + manual `[5]` → **E8-5d** docs/accepta
 loop/punch **model-driven only** — concert/legacy sessions are **refused**; loop gesture only in
 the 6 px band.
 
-**What to do next (5b/5c).** E8-5b: paint the loop band in the ruler's top 6 px strip (fill
-`accent`@18 %, handles `▼` 8×8, `Alt`+drag moves the whole range), wired to
-`LoopRangeMath` (`hitTest`/`resizeStart`/`resizeEnd`/`move`) and `Session` loop API; keep
-scrub, Shift+drag region selection, markers and zoom controls untouched; enable/disable loop
-playback via the same UI. E8-5c: punch-in/out UI/behavior on the same loop range
+**What to do next (5c).** E8-5c: punch-in/out UI/behavior on the same loop range
 (`recordingPunchInOut`, `looping=false` while punching, split existing clips at the in/out
 points and mute the window, optional auto-stop), refuse concert/legacy sessions, tests + i18n.
+The loop band/gestures (5b) and the `record()` guard while looping are already delivered
+(`cc9cc0c`).
 
 **Integration points.**
 
@@ -1047,8 +1161,9 @@ These are unanswered until the relevant phase runs on hardware/GUI; they must no
   flicker (stable pair ids `(h-1)/2`).
 - **Loop-record semantics in TE 3.5.0 — RESOLVED (E8-5.0 probe + decision A).** `record()` on a
   looped transport gives **1 clip** plus hidden `_take_` files / duplicates / `<Deleted>` —
-  recovery risks; **loop-record deferred** from v1 (v1 = loop playback + punch, 5a). Open for
-  5b: studio guard/decision for `record()` while `looping` once the loop UI is exposed.
+  recovery risks; **loop-record deferred** from v1 (v1 = loop playback + punch, 5a). The 5b
+  guard (`Engine_RecordWhileLooping`) now refuses `record()` while loop playback is active on
+  both model and legacy paths (decision A).
 - **Punch behaviour.** With only `recordingPunchInOut` + loop markers, confirm the recorded region,
   the behaviour at loop boundaries, and whether pre-roll/count-in interacts correctly.
 - **Snap threshold at zoom.** Decide at which px/s a 0.1 s snap step stops being usable (and

@@ -4,7 +4,7 @@
 > **согласованы владельцем**; этот документ переводит их в точные размеры, цвета и состояния,
 > реализуемые **средствами самого JUCE** (`paint()`, примитивы) без новых зависимостей и ассетов.
 >
-> **Статус фаз (фаза 5a sync, 2026-12-25):** **1a — delivered**; **1b — delivered**; **2 (волна) —
+> **Статус фаз (фаза 5b sync, 2026-12-25):** **1a — delivered**; **1b — delivered**; **2 (волна) —
 > delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`); **input routing & recording semantics — delivered**
 > (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`; делегированы shared-span trim/engine-switch);
 > **4 — code complete** (merge `e82514c`: `feat/e8-4-timeline` от `7cc1c11`: `0c521f6`; E8-4.1
@@ -16,16 +16,19 @@
 > приёмка `[3]` pending; откл. `--` вместо `—` и ` | ` вместо ` · ` (ASCII guard), `worstCase`
 > 9999.9/100/9999; **5 — 5a delivered** (merge `116a4dd`: `feat/e8-5a-loop-core` от `7b58035`:
 > `0bdd55c` + фикс `6d69c9c`; 8 файлов, +1825/−8; новый `src/studio/LoopRangeMath.h`; loop-range
-> model + loop playback core + record-pass safety; дельта-ревью pending); **5b loop band/жесты
-> (6 px band, handles 8×8, Alt+drag move; не ломать scrub/Shift-export/marker/zoom controls) и
-> 5c punch — pending**; **loop-record отложен (decision A)**; loop/punch только model-driven,
-> concert/legacy — отказ. Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md`,
+> model + loop playback core + record-pass safety; дельта-ревью `approve`); **5b delivered**
+> (merge `cc9cc0c`: `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`;
+> 11 файлов, +2038/−54; новый `src/ui/TimelineLoopBand.h`; loop band в ruler + жесты +
+> record-while-looping guard; ревью 1-й раунд `changes requested` (M1 rollback-тесты, M2
+> маркер/band-приоритет) → `831676a` → дельта `approve`); **5c punch — pending**;
+> **loop-record отложен (decision A)**; loop/punch только model-driven, concert/legacy — отказ.
+> Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md`,
 > чек-лист — [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (статусы разделов заполнены, ручные
 > прогоны pending).
 >
 > **Скоуп документа:** экран аранжировки `raw-radio-studio` (десктоп, JUCE 9.0.3 + Tracktion 3.5.0, C++20).
 > Фазы: 1a (сайдбар / высоты дорожек / скролл) · 1b (контролы в дорожке) · 2 (волна) ·
-> 3 (статус-строка) · 4 (таймлайн/зум) · 5 (loop-диапазон — только задел в фазе 4).
+> 3 (статус-строка) · 4 (таймлайн/зум) · 5 (loop-диапазон / loop band / punch — 5a/5b delivered, 5c pending).
 
 ---
 
@@ -759,13 +762,16 @@ L/R пара (в строке):        Mono (1 канал):
 
 ## 7. Таймлайн (фаза 4)
 
-> **Статус (фаза 5a sync, 2026-12-25): фаза 4 — code complete** — merge `e82514c` (`feat/e8-4-timeline` от
+> **Статус (фаза 5b sync, 2026-12-25): фаза 4 — code complete** — merge `e82514c` (`feat/e8-4-timeline` от
 > `7cc1c11`: `0c521f6`; E8-4.1 follow gate, E8-4.2a/b seconds-grid snap, E8-4.3 ruler controls;
 > база R3-5 `d91b3b2`). Ручная приёмка `[4]` pending. **Фаза 5a — model/playback core delivered**
 > (merge `116a4dd`: `feat/e8-5a-loop-core` от `7b58035`: `0bdd55c` + фикс `6d69c9c`;
-> `LoopRangeMath.h`, `Session` loop API, guards, open reset, record-pass safety); **loop-band UI
-> (5b) и punch UI (5c) pending**; loop-record отложен (decision A). Спека ниже описывает намерение; **фактические
-> отклонения реализации (зафиксированы в `EPIC8_GAPS.md`, фаза 4):**
+> `LoopRangeMath.h`, `Session` loop API, guards, open reset, record-pass safety; дельта-ревью
+> `approve`); **фаза 5b — loop band/жесты в ruler + record-while-looping guard delivered**
+> (merge `cc9cc0c`: `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`;
+> `src/ui/TimelineLoopBand.h`; ревью 1-й раунд `changes requested` → `831676a` → дельта
+> `approve`); **punch UI (5c) pending**; loop-record отложен (decision A). Спека ниже описывает намерение; **фактические
+> отклонения реализации (зафиксированы в `EPIC8_GAPS.md`, фаза 4 и 5b):**
 >
 > - **Диапазон зума:** кламп **4–400 px/s не вводился** — сохранена span-модель R3
 >   (`originSeconds`/`spanSeconds`): min span **1 с** (≈ 1000 px/s), max span
@@ -781,6 +787,15 @@ L/R пара (в строке):        Mono (1 канал):
 >   ruler чип опускается).
 > - **Follow:** только при воспроизведении/записи; остановленный seek/драг playhead окно не
 >   двигает.
+> - **Loop band (5b):** active fill **30 %** + **2 px** accent-полоса по низу band (idle — **18 %**);
+>   клик по телу range = **toggle loop playback** (отмена `Esc`); **ПКМ-меню** (toggle / clear;
+>   скрыто при `!hasRange && !looping`); подписи тиков/маркеров сдвинуты на **`y+9`**; текстовых
+>   подписей `loop-in`/`loop-out` нет (только `▼` 8×8); приоритет **handle → marker → body**
+>   (маркер выигрывает у body/create/toggle, handle-зона — у маркера; band рисуется **под
+>   маркерами**); hit-строки handle **y 1..8** (body/create/toggle только 6 px, y 2..7);
+>   короткий диапазон (**< 16 px**) — split без toggle; горизонтальная hit-зона handle **±8 px**
+>   от края; `Esc` отменяет незавершённую press-операцию **без отката** уже применённых live-
+>   изменений диапазона.
 
 Расширение `Timeline` (сейчас фиксированный full-session, без зума) до зум-линейки с
 loop-диапазоном и snap-сеткой.

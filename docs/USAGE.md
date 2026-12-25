@@ -1017,6 +1017,25 @@ dropped; the cluster stays valid from 104 px and overlaps the edge ticks/markers
 follow-up: clicks in the gaps between the controls currently fall through to scrub/seek. (Full
 deviations from the UX spec — `EPIC8_GAPS.md`, phase 4.)
 
+**Loop band (Epic 8 phase 5b, delivered `cc9cc0c`).** The top **6 px** strip of the ruler (2 px
+inset from the top edge) shows the loop range: idle fill `accent`@18 %, while loop playback is
+on — `accent`@30 % plus a **2 px** accent bar along the bottom of the strip; **8×8 `▼`** handles
+sit on both edges; the band is painted **under the markers**; tick/marker labels moved down
+(`y+9`) so the strip stays free. Gestures (all only inside the 6 px strip): **drag on an empty
+strip** creates a range; **drag a handle** resizes it (hit zone ±8 px in x from the edge, hit
+rows y 1..8); **`Alt`+drag** on the band/handle moves the whole range; **click inside the
+range** toggles loop playback (status `Loop playback on.` / `Loop playback off.`); **right
+click** opens the menu **Turn loop playback on/off** / **Clear loop range** (hidden when there
+is neither a range nor loop playback). `Esc` cancels an unfinished press (live changes already
+applied are not rolled back). A range narrower than **16 px** splits its handle zone in half
+(left = resize start, right = resize end, no toggle). Priority: zoom controls/snap chip →
+`Shift` region selection → loop handles → markers → band body/create → scrub (`Alt` outside
+the strip keeps its old behaviour). **While loop playback is on, recording is refused** with
+`Stop loop playback before recording. Loop recording is not available yet.` (RU «Остановите
+воспроизведение по кругу перед записью. Запись в loop-режиме пока недоступна.») — loop
+recording is deferred (decision A); the loop range itself does not affect `WavExport` (render
+with loop on matches loop-off).
+
 **Time pan.** The time axis moves **without changing the zoom** like this:
 
 - **`Shift+wheel`** — one notch is a visible slice of the window, not a sub-pixel nudge — and the

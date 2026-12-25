@@ -1,10 +1,10 @@
 # Ручное тестирование Epic 8: экран аранжировки (сайдбар, контролы дорожек, волна, диагностика, зум/snap, loop/punch)
 
 Практический чек-лист ручной приёмки **Epic 8** ([`STUDIO_SPEC.md`](STUDIO_SPEC.md) §9 «Epic 8 —
-Arrangement UX»; статусы/планы — [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (**фаза 5a sync, 2026-12-25**);
+Arrangement UX»; статусы/планы — [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (**фаза 5b sync, 2026-12-25**);
 визуальная спека — [`EPIC8_UX_SPEC.md`](EPIC8_UX_SPEC.md)). Скелет создан E8-0.1; **статусы
 разделов обновлены по доставке кода, сами ручные проверки — pending** (чек-лист не выполнен).
-Per-phase dmg не делать — проверка на сборке из `main` (`116a4dd`+) или dmg по решению владельца.
+Per-phase dmg не делать — проверка на сборке из `main` (`cc9cc0c`+) или dmg по решению владельца.
 
 **Статус фаз (2026-12-25):**
 
@@ -16,7 +16,7 @@ Per-phase dmg не делать — проверка на сборке из `mai
 | **input** | Input routing & recording semantics (группировка 1 трек = 1 устройство/пара, Mono/Stereo, 1-канальный моно-тейк, occupancy, right-click remove, re-apply после смены устройства, live-growing тейк) | **delivered** (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`) | `[input]` |
 | **3** | Статус-строка: LAT / XRUN / CPU%, компактный вход-метр + пары активных каналов L/R в `MeterPanel` | **3a/3b delivered** (`ab6ed79`+`05aaa7b`→`678374a`, `9949f5e`→`6a80bec`); ручные проверки pending | `[3]` |
 | **4** | Таймлайн: `[-][Fit][+]` + snap-чип, follow только при воспроизведении/записи, seconds-snap (off/0.1/0.25/1) + сетка/индикатор | **code complete** (`e82514c`: E8-4.1/4.2a/4.2b/4.3; база R3-5 `d91b3b2`); ручные проверки pending | `[4]` |
-| **5** | Loop-range/loop playback/punch-in/out (model-driven only; concert/legacy — отказ; loop-жест только в 6 px band) | **5a delivered** (`116a4dd`: loop-range model/playback core + record-pass safety; fix `6d69c9c`, delta review pending); **5b loop band/UI и 5c punch — pending**; loop-record deferred (decision A) | `[5]` |
+| **5** | Loop-range/loop playback/punch-in/out (model-driven only; concert/legacy — отказ; loop-жест только в 6 px band) | **5a delivered** (`116a4dd`: loop-range model/playback core + record-pass safety; фикс `6d69c9c`; дельта-ревью `approve`); **5b delivered** (`cc9cc0c`: loop band в ruler + жесты + record-while-looping guard; фикс `831676a`; дельта-ревью `approve`); **5c punch — pending**; loop-record deferred (decision A) | `[5]` |
 
 **Безопасность:** проверять на копиях в `$TMPDIR/raw-radio-epic8/`; `~/concerts/*` и релиз не
 трогать; живые аудио-проверки — на Linux-105 по [`DEV_AUDIO_LINUX.md`](DEV_AUDIO_LINUX.md)
@@ -163,17 +163,24 @@ Per-phase dmg не делать — проверка на сборке из `mai
       явно); диапазон зума — span-модель (см. выше); клики в gap'ах кластера; ручной визуал
       pending; per-phase dmg нет.
 
-## `[5]` — loop-range / loop playback / punch-in/out (5a delivered `116a4dd`; 5b/5c pending)
+## `[5]` — loop-range / loop playback / loop band / punch-in/out (5a/5b delivered `116a4dd`/`cc9cc0c`; 5c pending)
 
 **Статус:** **5a — код доставлен** merge **`116a4dd`** (`feat/e8-5a-loop-core` от `main`
 `7b58035`: `0bdd55c` + фикс `6d69c9c`; 8 файлов, +1825/−8; новый `src/studio/LoopRangeMath.h`;
-ревью 1-й раунд `changes requested` (M1 dirty) → `6d69c9c` (M1 dirty + миноры), **дельта-ревью
-pending**). ASan-гейт на `6d69c9c`: сборка 1492.21 s, `ctest` 12/12 `557.05 s` (integration
-494.31 s); unit **307 / 275 906**; targeted 13/13 (301), регресс 41/41 (5266), 12/12 (280);
-Mac fast-set 3/3; `--i18n` OK; `add_test=12`. **UI-жеста loop-band ещё нет (E8-5b), punch-UI нет
-(E8-5c)**; ручные проверки ниже — pending (вход в 5a — модель/автотесты; после 5b появится
-полоса/жест в линейке). **Loop-record отложен — decision A** (v1 = loop playback + punch;
-TE 3.5.0 даёт 1 клип + скрытые `_take_`/дубли/`<Deleted>`, recovery-риски).
+ревью 1-й раунд `changes requested` (M1 dirty) → `6d69c9c`, **дельта-ревью `approve`**).
+ASan-гейт на `6d69c9c`: сборка 1492.21 s, `ctest` 12/12 `557.05 s` (integration 494.31 s);
+unit **307 / 275 906**; targeted 13/13 (301), регресс 41/41 (5266), 12/12 (280); Mac fast-set 3/3;
+`--i18n` OK; `add_test=12`. **5b — код доставлен** merge **`cc9cc0c`** (`feat/e8-5b-loop-band`
+от `main` `2ebc069`: `2d86720` + фикс `831676a`; 11 файлов, +2038/−54; новый
+`src/ui/TimelineLoopBand.h`; ревью 1-й раунд `changes requested` (M1 rollback-тесты, M2
+marker/band приоритет) → `831676a` → **дельта-ревью `approve`**). ASan-гейт на `831676a` (105):
+сборка `rc=0`; полный `ctest` **12/12**, **553.41 s** (integration 495.64 s, unit 7.69 s);
+unit **310 / 276 895**; integration **448** кейсов; targeted **11/283** passed; Mac fast-set
+3/3 (`raw_radio_studio_tests`, `concert_check_helpers`, `ui_ascii`); `check_ui_ascii.py src
+--i18n` → `ui-ascii: OK`, `ui-i18n: OK`; `add_test=12`. **Punch-UI нет (E8-5c)**; ручные
+проверки ниже — pending. **Loop-record отложен — decision A** (v1 = loop playback + punch;
+TE 3.5.0 даёт 1 клип + скрытые `_take_`/дубли/`<Deleted>`, recovery-риски); 5b добавил guard
+`record()` при `looping`.
 
 - [ ] `[5]` **Loop playback/зацикливание (5a, модель):** после `setLoopRange(start,end)` +
       `setLoopEnabled(true)` воспроизведение стартует с начала диапазона (даже если курсор вне
@@ -196,9 +203,34 @@ TE 3.5.0 даёт 1 клип + скрытые `_take_`/дубли/`<Deleted>`, r
       generic — откат mutes/monitor gate/automation/model-флага, запись не начинается, ошибка
       канонически EN (RU в UI); engine self-stop во время loop-записи (смена `looping`, seek,
       stop) не оставляет клипы замьюченными и корректно завершает pass.
-- [ ] `[5]` **Остаток 5b (pending):** loop band в ruler (6 px, handles 8×8, `Alt`+drag move;
-      не ломать scrub/Shift-export/маркеры/zoom controls); guard/решение по `record()` при
-      `looping` при появлении UI (сейчас studio-гейта нет; тесты self-stop используют loop).
+- [ ] `[5]` **Loop band — визуал (5b):** в верхней 6 px полосе линейки (отступ 2 px) рисуется
+      band: idle — заливка `accent` ~18 %; при активном loop playback — ~30 % + 2 px accent-полоса
+      по низу band; handles `▼` 8×8 `accent` full по краям диапазона; band **под маркерами**
+      (маркер на границе виден поверх band/handle); подписи тиков/маркеров сдвинуты на `y+9`
+      (подписи ниже band, тики/маркеры не перекрывают верхние 6 px).
+- [ ] `[5]` **Loop band — жесты (5b):** drag по пустой полосе (6 px, y 2..7) создаёт новый
+      диапазон; drag по handle-зоне (±8 px по x от края, hit-строки y 1..8) — resize
+      (`resizeStart`/`resizeEnd` без инверсии, clamp к таймлайну); `Alt`+drag по band/handle —
+      перенос диапазона целиком; клик по телу range — toggle loop playback (статус
+      «Loop playback on./off.»); правый клик по полосе — меню «Turn loop playback on/off» +
+      «Clear loop range» (скрыто при `!hasRange && !looping`); `Esc` отменяет незавершённый
+      press (уже применённые live-изменения не откатываются); курсоры/тултип (в т.ч. RU).
+- [ ] `[5]` **Короткий диапазон (5b):** диапазон уже 16 px — зона делится пополам (левая =
+      resize start, правая = resize end), toggle недоступен; ровно 16 px — обычное поведение
+      «ближний край».
+- [ ] `[5]` **Не сломаны старые жесты (5b):** scrub по линейке вне 6 px полосы, `Shift`+drag
+      region selection вкл. в полосе, drag маркеров, кнопки зума/снап-чип поверх band
+      (disabled-кнопка поглощает клик), hover — тот же `resolveGesture`; маркер выигрывает у
+      body/create/toggle, handle-зона — у маркера; `Alt` вне полосы не меняет поведение.
+- [ ] `[5]` **Open с сохранённым range (5b):** сессия с сохранёнными loop-точками открывается с
+      видимым band (проверить пиксели idle/active/индикатора); `looping` при этом сброшен (см.
+      reset `looping` выше).
+- [ ] `[5]` **Guard записи при loop playback (5b, decision A):** при включённом loop playback
+      `record()` отказывает ДО любых изменений pass-state (mutes/gate/automation/model-флаг) на
+      обоих путях (model и legacy); статус: EN «Stop loop playback before recording. Loop
+      recording is not available yet.», RU «Остановите воспроизведение по кругу перед записью.
+      Запись в loop-режиме пока недоступна.». После выключения loop запись снова работает;
+      откатные сценарии при отказе движка (reachable open pass) — в автотестах.
 - [ ] `[5]` **Остаток 5c (pending):** punch-in/out (UI `recordingPunchInOut`, `looping=false`
       при punch, split старых клипов по in/out + мьют окна, опц. авто-стоп, отказы
       concert/legacy); loop-record — **deferred** (decision A).
