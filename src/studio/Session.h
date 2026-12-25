@@ -3794,15 +3794,26 @@ namespace rrs
         // --- Epic 8 phase 5c: punch prep state (B2 auto-restore) ---
         /** Clips the LAST `preparePunchTracks()` muted (only clips that were
             audible before the prep — user mutes are never tracked). When the
-            pass ends WITHOUT a take covering the prep window (early stop before
-            audio, engine refusal after prep, any no-take teardown) these mutes
-            are restored; with a take they stay. Ref-counted so the entries stay
-            valid across an undo. */
+            pass ends WITHOUT a take fully covering the prep window (early stop
+            before audio, engine refusal after prep, manual/engine stop inside
+            the window) these mutes are restored — for a PARTIAL take only the
+            uncovered piece(s) are un-muted (the covered piece stays muted so
+            the take never duplicates the old audio). Ref-counted so the entries
+            stay valid across an undo. */
         std::vector<tracktion::Clip::Ptr> punchPrepMutedClips;
-        /** Effective muted window of the last prep (for the take-overlap check). */
+        /** Captured take spans of the current punch pass (R1: full coverage
+            requires a take spanning the whole prep window; a partial take
+            restores the uncovered tail/prefix). */
+        struct PunchTakeSpan
+        {
+            double start = 0.0;
+            double end = 0.0;
+        };
+
+        std::vector<PunchTakeSpan> punchPrepTakeSpans;
+        /** Effective muted window of the last prep (for the take-coverage check). */
         looprange::LoopRange punchPrepWindow {};
         bool punchPrepActive = false;
-        bool punchTakeCoveredWindow = false;
 
         void storeMonitoringStateInEdit();
         void loadMonitoringStateFromEdit();
@@ -3836,11 +3847,13 @@ namespace rrs
             saves nothing. `window` is the effective window
             (`punch::effectivePunchWindow`, B1). */
         void preparePunchTracks (looprange::LoopRange window);
-        /** Epic 8 phase 5c (B2): ends the punch prep after the pass.
-            `keepMutes` true (a captured take covers the prep window): the prep
-            mutes stay. False (no take over the window: early stop / engine
-            refusal / no-take teardown): restores ONLY the mutes the prep placed
-            (the split stays) and saves once. */
+        /** Epic 8 phase 5c (B2/R1): ends the punch prep after the pass.
+            `keepMutes` true (a captured take FULLY covers the prep window): the
+            prep mutes stay. False: restores ONLY the mutes the prep placed —
+            whole clips when no take overlaps, or the uncovered piece(s) when a
+            partial take overlaps (the clip is split at the take edges; the
+            covered piece stays muted). Runs in an explicit "Punch in/out" undo
+            transaction and saves once when anything changed. */
         void finishPunchPrep (bool keepMutes);
         /** Timer hook (10 Hz, message thread): stops the transport when a punch
             roll reaches the window end (R5). Idempotent. */

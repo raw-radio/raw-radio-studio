@@ -1028,6 +1028,13 @@ namespace rrs
         releaseEmbeddedEditor();
 
         endRecordPassMutes();
+        // Epic 8 phase 5c (M3): the punch prep (clip mutes + tracked Clip::Ptrs)
+        // belongs to the Edit being replaced — drop the tracking here so no
+        // pointer to the old Edit survives.
+        punchPrepActive = false;
+        punchPrepMutedClips.clear();
+        punchPrepTakeSpans.clear();
+        punchPrepWindow = {};
         inputLevels.reset();
         deviceInputLevels.reset();
         // Detach meter clients BEFORE the Edit (and its LevelMeasurer plugins) is
@@ -20781,9 +20788,6 @@ namespace rrs
         endRecordPassMutes();
         endMonitorGate();
         modelTakeActive = false;
-        punchPrepActive = false;
-        punchTakeCoveredWindow = false;
-        punchPrepMutedClips.clear();
         if (guiDebugEnabled())
         {
             juce::String armed;
@@ -20799,7 +20803,15 @@ namespace rrs
         pendingTakeFiles.clear();
 
         // Halt playback/recording before the Edit is torn down.
+        const bool wasRecordingPunch = isPunchInOutEnabled() && isRecording();
         edit->getTransport().stop (false, false);
+
+        // Epic 8 phase 5c (M3): an aborted/partial punch prep must never leave the
+        // window muted in the saved state. If the transport was still rolling when
+        // close was pressed, the engine just inserted the take clip, so the prep
+        // mutes stay (the take replaces them); otherwise restore them (R1 partial
+        // take handling included) and save once.
+        finishPunchPrep (wasRecordingPunch);
 
         // A concert recording session is finalized (never left "recording") while
         // its Edit and take files still exist.
@@ -24901,8 +24913,8 @@ namespace rrs
     void Session::preparePunchTracks (looprange::LoopRange window)
     {
         punchPrepActive = false;
-        punchTakeCoveredWindow = false;
         punchPrepMutedClips.clear();
+        punchPrepTakeSpans.clear();
 
         if (edit == nullptr || ! looprange::isUsable (window))
             return;
@@ -24956,7 +24968,18 @@ namespace rrs
         if (plans.empty())
             return;
 
-        edit->getUndoManager().beginNewTransaction ("Punch in/out");
+        // M5: open the "Punch in/out" transaction lazily — only when a change
+        // actually lands (a no-op plan / failed inserts leave no empty step).
+        bool transactionOpened = false;
+        auto ensureTransaction = [&]
+        {
+            if (! transactionOpened)
+            {
+                edit->getUndoManager().beginNewTransaction ("Punch in/out");
+                transactionOpened = true;
+            }
+        };
+
         bool changed = false;
 
         for (const auto& trackPlan : plans)
@@ -24966,39 +24989,48 @@ namespace rrs
             if (engineTrack == nullptr)
                 continue;
 
-            // Split at the window edges with the same mechanic as `splitClip`:
-            // a copy at the original position, then trim both sides to `t`.
-            // B3: EVERY unmuted clip containing `t` is split (overlapping clips
-            // on one track each get cut — not just the first one found).
-            for (const double t : trackPlan.plan.splitTimes)
+            // M2: apply the per-clip plan (`splitPoints`) — one entry per clip
+            // that spans a window edge; overlapping clips each have their own.
+            // The input clip index stays valid (splits append copies), and a
+            // clip's remaining right-hand piece is the copy of its previous cut.
+            std::map<int, std::vector<double>> splitsByClip;
+
+            for (const auto& split : trackPlan.plan.splitPoints)
+                splitsByClip[split.clipIndex].push_back (split.time);
+
+            for (auto& [clipIndex, times] : splitsByClip)
             {
-                std::vector<te::Clip::Ptr> targets;
+                const auto clipsArray = engineTrack->getClips();
 
-                for (auto* clip : engineTrack->getClips())
+                if (clipIndex < 0 || clipIndex >= clipsArray.size())
+                    continue;
+
+                te::Clip::Ptr piece (clipsArray[clipIndex]);
+
+                if (piece == nullptr || piece->isMuted())
+                    continue;
+
+                std::sort (times.begin(), times.end());
+
+                for (const double t : times)
                 {
-                    if (clip == nullptr || clip->isMuted())
-                        continue;
-
-                    const auto pos = clip->getPosition();
+                    const auto pos = piece->getPosition();
                     const auto start = pos.time.getStart().inSeconds();
                     const auto end = pos.time.getEnd().inSeconds();
 
-                    if (t > start + minClipSeconds && t < end - minClipSeconds)
-                        targets.push_back (clip);
-                }
-
-                for (auto& target : targets)
-                {
-                    if (target == nullptr)
+                    if (! (t > start + minClipSeconds && t < end - minClipSeconds))
                         continue;
 
+                    ensureTransaction();
+
                     if (auto* copy = te::insertClipCopy (*engineTrack,
-                                                         te::ClipCopy::fromClip (*target)
+                                                         te::ClipCopy::fromClip (*piece)
                                                              .withNewItemID (*edit)))
                     {
                         copy->setStart (te::TimePosition::fromSeconds (t), true, false);
-                        target->setEnd (te::TimePosition::fromSeconds (t), true);
+                        piece->setEnd (te::TimePosition::fromSeconds (t), true);
                         changed = true;
+                        piece = te::Clip::Ptr (copy);   // the remainder after `t`
                     }
                 }
             }
@@ -25007,7 +25039,7 @@ namespace rrs
             // Pieces that only touch a boundary are left audible — the same
             // strict overlap rule the take capture uses. Track only the clips
             // THIS prep muted (user mutes are never touched), so the mutes can
-            // be restored if the pass ends without a take (B2).
+            // be restored if the pass ends without a full take (B2/R1).
             for (auto* clip : engineTrack->getClips())
             {
                 if (clip == nullptr || clip->isMuted())
@@ -25019,6 +25051,7 @@ namespace rrs
 
                 if (punch::clipOverlapsWindow (span, window))
                 {
+                    ensureTransaction();
                     clip->setMuted (true);
                     punchPrepMutedClips.push_back (clip);
                     changed = true;
@@ -25033,7 +25066,7 @@ namespace rrs
         {
             punchPrepActive = true;
             punchPrepWindow = window;
-            punchTakeCoveredWindow = false;
+            punchPrepTakeSpans.clear();
         }
 
         // One graph rebuild + one save, strictly BEFORE the roll (R6).
@@ -25044,31 +25077,139 @@ namespace rrs
     {
         const bool wasActive = punchPrepActive;
         punchPrepActive = false;
-        punchTakeCoveredWindow = false;
 
         auto muted = std::move (punchPrepMutedClips);
+        auto takes = std::move (punchPrepTakeSpans);
         punchPrepMutedClips.clear();
+        punchPrepTakeSpans.clear();
 
-        if (! wasActive || keepMutes)
+        if (! wasActive || keepMutes || edit == nullptr)
             return;
 
-        // B2: the pass ended WITHOUT a take over the window (early stop before
-        // audio, engine refusal after prep, any no-take teardown) — restore
-        // ONLY the mutes this prep placed. No new undo transaction is opened:
-        // an immediate restore joins the still-open "Punch in/out" transaction,
-        // so one Undo returns the original clip.
+        // B2/R1: the pass ended without a take FULLY covering the prep window —
+        // restore ONLY the mutes this prep placed (user mutes were never tracked):
+        //   * a tracked clip no take overlaps -> unmute it whole;
+        //   * a tracked clip a take partially overlaps (manual/engine stop inside
+        //     the window) -> split it at the take edges and unmute the uncovered
+        //     piece(s); the covered piece stays muted so the take never duplicates
+        //     the old audio (the engine's clip is `[in, stopPos]`, jlimit'ed to
+        //     loopEnd — the tail `[stopPos, out]` would otherwise stay silent).
+        // M4: the restore opens an EXPLICIT "Punch in/out" undo transaction so the
+        // grouping is deterministic (one step even when the 350 ms JUCE timer
+        // already flushed the prep transaction).
+        bool transactionOpened = false;
+        auto ensureTransaction = [&]
+        {
+            if (! transactionOpened)
+            {
+                edit->getUndoManager().beginNewTransaction ("Punch in/out");
+                transactionOpened = true;
+            }
+        };
+
+        auto spanOf = [] (const te::Clip& clip)
+        {
+            const auto pos = clip.getPosition();
+            return punch::ClipSpan { 0, pos.time.getStart().inSeconds(),
+                                     pos.time.getEnd().inSeconds() };
+        };
+
+        auto overlapsTake = [&takes] (double start, double end)
+        {
+            for (const auto& take : takes)
+                if (take.end > start + 1.0e-6 && take.start < end - 1.0e-6)
+                    return true;
+
+            return false;
+        };
+
         bool changed = false;
 
-        for (auto& clip : muted)
+        for (auto& clipPtr : muted)
         {
-            if (clip == nullptr || ! clip->isMuted())
+            if (clipPtr == nullptr || ! clipPtr->isMuted())
                 continue;
 
-            clip->setMuted (false);
-            changed = true;
+            auto* clip = clipPtr.get();
+            auto* clipOwner = clip->getParent();
+
+            if (clipOwner == nullptr)
+                continue;
+
+            const auto span = spanOf (*clip);
+
+            if (! overlapsTake (span.start, span.end))
+            {
+                ensureTransaction();
+                clip->setMuted (false);
+                changed = true;
+                continue;
+            }
+
+            std::vector<double> cuts;
+
+            for (const auto& take : takes)
+                for (const double t : { take.start, take.end })
+                    if (t > span.start + minClipSeconds && t < span.end - minClipSeconds)
+                        if (std::none_of (cuts.begin(), cuts.end(),
+                                          [t] (double c) { return std::abs (c - t) <= 1.0e-6; }))
+                            cuts.push_back (t);
+
+            std::sort (cuts.begin(), cuts.end());
+
+            std::vector<te::Clip::Ptr> pieces { te::Clip::Ptr (clip) };
+
+            for (const double t : cuts)
+            {
+                te::Clip::Ptr target;
+
+                for (auto& piece : pieces)
+                {
+                    if (piece == nullptr)
+                        continue;
+
+                    const auto ps = spanOf (*piece);
+
+                    if (t > ps.start + minClipSeconds && t < ps.end - minClipSeconds)
+                    {
+                        target = piece;
+                        break;
+                    }
+                }
+
+                if (target == nullptr)
+                    continue;
+
+                ensureTransaction();
+
+                if (auto* copy = te::insertClipCopy (*clipOwner,
+                                                     te::ClipCopy::fromClip (*target)
+                                                         .withNewItemID (*edit)))
+                {
+                    copy->setStart (te::TimePosition::fromSeconds (t), true, false);
+                    target->setEnd (te::TimePosition::fromSeconds (t), true);
+                    pieces.push_back (te::Clip::Ptr (copy));
+                    changed = true;
+                }
+            }
+
+            for (auto& piece : pieces)
+            {
+                if (piece == nullptr || ! piece->isMuted())
+                    continue;
+
+                const auto ps = spanOf (*piece);
+
+                if (overlapsTake (ps.start, ps.end))
+                    continue;   // covered by the take: stays muted
+
+                ensureTransaction();
+                piece->setMuted (false);
+                changed = true;
+            }
         }
 
-        if (changed && edit != nullptr)
+        if (changed)
             commitStructural();
     }
 
@@ -25142,10 +25283,19 @@ namespace rrs
         if (captureTake)
             captureModelTakes();
 
-        // Epic 8 phase 5c (B2): the prep mutes stay only if the captured take
-        // covers the prep window; a no-take pass restores them (split stays).
-        const bool keepPrepMutes = punchPrepActive && captureTake && punchTakeCoveredWindow;
-        finishPunchPrep (keepPrepMutes);
+        // Epic 8 phase 5c (B2/R1): the prep mutes stay only if a captured take
+        // FULLY covers the prep window; a no-take pass restores them, and a
+        // partial take (stop inside the window) restores only the uncovered
+        // piece(s) inside `finishPunchPrep`.
+        bool fullCoverage = false;
+
+        if (punchPrepActive && captureTake)
+            for (const auto& take : punchPrepTakeSpans)
+                if (take.start <= punchPrepWindow.start + 1.0e-6
+                    && take.end >= punchPrepWindow.end - 1.0e-6)
+                    fullCoverage = true;
+
+        finishPunchPrep (fullCoverage);
 
         // No pending take name may survive the pass: a legacy take is never
         // captured through the model, and a stale name would otherwise suppress
@@ -25186,6 +25336,7 @@ namespace rrs
         };
 
         std::vector<NewTake> newTakes;
+        std::vector<te::Clip::Ptr> junkClips;
 
         for (auto& binding : inputTrackModel.getTracks())
         {
@@ -25229,18 +25380,32 @@ namespace rrs
                 take.startSeconds = wave->getPosition().getStart().inSeconds();
                 take.endSeconds = wave->getPosition().getEnd().inSeconds();
 
-                // Epic 8 phase 5c (B2): does a captured take cover the punch prep
-                // window? Decide whether the prep mutes stay or are restored.
-                if (punchPrepActive
-                    && take.endSeconds > punchPrepWindow.start + 1.0e-6
-                    && take.startSeconds < punchPrepWindow.end - 1.0e-6)
-                    punchTakeCoveredWindow = true;
+                // Epic 8 phase 5c (R1): a stop exactly at the punch-in makes the
+                // engine insert a ZERO-LENGTH clip at loopStart (`jlimit(punchStart
+                // + 0.5, loopEnd, endPos)` + `setStart(loopStart)`). That is junk:
+                // drop the clip from the track and record no take (the take file
+                // stays on disk; undo of the removal would need it).
+                if (take.endSeconds - take.startSeconds <= 1.0e-6)
+                {
+                    junkClips.push_back (clip);
+                    changed = true;
+                    continue;
+                }
+
+                // Epic 8 phase 5c (B2/R1): collect the take span; the prep mutes
+                // stay only when a take fully covers the prep window.
+                if (punchPrepActive)
+                    punchPrepTakeSpans.push_back ({ take.startSeconds, take.endSeconds });
 
                 inputTrackModel.addTakeRecord (binding.index, take);
                 newTakes.push_back ({ binding.index, file, take.startSeconds, take.endSeconds });
                 changed = true;
             }
         }
+
+        for (auto& junk : junkClips)
+            if (junk != nullptr)
+                junk->removeFromParent();
 
         // Duplicate takes (owner request): two ARMED tracks on one input. Tracktion
         // gives one input device ONE record target, so only the first track gets a

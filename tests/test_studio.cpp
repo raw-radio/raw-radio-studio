@@ -21415,10 +21415,12 @@ TEST_CASE ("punch plan: effective window follows the cursor (B1) and overlapping
     eff = effectivePunchWindow (5.1, window);             // exact rewind threshold
     CHECK (eff.start == doctest::Approx (2.0));
 
-    // A dead-zone cursor (refused by the Session before the prep) yields an
-    // empty window (start clamped to end) — the plan is then empty.
+    // A dead-zone cursor is refused by the Session before the prep; the pure
+    // formula still clamps inside the window: the plan would mute only the
+    // piece [4.6, 5.0] (and the window end can never be exceeded).
     eff = effectivePunchWindow (4.6, window);
     CHECK (eff.start == doctest::Approx (4.6));
+    CHECK (eff.end == doctest::Approx (5.0));
     CHECK (planPunchWindow ({ { 0, 0.0, 8.0 } }, eff, 0.001).muteClipIndices
            == std::vector<int> { 0 });   // just the piece [4.6, 5.0]
 

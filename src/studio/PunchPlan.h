@@ -225,8 +225,9 @@ namespace rrs::punch
         `[in, cursor)` would stay). `punchResolvedStart` already maps a cursor
         at/past `loopEnd + 0.1` to `loopStart - 1.0` (which clamps back to
         `window.start`); a pre-roll before `in` likewise clamps to
-        `window.start`. A dead-zone cursor (refused by the Session before this
-        is used) yields an empty window. */
+        `window.start`. A dead-zone cursor is refused by the Session before this
+        is used; the formula still keeps `in` inside `[window.start, window.end]`
+        (never past the window end). */
     inline looprange::LoopRange effectivePunchWindow (double cursor,
                                                       looprange::LoopRange window) noexcept
     {

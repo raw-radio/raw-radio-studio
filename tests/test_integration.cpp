@@ -48030,7 +48030,16 @@ TEST_CASE ("punch recording: engine refusal rolls back the pass and restores the
     CHECK (hasClip (clips, 2.0, 5.0, /*take*/ false, /*muted*/ false));
     CHECK (hasClip (clips, 5.0, 8.0, /*take*/ false, /*muted*/ false));
 
-    // One undo restores the original clip (prep + restore share one undo step).
+    // M4: the restore opens its OWN explicit "Punch in/out" transaction, so the
+    // undo stack is deterministic: undo #1 reverts the restore (the window piece
+    // is muted again), undo #2 reverts the prep split (the original clip is back).
+    REQUIRE (session.undo());
+    {
+        const auto afterRestoreUndo = session.getClips (0);
+        REQUIRE (afterRestoreUndo.size() == 3);
+        CHECK (hasClip (afterRestoreUndo, 2.0, 5.0, /*take*/ false, /*muted*/ true));
+    }
+
     REQUIRE (session.undo());
     const auto restored = session.getClips (0);
     REQUIRE (restored.size() == 1);
@@ -48163,8 +48172,8 @@ TEST_CASE ("punch auto-stop: stopping before the punch-in leaves no clip")
     CHECK (hasClip (clips, 2.0, 5.0, /*take*/ false, /*muted*/ false));
     CHECK (hasClip (clips, 5.0, 8.0, /*take*/ false, /*muted*/ false));
 
-    // Undo back to the original single clip (bounded: the prep/restore grouping
-    // depends on the JUCE undo-transaction timer).
+    // M4: deterministic undo stack — undo #1 reverts the explicit restore
+    // transaction (window piece muted again), undo #2 reverts the prep split.
     int undos = 0;
 
     while (session.canUndo() && undos < 6)
@@ -48184,7 +48193,201 @@ TEST_CASE ("punch auto-stop: stopping before the punch-in leaves no clip")
     CHECK (clips[0].startSeconds == doctest::Approx (0.0));
     CHECK (clips[0].endSeconds == doctest::Approx (8.0));
     CHECK_FALSE (clips[0].isMuted);
-    CHECK (undos >= 1);
+    CHECK (undos == 2);
+
+    rig.close();
+}
+
+// E8-5c delta review R1: a manual stop INSIDE the window (after the punch-in,
+// before the punch-out) records only `[loopStart, stopPos]`; the prep muted the
+// whole window, so the uncovered tail `[stopPos, loopEnd]` must be restored —
+// otherwise the tail stays silent until a manual undo.
+TEST_CASE ("punch auto-stop: manual stop mid-window leaves the tail audible")
+{
+    PunchProbeRig rig ("punch-autostop-mid-window");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 5.0, error));
+    REQUIRE (session.setPunchInOutEnabled (true, error));
+    session.setPositionSeconds (0.0);
+
+    REQUIRE (session.record());
+    rig.pumpSeconds (3.0);   // 0 -> 3.0: stop inside the window [2, 5]
+    CHECK (session.isRecording());
+    session.stop();
+
+    bool done = false;
+
+    for (int i = 0; i < 400; ++i)
+    {
+        edit->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        const auto& tracks = session.getInputTrackModel().getTracks();
+
+        if (! session.isRecording() && ! session.isPlaying() && ! tracks.empty()
+            && tracks[0].takes.size() >= 1)
+        {
+            done = true;
+            break;
+        }
+    }
+
+    REQUIRE (done);
+
+    const auto& take = session.getInputTrackModel().getTracks()[0].takes[0];
+    const auto clips = session.getClips (0);
+    INFO (describeClips (clips) << " take=[" << take.startSeconds << ".."
+          << take.endSeconds << "]");
+
+    // Engine clip = [punchStart 1.5 -> cut to loopStart 2.0, stop 3.0] = [2, 3].
+    CHECK (take.startSeconds == doctest::Approx (2.0).epsilon (0.02));
+    CHECK (take.endSeconds == doctest::Approx (3.0).epsilon (0.02));
+
+    // R1: the old window piece [2, 5] is split at the take end (3.0): the covered
+    // [2, 3] stays muted (replaced by the take — no old+new duplicate) and the
+    // uncovered tail [3, 5] is un-muted (audible, not a silent hole).
+    REQUIRE (clips.size() == 5);
+    CHECK (hasClip (clips, 0.0, 2.0, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (clips, 2.0, 3.0, /*take*/ false, /*muted*/ true));
+    CHECK (hasClip (clips, 3.0, 5.0, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (clips, 5.0, 8.0, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (clips, 2.0, 3.0, /*take*/ true, /*muted*/ false, /*offset*/ 0.5));
+
+    // Exactly ONE audible clip covers [2, 3] (the take; the old piece is muted).
+    int audibleInTake = 0;
+
+    for (const auto& clip : clips)
+        if (clip.startSeconds < 3.0 - 0.01 && clip.endSeconds > 2.0 + 0.01 && ! clip.isMuted)
+            ++audibleInTake;
+
+    CHECK (audibleInTake == 1);
+
+    // Offline export: audio in the take [2, 3] AND in the restored tail [3, 4]
+    // (the tail would be digital silence if it stayed muted).
+    {
+        const auto wavFile = rig.dir.getChildFile ("mid-window-export.wav");
+        wavFile.deleteFile();
+        std::atomic<bool> finished { false };
+        bool succeeded = false;
+        juce::String renderError;
+
+        auto handle = WavExport::start (*edit, wavFile,
+                                        [&] (bool success, juce::File, juce::String message)
+                                        {
+                                            succeeded = success;
+                                            renderError = message;
+                                            finished = true;
+                                        });
+        REQUIRE (handle != nullptr);
+
+        for (int i = 0; i < 400 && ! finished.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+
+        REQUIRE (finished.load());
+        INFO ("render error: " << renderError);
+        REQUIRE (succeeded);
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (wavFile), true));
+        REQUIRE (reader != nullptr);
+
+        auto peakBetween = [&reader] (double from, double to)
+        {
+            const auto startSample = (int) std::lround (from * reader->sampleRate);
+            const auto count = (int) std::lround ((to - from) * reader->sampleRate);
+            juce::AudioBuffer<float> buf (1, count);
+            reader->read (&buf, 0, count, startSample, true, true);
+            return buf.getMagnitude (0, 0, count);
+        };
+
+        const auto peakTake = peakBetween (2.0, 3.0);
+        const auto peakTail = peakBetween (3.0, 4.0);
+        INFO ("export peaks: take=" << peakTake << " tail=" << peakTail);
+        CHECK (peakTake > 0.05f);
+        CHECK (peakTail > 0.05f);
+    }
+
+    // Undo back to the original single clip (bounded).
+    int undos = 0;
+
+    while (session.canUndo() && undos < 10)
+    {
+        const auto current = session.getClips (0);
+
+        if (current.size() == 1 && std::abs (current[0].startSeconds) < 0.01
+            && std::abs (current[0].endSeconds - 8.0) < 0.01 && ! current[0].isMuted)
+            break;
+
+        REQUIRE (session.undo());
+        ++undos;
+    }
+
+    const auto restored = session.getClips (0);
+    REQUIRE (restored.size() == 1);
+    CHECK (restored[0].startSeconds == doctest::Approx (0.0));
+    CHECK (restored[0].endSeconds == doctest::Approx (8.0));
+    CHECK_FALSE (restored[0].isMuted);
+    CHECK (undos >= 2);
+
+    rig.close();
+}
+
+// E8-5c delta review R1: a stop right at the punch-in (punchStart = loopStart
+// - 0.5) makes the engine insert a ZERO-LENGTH clip at loopStart. That clip is
+// junk (dropped, no take recorded) and the prep mutes are restored — no muted
+// window and no zero-length clip left behind.
+TEST_CASE ("punch auto-stop: stopping exactly at the punch-in leaves no muted window or zero clip")
+{
+    PunchProbeRig rig ("punch-autostop-at-punch-in");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 5.0, error));
+    REQUIRE (session.setPunchInOutEnabled (true, error));
+    session.setPositionSeconds (0.0);
+
+    REQUIRE (session.record());
+    rig.pumpSeconds (1.6);   // 1.5 = punch-in (loopStart - 0.5); 1.6 is just past it
+    CHECK (session.isRecording());
+    session.stop();
+
+    for (int i = 0; i < 400; ++i)
+    {
+        edit->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (! session.isModelTakeActive() && ! session.isRecordPassActive()
+            && ! session.isMonitorGateActive())
+            break;
+    }
+
+    CHECK_FALSE (session.isRecording());
+    CHECK_FALSE (session.isPlaying());
+    CHECK (session.getInputTrackModel().getTracks()[0].takes.empty());
+
+    const auto clips = session.getClips (0);
+    INFO (describeClips (clips));
+
+    // The whole window is audible again; the zero-length take clip is gone.
+    REQUIRE (clips.size() == 3);
+    CHECK (hasClip (clips, 0.0, 2.0, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (clips, 2.0, 5.0, /*take*/ false, /*muted*/ false));
+    CHECK (hasClip (clips, 5.0, 8.0, /*take*/ false, /*muted*/ false));
+
+    for (const auto& clip : clips)
+    {
+        CHECK (clip.lengthSeconds > 0.1);
+        CHECK_FALSE (clip.isMuted);
+    }
 
     rig.close();
 }
