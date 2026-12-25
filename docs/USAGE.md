@@ -1036,6 +1036,34 @@ the strip keeps its old behaviour). **While loop playback is on, recording is re
 recording is deferred (decision A); the loop range itself does not affect `WavExport` (render
 with loop on matches loop-off).
 
+**Punch in/out (Epic 8 phase 5c, delivered `e7781fd`).** Punch records **only the loop range**
+(the same range, at least **1.0 s**): right-click the loop band → **Arm punch in/out** (item
+disabled while the window is shorter than 1 s) / **Disarm punch in/out**; while armed, the loop
+toggle in that menu is disabled, the band shows the active-strength fill with a **`brand::error`
+1 px frame and end posts**, the caption **`PUNCH`** (7 px mono, when the band is ≥ 32 px wide)
+and a tooltip; clicking the band body while armed reports an error on the status line (there is
+no transport-row button or hotkey yet). Recording from a cursor **before** the window writes
+only the window — the material before/after stays audible; a **partial punch** from a cursor
+inside the window writes `[cursor, out]`. On reaching the window end the transport
+**auto-stops** (a full stop; playback does not continue at punch-out — a follow-up). Before
+rolling, the armed tracks' clips are split at the window edges and the window piece muted in
+**one undo step** ("Punch in/out"); if the take does not fully cover the window (early stop,
+manual stop inside the window, an engine refusal), the uncovered parts are un-muted again; a
+zero-length take is dropped. A cursor in the engine dead zone (`≥ loop-end − 0.5 s`) is refused
+(`Move the cursor before the punch-out.`, RU «Переместите курсор раньше точки выхода
+punch-out.»); `≥ loop-end + 0.1 s` rewinds to `loop-start − 1.0 s`. Refusals: a concert
+recording session (`Punch in/out is not available in a concert recording session.`, RU
+«Punch in/out недоступен в концертной сессии записи.»), legacy/MIDI armed tracks (`Punch in/out
+is only available for audio input tracks (not MIDI/legacy).`, RU «Punch in/out доступен только
+для аудиодорожек входа (не MIDI/legacy).»), a window `< 1 s` (`The punch range must be at least
+1 second long.`, RU «Диапазон punch in/out должен быть не короче 1 секунды.»), no range
+(`Set a punch range first.`, RU «Сначала задайте диапазон punch in/out.»); turning loop
+playback on while punch is armed is refused (`Disarm punch in/out before turning loop playback
+on.`, RU «Сначала снимите punch in/out, чтобы включить воспроизведение по кругу.»), arming
+punch turns loop playback off; **Clear loop range** disarms punch too, and reopening a session
+resets the armed flag while the loop points stay. Prep mutes and the punch flag: the prep split
++mute is one undo step, the flag is not undo. `WavExport` ignores the punch flag.
+
 **Time pan.** The time axis moves **without changing the zoom** like this:
 
 - **`Shift+wheel`** — one notch is a visible slice of the window, not a sub-pixel nudge — and the

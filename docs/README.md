@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.43.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.44.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -48,7 +48,7 @@ licensing/corresponding-source section).
 - [`EPIC7_GAPS.md`](EPIC7_GAPS.md) — Epic 7 hardening / hardware acceptance; the
   ASan-before-release gate and the integration-suite flake.
 - [`EPIC8_GAPS.md`](EPIC8_GAPS.md) — Epic 8 (Arrangement UX) phase plan and live
-  status; **phase 5b sync (2026-12-25)**: phases 1a/1b/2 delivered (2: `3c710cc`, `a0b4dfd`,
+  status; **phase 5c sync (2026-12-25)**: phases 1a/1b/2 delivered (2: `3c710cc`, `a0b4dfd`,
   `d0359a4`), input routing & recording semantics delivered (`871e6c1`…`f1a3180`, `a0b4dfd`,
   `d0359a4`; deferred shared-span trim/engine-switch), **phase 3 (3a/3b) delivered in code**
   (3a merge `678374a` — `ab6ed79` + fix `05aaa7b`, 28 px status strip LAT/XRUN/CPU + compact
@@ -74,10 +74,22 @@ licensing/corresponding-source section).
   + right-click menu; labels `y+9`; `record()` guard while looping (`Engine_RecordWhileLooping`
   EN/RU), 1 engine + 8 `Timeline_Loop*` keys; review round 1 `changes requested` (M1 rollback
   tests, M2 marker/band priority) → `831676a` → delta `approve`; ASan on `831676a` 12/12
-  `553.41 s`, unit 310 / 276 895; manual `[5]` pending), **loop-record deferred**
-  (decision A: TE 3.5.0 gives 1 clip + hidden `_take_`/dupes/`<Deleted>`), remaining phase 5:
-  5c punch UI (`recordingPunchInOut`, `looping=false` on punch, split old clips + mute window,
-  refusals concert/legacy), 5d docs/acceptance/final dmg; plans E8-5.x; defaults: XRUN
+  `553.41 s`, unit 310 / 276 895; manual `[5]` pending), **phase 5c delivered** (merge `e7781fd`:
+  `feat/e8-5c-punch` from `main` `415d04f`: `b02a3f0` (probe E8-5c.0) + `9cf3210` + `6a4c58e` +
+  `cf3b768` + `6b0f693`; 10 files, +4401/−17; new `src/studio/PunchPlan.h`; pure punch plan
+  (min window 1.0 s, dead zone 0.5 s, rewind 1.0 s/threshold 0.1 s, eps 1e-6, effective window,
+  split/mute plan, cursor zones, menu state/label rect), `Session` punch API (`Edit::recordingPunchInOut`
+  flag, mutual exclusion with looping, guards, open reset), `record()` punch guards
+  (range/short window/dead zone/concert/legacy-MIDI refused), prep split+mute in one undo
+  "Punch in/out" with auto-restore on incomplete coverage, full auto-stop at punch-out (10 Hz),
+  loop-band menu Arm/Disarm + `brand::error` frame/`PUNCH` 7 px + tooltip, 7 engine + 5
+  `Timeline_Loop*` keys EN/RU; review round 1 `changes requested` (B1–B4) → `cf3b768` → delta #1
+  `changes requested` (R1, M1–M6) → `6b0f693` → delta #2 `approve` (N1–N6 follow-ups); ASan on
+  `6b0f693` 12/12 `602.32 s`, unit 316 / 278 897, integration 481, targeted 51/51; manual `[5]`
+  pending; **reinstall required**), **loop-record deferred**
+  (decision A: TE 3.5.0 gives 1 clip + hidden `_take_`/dupes/`<Deleted>`), phase 5 (5a/5b/5c)
+  code complete, remaining phase 5: 5d docs/manual `[5]`/final acceptance/optional final dmg;
+  plans E8-5.x; defaults: XRUN
   `--/unavailable`, compact status-line meter + `MeterPanel` pairs, loop gesture only in 6 px
   band, loop/punch model-driven only, **no per-phase dmg**. Manual checklist —
   [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md). UX status block —
@@ -259,7 +271,7 @@ licensing/corresponding-source section).
   [`../mentor/opencode/`](../mentor/opencode/) (skill/agent/README, v2 layout, read-only
   permissions) and [`../mentor/acceptance/`](../mentor/acceptance/) (5 cases, sample context,
   verifier tests).
-- [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) — **Epic 8 manual acceptance checklist (phase 5b
+- [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) — **Epic 8 manual acceptance checklist (phase 5c
   sync, 2026-12-25; section statuses filled, manual runs pending)**: `[1a]` sidebar/lane heights/
   scroll, `[1b]` in-lane controls, `[2]` clip waveforms (`3c710cc`/`a0b4dfd`/`d0359a4`), `[input]`
   input routing & recording semantics (`871e6c1`…`f1a3180`), `[3]` runtime diagnostics — **3a/3b
@@ -273,7 +285,14 @@ licensing/corresponding-source section).
   record-while-looping guard; fix `831676a`; delta review `approve`; manual checks: band visual/
   handles/idle-active-indicator, resize/move/Alt, create, click-toggle, right-click menu,
   markers in strip, scrub/Shift/zoom/snap intact, short range, record refusal while looping +
-  RU), **5c punch pending**, loop-record deferred (decision A); per-phase dmg — no.
+  RU), **5c delivered** (`e7781fd`: punch-in/out — pure punch plan, Session punch API, prep
+  split+mute in one undo "Punch in/out" + auto-restore, full auto-stop at punch-out, band menu
+  Arm/Disarm + `brand::error` frame/`PUNCH` 7 px + tooltip, concert/legacy refusals; fixes
+  `cf3b768`/`6b0f693`; delta #2 `approve`; manual checks: arm/disarm, PUNCH indication, partial
+  punch, auto-stop, dead-zone/rewind, stop before punch-in and mid-window, count-in, 2 armed
+  tracks, overlapping clips, undo/redo prep, refusals, reopen, EN/RU), **5d pending**
+  (docs/manual `[5]`/final acceptance/optional final dmg); loop-record deferred (decision A);
+  per-phase dmg — no.
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
   `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
   `Ab_*` EN/RU keys with layout budgets, manual checks (§9).
@@ -309,12 +328,13 @@ licensing/corresponding-source section).
   (planned/in progress: Open without starting the take, faders 0.1 dB wheel/fine drag, mono VU
   bars, stereo-width via an external plugin once P5 lands);
   [`HANDOFF_NEXT_SESSION.md`](HANDOFF_NEXT_SESSION.md) — compact handoff + orchestrator starter
-  prompt for a new session (updated 2026-12-25: Epic 8 phase 5b delivered `cc9cc0c`
-  (`feat/e8-5b-loop-band` from `main` `2ebc069`: `2d86720` + fix `831676a`; `TimelineLoopBand.h`,
-  loop band in ruler + gestures, `record()` guard while looping; delta review `approve`); 5a
-  delta review `approve`; manual `[5]`/`[4]`/`[3]` pending; new dmg `c167ee3d…`/`d0d09ea9…`
-  installed (does not contain E8-3/E8-4/E8-5/R7); P5-1 on-site, P5-2 repo `543f279`, R audit,
-  R7 delivered; queue Epic 8 phase 5c punch → 5d docs/acceptance/final dmg); C1/C2 checklist —
+  prompt for a new session (updated 2026-12-25: Epic 8 phase 5c delivered `e7781fd`
+  (`feat/e8-5c-punch` from `main` `415d04f`: `b02a3f0` + `9cf3210` + `6a4c58e` + `cf3b768` +
+  `6b0f693`; `PunchPlan.h`, Session punch API, prep split+mute in one undo, full auto-stop,
+  band menu Arm/Disarm + `PUNCH`; delta #2 `approve`); phase 5 code complete; reinstall required
+  (installed build does not contain E8-3/E8-4/E8-5/R7); manual `[5]`/`[4]`/`[3]` pending; P5-1
+  on-site, P5-2 repo `543f279`, R audit, R7 delivered; queue Epic 8 phase 5d docs/manual
+  `[5]`/final acceptance/optional final dmg); C1/C2 checklist —
   [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
   mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`

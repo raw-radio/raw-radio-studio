@@ -4,7 +4,7 @@
 > **согласованы владельцем**; этот документ переводит их в точные размеры, цвета и состояния,
 > реализуемые **средствами самого JUCE** (`paint()`, примитивы) без новых зависимостей и ассетов.
 >
-> **Статус фаз (фаза 5b sync, 2026-12-25):** **1a — delivered**; **1b — delivered**; **2 (волна) —
+> **Статус фаз (фаза 5c sync, 2026-12-25):** **1a — delivered**; **1b — delivered**; **2 (волна) —
 > delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`); **input routing & recording semantics — delivered**
 > (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`; делегированы shared-span trim/engine-switch);
 > **4 — code complete** (merge `e82514c`: `feat/e8-4-timeline` от `7cc1c11`: `0c521f6`; E8-4.1
@@ -20,15 +20,20 @@
 > (merge `cc9cc0c`: `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`;
 > 11 файлов, +2038/−54; новый `src/ui/TimelineLoopBand.h`; loop band в ruler + жесты +
 > record-while-looping guard; ревью 1-й раунд `changes requested` (M1 rollback-тесты, M2
-> маркер/band-приоритет) → `831676a` → дельта `approve`); **5c punch — pending**;
-> **loop-record отложен (decision A)**; loop/punch только model-driven, concert/legacy — отказ.
+> маркер/band-приоритет) → `831676a` → дельта `approve`); **5c punch-in/out — delivered**
+> (merge `e7781fd`: `feat/e8-5c-punch` от `main` `415d04f`: `b02a3f0` + `9cf3210` + `6a4c58e` +
+> `cf3b768` + `6b0f693`; 10 файлов, +4401/−17; новый `src/studio/PunchPlan.h`; ревью 1-й раунд
+> `changes requested` → `cf3b768` → дельта #1 `changes requested` → `6b0f693` → дельта #2
+> `approve`; отклонения от §7 — в заметке к §7 ниже); **5d — docs/manual `[5]`/финальная
+> приёмка/опц. финальный dmg — next**; **loop-record отложен (decision A)**; loop/punch только
+> model-driven, concert/legacy — отказ.
 > Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md`,
 > чек-лист — [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (статусы разделов заполнены, ручные
 > прогоны pending).
 >
 > **Скоуп документа:** экран аранжировки `raw-radio-studio` (десктоп, JUCE 9.0.3 + Tracktion 3.5.0, C++20).
 > Фазы: 1a (сайдбар / высоты дорожек / скролл) · 1b (контролы в дорожке) · 2 (волна) ·
-> 3 (статус-строка) · 4 (таймлайн/зум) · 5 (loop-диапазон / loop band / punch — 5a/5b delivered, 5c pending).
+> 3 (статус-строка) · 4 (таймлайн/зум) · 5 (loop-диапазон / loop band / punch — 5a/5b/5c delivered, 5d next).
 
 ---
 
@@ -762,7 +767,7 @@ L/R пара (в строке):        Mono (1 канал):
 
 ## 7. Таймлайн (фаза 4)
 
-> **Статус (фаза 5b sync, 2026-12-25): фаза 4 — code complete** — merge `e82514c` (`feat/e8-4-timeline` от
+> **Статус (фаза 5c sync, 2026-12-25): фаза 4 — code complete** — merge `e82514c` (`feat/e8-4-timeline` от
 > `7cc1c11`: `0c521f6`; E8-4.1 follow gate, E8-4.2a/b seconds-grid snap, E8-4.3 ruler controls;
 > база R3-5 `d91b3b2`). Ручная приёмка `[4]` pending. **Фаза 5a — model/playback core delivered**
 > (merge `116a4dd`: `feat/e8-5a-loop-core` от `7b58035`: `0bdd55c` + фикс `6d69c9c`;
@@ -770,8 +775,12 @@ L/R пара (в строке):        Mono (1 канал):
 > `approve`); **фаза 5b — loop band/жесты в ruler + record-while-looping guard delivered**
 > (merge `cc9cc0c`: `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`;
 > `src/ui/TimelineLoopBand.h`; ревью 1-й раунд `changes requested` → `831676a` → дельта
-> `approve`); **punch UI (5c) pending**; loop-record отложен (decision A). Спека ниже описывает намерение; **фактические
-> отклонения реализации (зафиксированы в `EPIC8_GAPS.md`, фаза 4 и 5b):**
+> `approve`); **фаза 5c — punch-in/out delivered** (merge `e7781fd`: `feat/e8-5c-punch` от
+> `main` `415d04f`: `b02a3f0` + `9cf3210` + `6a4c58e` + `cf3b768` + `6b0f693`; 10 файлов,
+> +4401/−17; `src/studio/PunchPlan.h`; ревью 1-й раунд `changes requested` → `cf3b768` →
+> дельта #1 `changes requested` → `6b0f693` → дельта #2 `approve`); **5d — docs/manual `[5]`/
+> финальная приёмка/опц. финальный dmg — next**; loop-record отложен (decision A). Спека ниже описывает намерение; **фактические
+> отклонения реализации (зафиксированы в `EPIC8_GAPS.md`, фаза 4, 5b и 5c):**
 >
 > - **Диапазон зума:** кламп **4–400 px/s не вводился** — сохранена span-модель R3
 >   (`originSeconds`/`spanSeconds`): min span **1 с** (≈ 1000 px/s), max span
@@ -796,6 +805,14 @@ L/R пара (в строке):        Mono (1 канал):
 >   короткий диапазон (**< 16 px**) — split без toggle; горизонтальная hit-зона handle **±8 px**
 >   от края; `Esc` отменяет незавершённую press-операцию **без отката** уже применённых live-
 >   изменений диапазона.
+> - **Punch in/out (5c):** пункт в **ПКМ-меню band** (`Arm punch in/out` / `Disarm punch in/out`,
+>   disabled если окно < 1 с; loop toggle disabled при armed punch); индикация armed punch —
+>   заливка как active + рамка и торцы **`brand::error` 1 px** + подпись **`PUNCH` (7 px mono,
+>   min ширина 32 px)** + tooltip; клик по телу band при armed → ошибка в `onLoopStatus`;
+>   кнопки в transport-row и хоткея нет (follow-up); авто-стоп на punch-out — полный
+>   `Session::stop()` (транспорт останавливается), тихий, eps 1e-6; min окно **1.0 с**
+>   (`setLoopRange` при armed punch допускает < 1 с — отказ на `record()`/меню); legacy/MIDI и
+>   concert RECORDING — отказ.
 
 Расширение `Timeline` (сейчас фиксированный full-session, без зума) до зум-линейки с
 loop-диапазоном и snap-сеткой.
