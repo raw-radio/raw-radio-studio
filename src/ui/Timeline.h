@@ -96,16 +96,17 @@ namespace rrs
         void setWindow (rrs::timeline_view::Window window);
 
         /** The markers/regions to draw (cm import). MainComponent rebuilds this only
-            when the session changes (never per frame) — the ruler itself does no
-            session I/O on the paint path. */
+            when the session changes (never per frame) — the marker spans are cached
+            here; the ruler paints them together with the live session state
+            (position, selection, loop range) read on the message thread. */
         void setMarkers (std::vector<rrs::markers::MarkerSpan> markersToDraw);
 
     private:
         void seekFromX (int x);
 
         /** How far the pointer must travel before a press on a marker becomes a drag
-            (owner rule: a click that stays put is still a seek). */
-        static constexpr int dragThresholdPx = 3;
+            (owner rule: a click that stays put is still a seek). The loop band uses
+            the same threshold (`loopband::dragThresholdPx`). */
 
         /** The marker gesture in flight. `hit` is the pure `markers::hitTest` result,
             remembered with the geometry the press STARTED from (the session moves the
@@ -151,8 +152,10 @@ namespace rrs
         void showLoopBandMenu (juce::Point<int> screenPosition);
         void reportLoopError (const juce::String& error);
         void reportLoopStatus (const juce::String& message);
-        /** Cursor/tooltip for a hovered band position (false when not in the strip). */
-        bool updateLoopBandHover (juce::Point<int> position);
+        /** Cursor/tooltip for a hovered band/handle position (false when the
+            pointer is not claimed by the loop band). `markerHit` mirrors the
+            gesture priority: a marker wins over the band body/create/toggle. */
+        bool updateLoopBandHover (juce::Point<int> position, bool markerHit);
 
         /** Remembers `hit` for the press (only a marker with a real engine ID is
             draggable, so a stale/anonymous span still behaves like empty ruler). */

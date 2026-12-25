@@ -189,14 +189,19 @@ namespace rrs
 
         const bool looping = session.isLoopEnabled();
         const bool hasRange = session.hasLoopRange();
+        const auto menuState = rrs::loopband::loopMenuState (hasRange, looping);
+
+        // Nothing to toggle or clear: do not show an empty menu.
+        if (! menuState.visible)
+            return;
 
         juce::PopupMenu menu;
         menu.addSectionHeader (tr (TextKey::Timeline_LoopMenuHeader));
         menu.addItem (1, tr (looping ? TextKey::Timeline_LoopMenuDisable
                                      : TextKey::Timeline_LoopMenuEnable),
-                      hasRange);
+                      menuState.toggleEnabled);
         menu.addSeparator();
-        menu.addItem (2, tr (TextKey::Timeline_LoopMenuClear), hasRange || looping);
+        menu.addItem (2, tr (TextKey::Timeline_LoopMenuClear), menuState.clearEnabled);
 
         juce::Component::SafePointer<Timeline> safe (this);
 
@@ -239,45 +244,51 @@ namespace rrs
             });
     }
 
-    bool Timeline::updateLoopBandHover (juce::Point<int> position)
+    bool Timeline::updateLoopBandHover (juce::Point<int> position, bool markerHit)
     {
+        if (! isEnabled() || session.getEdit() == nullptr)
+            return false;
+
         const auto bounds = getLocalBounds();
 
-        if (! isEnabled() || session.getEdit() == nullptr
-            || ! rrs::loopband::inBandRow (bounds, position))
+        rrs::loopband::GestureContext context;
+        context.position = position;
+        context.bounds = bounds;
+        context.window = window;
+        context.range = session.getLoopRange();
+        context.enabled = isEnabled();
+        context.hasEdit = session.getEdit() != nullptr;
+        context.hasLoopRange = session.hasLoopRange();
+        context.markerHit = markerHit;
+
+        const auto owner = rrs::loopband::resolveGesture (context);
+
+        if (! rrs::loopband::isBandOwner (owner))
             return false;
 
         setTooltip (tr (TextKey::Timeline_LoopBandTooltip));
 
-        if (! session.hasLoopRange())
+        switch (owner)
         {
-            setMouseCursor (juce::MouseCursor::CrosshairCursor);
-            return true;
-        }
-
-        const auto geometry = rrs::loopband::layout (session.getLoopRange(), window, bounds);
-
-        if (geometry.visible)
-        {
-            const auto x = position.x;
-            const auto dxStart = std::abs (x - geometry.startX);
-            const auto dxEnd = std::abs (x - geometry.endX);
-
-            if (dxStart <= rrs::loopband::handleHitHalfWidth
-                || dxEnd <= rrs::loopband::handleHitHalfWidth)
-            {
+            case rrs::loopband::Owner::bandResizeStart:
+            case rrs::loopband::Owner::bandResizeEnd:
                 setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-                return true;
-            }
+                break;
 
-            if (x > geometry.startX && x < geometry.endX)
-            {
+            case rrs::loopband::Owner::bandMove:
+                setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+                break;
+
+            case rrs::loopband::Owner::bandToggle:
                 setMouseCursor (juce::MouseCursor::PointingHandCursor);
-                return true;
-            }
+                break;
+
+            case rrs::loopband::Owner::bandCreate:
+            default:
+                setMouseCursor (juce::MouseCursor::CrosshairCursor);
+                break;
         }
 
-        setMouseCursor (juce::MouseCursor::CrosshairCursor);
         return true;
     }
 
@@ -610,7 +621,8 @@ namespace rrs
 
             if (! markerPress.dragging)
             {
-                if (std::abs (e.getPosition().x - markerPress.downX) < dragThresholdPx)
+                if (std::abs (e.getPosition().x - markerPress.downX)
+                    < rrs::loopband::dragThresholdPx)
                     return;   // still a click: nothing was written, nothing moved
 
                 // One transaction for the gesture; a refusal (the marker vanished
@@ -703,18 +715,26 @@ namespace rrs
             return;
         }
 
-        // Epic 8 phase 5b: the loop band owns its own cursor/tooltip inside the
-        // 6 px strip (above the marker hover below it).
-        if (updateLoopBandHover (e.getPosition()))
+        // Compute the marker hit first so hover follows the same priority as
+        // mouseDown (loop handle > marker > band body/create/toggle > scrub).
+        rrs::markers::Hit markerHit {};
+
+        if (isEnabled() && session.getEdit() != nullptr)
+            markerHit = rrs::markers::hitTest (markers, window, getLocalBounds(),
+                                               e.getPosition().x);
+
+        const bool markerDraggable = markerHit.isMarker()
+                                     && juce::isPositiveAndBelow (markerHit.index, (int) markers.size())
+                                     && markers[(size_t) markerHit.index].markerId > 0;
+
+        // Epic 8 phase 5b: the loop band owns its own cursor/tooltip (handles
+        // win over markers; a marker wins over the band body/toggle/create).
+        if (updateLoopBandHover (e.getPosition(), markerDraggable))
             return;
 
         setTooltip (tr (TextKey::Timeline_Tooltip));
 
-        auto kind = rrs::markers::Hit::Kind::none;
-
-        if (session.getEdit() != nullptr)
-            kind = rrs::markers::hitTest (markers, window, getLocalBounds(),
-                                          e.getPosition().x).kind;
+        const auto kind = markerHit.kind;
 
         switch (kind)
         {
@@ -839,6 +859,38 @@ namespace rrs
             }
         }
 
+        // Epic 8 phase 5b: the loop band in the ruler's top 6 px strip (2 px
+        // inset). Drawn only when the session has a usable range; painted BEFORE
+        // the markers so marker flags/lines stay visible on top of the band.
+        // The active loop-playback indicator is the stronger fill plus the
+        // solid accent bar along the bottom of the band (UX §7.4).
+        if (session.hasLoopRange())
+        {
+            const auto geometry = rrs::loopband::layout (session.getLoopRange(), window, bounds);
+
+            if (geometry.visible)
+            {
+                const bool active = session.isLoopEnabled();
+
+                g.setColour (brand::accent.withAlpha (active ? rrs::loopband::activeFillAlpha
+                                                             : rrs::loopband::fillAlpha));
+                g.fillRect (geometry.band);
+
+                if (active)
+                {
+                    g.setColour (brand::accent);
+                    g.fillRect (juce::Rectangle<int> (
+                        geometry.band.getX(),
+                        geometry.band.getBottom() - rrs::loopband::activeBarHeight,
+                        geometry.band.getWidth(), rrs::loopband::activeBarHeight));
+                }
+
+                g.setColour (brand::accent);
+                g.fillPath (rrs::loopband::handleTriangle (geometry.startHandle));
+                g.fillPath (rrs::loopband::handleTriangle (geometry.endHandle));
+            }
+        }
+
         // Markers / regions (cm import). Regions paint a translucent band with their
         // name, point markers get a small flag; both use the SAME window and x map as
         // the clips. Labels are pre-cut to their slot (`placeMarkers`), so they never
@@ -930,37 +982,6 @@ namespace rrs
             g.setColour (brand::remote);
             g.drawText (placement.label, labelRect.reduced (2, 0),
                         juce::Justification::centredLeft, true);
-        }
-
-        // Epic 8 phase 5b: the loop band in the ruler's top 6 px strip (2 px
-        // inset). Drawn only when the session has a usable range; the active
-        // loop-playback indicator is the stronger fill plus the solid accent
-        // bar along the bottom of the band (UX §7.4 "Loop активен").
-        if (session.hasLoopRange())
-        {
-            const auto geometry = rrs::loopband::layout (session.getLoopRange(), window, bounds);
-
-            if (geometry.visible)
-            {
-                const bool active = session.isLoopEnabled();
-
-                g.setColour (brand::accent.withAlpha (active ? rrs::loopband::activeFillAlpha
-                                                             : rrs::loopband::fillAlpha));
-                g.fillRect (geometry.band);
-
-                if (active)
-                {
-                    g.setColour (brand::accent);
-                    g.fillRect (juce::Rectangle<int> (
-                        geometry.band.getX(),
-                        geometry.band.getBottom() - rrs::loopband::activeBarHeight,
-                        geometry.band.getWidth(), rrs::loopband::activeBarHeight));
-                }
-
-                g.setColour (brand::accent);
-                g.fillPath (rrs::loopband::handleTriangle (geometry.startHandle));
-                g.fillPath (rrs::loopband::handleTriangle (geometry.endHandle));
-            }
         }
 
         // Playhead: a full-height line with a small triangular head so it reads

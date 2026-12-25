@@ -10250,6 +10250,12 @@ namespace rrs
 
         // Same order and wording as Tracktion's `TransportControl::performRecord`:
         // the loop length is checked before the loop/punch conflict.
+        //
+        // NOTE (E8-5b): with `Session::record()` refusing while loop playback is
+        // active (decision A: loop recording deferred), these looping branches are
+        // no longer reachable through `record()`; they are kept as a defensive,
+        // engine-faithful diagnostic mirror (so `describeEngineRecordRefusal()`
+        // still reports what Tracktion itself would refuse for a given state).
         if ((bool) transport.looping)
         {
             if (transport.getLoopRange().getLength().inSeconds() < 2.0)

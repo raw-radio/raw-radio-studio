@@ -20928,15 +20928,52 @@ TEST_CASE ("loop band: gesture priority (band vs scrub / Shift / marker / contro
     context = makeContext ({ geometry.startX - handleHitHalfWidth - 1, bandY });
     CHECK (resolveGesture (context) == Owner::bandCreate);
 
-    // A short range with overlapping grab zones picks the nearer edge.
+    // A short range (< 2 * handle hit half-width) splits the combined handle
+    // zone at its midpoint: left = resize start, right = resize end, no toggle.
     const looprange::LoopRange tiny { 6.0, 6.2 };
     const auto tinyGeometry = layout (tiny, window, bounds);
     REQUIRE (tinyGeometry.visible);
+    CHECK (tinyGeometry.endX - tinyGeometry.startX < 2 * handleHitHalfWidth);
     auto tinyContext = makeContext ({ tinyGeometry.startX + 1, bandY });
     tinyContext.range = tiny;
     CHECK (resolveGesture (tinyContext) == Owner::bandResizeStart);
     tinyContext.position.x = tinyGeometry.endX - 1;
     CHECK (resolveGesture (tinyContext) == Owner::bandResizeEnd);
+    tinyContext.position.x = (tinyGeometry.startX + tinyGeometry.endX) / 2;
+    CHECK (resolveGesture (tinyContext) == Owner::bandResizeStart);
+    tinyContext.position.x = (tinyGeometry.startX + tinyGeometry.endX) / 2 + 1;
+    CHECK (resolveGesture (tinyContext) == Owner::bandResizeEnd);
+    tinyContext.position.x = tinyGeometry.endX;
+    CHECK (resolveGesture (tinyContext) == Owner::bandResizeEnd);
+    // Handle rows (y 1..8) are valid for the split too.
+    tinyContext.position = { tinyGeometry.startX, 1 };
+    CHECK (resolveGesture (tinyContext) == Owner::bandResizeStart);
+    tinyContext.position = { tinyGeometry.endX, 8 };
+    CHECK (resolveGesture (tinyContext) == Owner::bandResizeEnd);
+    // No toggle anywhere on a short range: only resize / Alt-move.
+    tinyContext.position = { tinyGeometry.startX + 1, bandY };
+    tinyContext.altDown = true;
+    CHECK (resolveGesture (tinyContext) == Owner::bandMove);
+    tinyContext.altDown = false;
+    // Outside the combined zone is empty strip -> create.
+    tinyContext.position = { tinyGeometry.endX + handleHitHalfWidth + 4, bandY };
+    CHECK (resolveGesture (tinyContext) == Owner::bandCreate);
+
+    // Handle hit rows cover the 8x8 visual triangle (y 1..8), not only the 6 px
+    // strip: 1 px above/below the strip still resizes when ON the handle, but
+    // never creates/toggles away from the handle.
+    context = makeContext ({ geometry.startX, 1 });
+    CHECK (resolveGesture (context) == Owner::bandResizeStart);
+    context = makeContext ({ geometry.startX, 8 });
+    CHECK (resolveGesture (context) == Owner::bandResizeStart);
+    context = makeContext ({ geometry.endX, 1 });
+    CHECK (resolveGesture (context) == Owner::bandResizeEnd);
+    context = makeContext ({ geometry.endX, 8 });
+    CHECK (resolveGesture (context) == Owner::bandResizeEnd);
+    context = makeContext ({ geometry.startX, 0 });
+    CHECK (resolveGesture (context) == Owner::scrub);
+    context = makeContext ({ geometry.startX, 9 });
+    CHECK (resolveGesture (context) == Owner::scrub);
 
     // Empty strip (outside the range) creates; with no range the whole strip creates.
     context = makeContext ({ geometry.endX + 40, bandY });
@@ -20952,7 +20989,8 @@ TEST_CASE ("loop band: gesture priority (band vs scrub / Shift / marker / contro
     CHECK (resolveGesture (context) == Owner::scrub);
     context.altDown = false;
 
-    // Gestures never leave the 6 px strip: 1 px above / below is not the band.
+    // Gestures on the band body stay in the 6 px strip: 1 px above / below is
+    // not the band (unless it is a handle row — covered above).
     context = makeContext ({ 300, 1 });
     CHECK (resolveGesture (context) == Owner::scrub);
     context = makeContext ({ 300, 8 });
@@ -20962,14 +21000,43 @@ TEST_CASE ("loop band: gesture priority (band vs scrub / Shift / marker / contro
     context = makeContext ({ 300, bandY });
     context.shiftDown = true;
     CHECK (resolveGesture (context) == Owner::selection);
+    context.shiftDown = false;
 
-    // Band wins over a marker flag inside the strip; below it the marker wins.
-    context = makeContext ({ 100, bandY });
+    // A marker flag wins over the band BODY/create/toggle inside the strip;
+    // the loop HANDLE zones still win over the marker; outside the strip the
+    // marker is unchanged.
+    context = makeContext ({ 100, bandY });          // empty strip (create zone)
     context.markerHit = true;
-    CHECK (resolveGesture (context) == Owner::bandCreate);
+    CHECK (resolveGesture (context) == Owner::marker);
+    context = makeContext ({ 300, bandY });          // band body (toggle zone)
+    context.markerHit = true;
+    CHECK (resolveGesture (context) == Owner::marker);
+    context.altDown = true;
+    CHECK (resolveGesture (context) == Owner::marker); // Alt-move body also yields
+    context.altDown = false;
+    context = makeContext ({ geometry.startX, bandY });
+    context.markerHit = true;
+    CHECK (resolveGesture (context) == Owner::bandResizeStart);
+    context = makeContext ({ geometry.endX, bandY });
+    context.markerHit = true;
+    CHECK (resolveGesture (context) == Owner::bandResizeEnd);
+    context = makeContext ({ geometry.startX, 1 });
+    context.markerHit = true;
+    CHECK (resolveGesture (context) == Owner::bandResizeStart);
+    context = makeContext ({ geometry.endX, 8 });
+    context.markerHit = true;
+    CHECK (resolveGesture (context) == Owner::bandResizeEnd);
     context = makeContext ({ 300, 12 });
     context.markerHit = true;
     CHECK (resolveGesture (context) == Owner::marker);
+    // No range: a marker in the strip still beats band create.
+    context = makeContext ({ 300, bandY });
+    context.hasLoopRange = false;
+    context.range = {};
+    context.markerHit = true;
+    CHECK (resolveGesture (context) == Owner::marker);
+    context.markerHit = false;
+    CHECK (resolveGesture (context) == Owner::bandCreate);
 
     // Right-cluster controls win over the band (their rects overlap the strip).
     const auto controlsLayout = ruler_controls::layout (bounds);
@@ -20999,4 +21066,32 @@ TEST_CASE ("loop band: gesture priority (band vs scrub / Shift / marker / contro
     narrowContext.range = range;
     narrowContext.hasLoopRange = false;
     CHECK (resolveGesture (narrowContext) == Owner::bandCreate);
+}
+
+TEST_CASE ("loop band: right-click menu state hides with nothing to act on")
+{
+    using namespace rrs::loopband;
+
+    // Neither a range nor loop playback: no menu at all (items disabled).
+    const auto none = loopMenuState (false, false);
+    CHECK_FALSE (none.visible);
+    CHECK_FALSE (none.toggleEnabled);
+    CHECK_FALSE (none.clearEnabled);
+
+    // A range (even with loop playback off): menu shows, toggle and clear enabled.
+    const auto rangeOnly = loopMenuState (true, false);
+    CHECK (rangeOnly.visible);
+    CHECK (rangeOnly.toggleEnabled);
+    CHECK (rangeOnly.clearEnabled);
+
+    // Defensive: looping on without a usable range still allows turning it off.
+    const auto loopingOnly = loopMenuState (false, true);
+    CHECK (loopingOnly.visible);
+    CHECK (loopingOnly.toggleEnabled);
+    CHECK (loopingOnly.clearEnabled);
+
+    const auto both = loopMenuState (true, true);
+    CHECK (both.visible);
+    CHECK (both.toggleEnabled);
+    CHECK (both.clearEnabled);
 }

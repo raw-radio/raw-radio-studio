@@ -23,11 +23,17 @@
 //      consumes the press, exactly like before);
 //   2. `Shift` keeps the export-region selection everywhere (including the
 //      strip) — the pre-existing ruler gesture is not broken;
-//   3. the loop band (inside the 6 px strip only): handle -> resize start/end
-//      (`Alt` -> move), body -> `Alt` moves else click toggles loop playback,
-//      empty strip -> create a new range;
-//   4. a marker hit (marker flags/lines below the strip stay draggable);
-//   5. plain ruler scrub/seek.
+//   3. loop-band handle zones (resize start/end; `Alt` moves the whole range):
+//      the 8 px visual triangles get the hit rows y 1..8 (they spill 1 px
+//      above/below the 6 px strip) and ±`handleHitSlopPx` horizontally. For a
+//      short range (band width < 2 * handle hit half-width) the combined zone
+//      is split at its midpoint: left half = resize start, right half = resize
+//      end, no toggle;
+//   4. a marker hit (flag/edge/body) — the marker flag wins over the band
+//      BODY/create/toggle (the band is painted below the markers);
+//   5. the loop band BODY inside the 6 px strip: inside range -> `Alt` moves,
+//      click toggles; empty strip -> create a new range;
+//   6. plain ruler scrub/seek.
 //
 // All values are in ruler-local pixels; `timeForX`/`xForTime` use the same
 // shared `timeline_view` mapping as the clips, markers and playhead.
@@ -160,6 +166,17 @@ namespace rrs::loopband
     /** Half-width (px) of the horizontal handle grab zone. */
     inline constexpr int handleHitHalfWidth = handleSize / 2 + handleHitSlopPx;
 
+    /** True when `position.y` lies in the handle triangles' visual rows
+        (`handleSize` rows starting 1 px above the 6 px strip: y 1..8 for the
+        28 px ruler). Handle hits use these rows; band body gestures still use
+        only the 6 px strip rows (`inBandRow`). */
+    inline bool inHandleRows (const Geometry& geometry, juce::Point<int> position) noexcept
+    {
+        return geometry.visible
+            && position.y >= geometry.startHandle.getY()
+            && position.y < geometry.startHandle.getBottom();
+    }
+
     /** Down-triangle path filling `handle` (8x8 visual `▼`). */
     inline juce::Path handleTriangle (juce::Rectangle<int> handle)
     {
@@ -194,6 +211,22 @@ namespace rrs::loopband
         return owner == Owner::bandCreate || owner == Owner::bandResizeStart
             || owner == Owner::bandResizeEnd || owner == Owner::bandMove
             || owner == Owner::bandToggle;
+    }
+
+    /** What the band's right-click menu offers for the current state:
+        hidden when neither a range nor loop playback exists (nothing to clear
+        or toggle), otherwise both the toggle and the clear item are enabled. */
+    struct LoopMenuState
+    {
+        bool visible = false;
+        bool toggleEnabled = false;
+        bool clearEnabled = false;
+    };
+
+    inline LoopMenuState loopMenuState (bool hasLoopRange, bool looping) noexcept
+    {
+        const bool available = hasLoopRange || looping;
+        return { available, available, available };
     }
 
     struct GestureContext
@@ -231,49 +264,78 @@ namespace rrs::loopband
         if (context.shiftDown)
             return Owner::selection;
 
-        // 3. Loop band gestures ONLY inside the 6 px strip rows.
-        if (inBandRow (context.bounds, context.position))
+        const auto hasRange = context.hasLoopRange;
+        const auto geometry = hasRange ? layout (context.range, context.window, context.bounds)
+                                       : Geometry {};
+
+        // 3. Loop-band handle zones win over markers (resize stays reachable
+        //    even when a marker flag sits on the edge). Handle rows are the
+        //    triangles' own 8 px rows (y 1..8), not only the 6 px strip.
+        if (geometry.visible)
         {
-            if (! context.hasLoopRange)
-                return Owner::bandCreate;
+            const auto x = context.position.x;
+            const auto width = geometry.endX - geometry.startX;
+            const bool yHandleRows = inHandleRows (geometry, context.position);
+            const bool yBandRow = inBandRow (context.bounds, context.position);
 
-            const auto geometry = layout (context.range, context.window, context.bounds);
-
-            if (geometry.visible)
+            if (width < 2 * handleHitHalfWidth)
             {
-                const auto x = context.position.x;
-                const auto dxStart = std::abs (x - geometry.startX);
-                const auto dxEnd = std::abs (x - geometry.endX);
-                const bool nearStart = dxStart <= handleHitHalfWidth;
-                const bool nearEnd = dxEnd <= handleHitHalfWidth;
+                // Short range: the handle zones overlap the whole body. Split
+                // the combined zone at its midpoint (left = resize start,
+                // right = resize end) and offer no toggle.
+                const auto mid = (geometry.startX + geometry.endX) / 2;
+                const bool inSplitZone = x >= geometry.startX - handleHitHalfWidth
+                                      && x <= geometry.endX + handleHitHalfWidth;
 
-                if (nearStart || nearEnd)
+                if ((yHandleRows || yBandRow) && inSplitZone)
                 {
                     if (context.altDown)
                         return Owner::bandMove;
 
-                    const bool startWins = nearStart && (! nearEnd || dxStart <= dxEnd);
-                    return startWins ? Owner::bandResizeStart : Owner::bandResizeEnd;
-                }
-
-                if (x > geometry.startX && x < geometry.endX)
-                {
-                    if (context.altDown)
-                        return Owner::bandMove;
-
-                    return Owner::bandToggle;
+                    return x <= mid ? Owner::bandResizeStart : Owner::bandResizeEnd;
                 }
             }
+            else if (yHandleRows)
+            {
+                const auto dxStart = std::abs (x - geometry.startX);
+                const auto dxEnd = std::abs (x - geometry.endX);
 
-            // Empty strip (no range yet, range off-screen, or outside [start, end]).
-            return Owner::bandCreate;
+                if (dxStart <= handleHitHalfWidth || dxEnd <= handleHitHalfWidth)
+                {
+                    if (context.altDown)
+                        return Owner::bandMove;
+
+                    const bool startWins = dxStart <= dxEnd;
+                    return startWins ? Owner::bandResizeStart : Owner::bandResizeEnd;
+                }
+            }
         }
 
-        // 4. Marker under the pointer (flags/lines below the strip).
+        // 4. A marker flag/edge/body wins over the band BODY/create/toggle (the
+        //    band is painted below the markers so the flag stays visible).
         if (context.markerHit)
             return Owner::marker;
 
-        // 5. Plain ruler seek/scrub.
+        // 5. Loop-band BODY gestures ONLY inside the 6 px strip rows.
+        if (inBandRow (context.bounds, context.position))
+        {
+            if (! hasRange || ! geometry.visible)
+                return Owner::bandCreate;
+
+            const auto x = context.position.x;
+
+            if (x > geometry.startX && x < geometry.endX)
+            {
+                if (context.altDown)
+                    return Owner::bandMove;
+
+                return Owner::bandToggle;
+            }
+
+            return Owner::bandCreate;
+        }
+
+        // 6. Plain ruler seek/scrub.
         return Owner::scrub;
     }
 }
