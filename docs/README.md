@@ -294,6 +294,10 @@ licensing/corresponding-source section).
   tracks, overlapping clips, undo/redo prep, refusals, reopen, EN/RU), **5d pending**
   (docs/manual `[5]`/final acceptance/optional final dmg); loop-record deferred (decision A);
   per-phase dmg — no.
+- [`MANUAL_TEST_0.1.4.md`](MANUAL_TEST_0.1.4.md) — **полный приёмочный гайд по всем функциям
+  0.1.4** (все функции 0.1.4 vs 0.1.3 + E8-3/4/5a/5b/5c + R7 + регрессия; **397 тест-кейсов**,
+  ID без дублей; консолидирует `MANUAL_TEST_*`); установка 0.1.4 выполнена (`aed06c0`/`v0.1.4-alpha`),
+  статус — **pending у владельца**.
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
   `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
   `Ab_*` EN/RU keys with layout budgets, manual checks (§9).
