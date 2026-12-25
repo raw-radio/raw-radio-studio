@@ -24,7 +24,10 @@
 #include "studio/Session.h"
 #include "ui/MarkerLayout.h"
 #include "ui/TimelineMapping.h"
+#include "ui/TimelineRulerControls.h"
 #include "ui/TrackLaneLayout.h"
+
+#include <functional>
 
 namespace rrs
 {
@@ -47,7 +50,30 @@ namespace rrs
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
         void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
         bool keyPressed (const juce::KeyPress&) override;
+
+        /** Epic 8 phase 4: what the painted right-cluster controls show. Pushed by
+            MainComponent from the ONE view state (`TimelineViewState`), so the
+            buttons, the disabled states and the snap chip can never disagree with
+            the arrangement. */
+        struct ControlsState
+        {
+            bool canZoomIn = false;
+            bool canZoomOut = false;
+            bool fitActive = false;
+            bool snapEnabled = false;
+            double snapSeconds = 0.25;
+        };
+
+        void setControls (ControlsState state);
+
+        /** Button callbacks: MainComponent owns the view state and persists it. */
+        std::function<void()> onZoomIn;
+        std::function<void()> onZoomOut;
+        std::function<void()> onZoomFit;
+        /** Snap chip: `showMenu` = right click, otherwise cycle the step. */
+        std::function<void (bool showMenu, juce::Point<int> screenPosition)> onSnapClicked;
 
         /** X at which `seconds` sits for `window` — the arrangement's window, which is
             frozen while a take records (JIT). Shared with MainComponent, so the lane
@@ -114,6 +140,13 @@ namespace rrs
         static double chooseTickStep (double length, int widthPx) noexcept;
 
         static juce::String formatRulerTime (double seconds);
+
+        /** Tooltip for a hovered ruler-control part (empty for `none`). */
+        juce::String controlTooltip (ruler_controls::Part) const;
+
+        /** The painted right-cluster controls (zoom + snap chip). */
+        ControlsState controls;
+        ruler_controls::Part hoverPart = ruler_controls::Part::none;
 
         Session& session;
         rrs::timeline_view::Window window { 0.0, 1.0 };

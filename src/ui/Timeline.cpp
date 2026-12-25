@@ -22,6 +22,40 @@ namespace rrs
         setWantsKeyboardFocus (true);
     }
 
+    namespace
+    {
+        TextKey snapChipKey (bool enabled, double seconds) noexcept
+        {
+            if (! enabled)
+                return TextKey::Timeline_SnapChipOff;
+
+            if (std::abs (seconds - 0.1) <= 1.0e-9)
+                return TextKey::Timeline_SnapChipTenth;
+            if (std::abs (seconds - 1.0) <= 1.0e-9)
+                return TextKey::Timeline_SnapChipSecond;
+
+            return TextKey::Timeline_SnapChipQuarter;
+        }
+    }
+
+    void Timeline::setControls (ControlsState state)
+    {
+        controls = state;
+    }
+
+    juce::String Timeline::controlTooltip (ruler_controls::Part part) const
+    {
+        switch (part)
+        {
+            case ruler_controls::Part::zoomOut: return tr (TextKey::Timeline_ZoomOutTip);
+            case ruler_controls::Part::fit:     return tr (TextKey::Timeline_ZoomFitTip);
+            case ruler_controls::Part::zoomIn:  return tr (TextKey::Timeline_ZoomInTip);
+            case ruler_controls::Part::snap:    return tr (TextKey::Timeline_SnapTooltip);
+            case ruler_controls::Part::none:
+            default:                            return tr (TextKey::Timeline_Tooltip);
+        }
+    }
+
     //==============================================================================
     int Timeline::xForTime (double seconds, rrs::timeline_view::Window window,
                             juce::Rectangle<int> area) noexcept
@@ -201,6 +235,41 @@ namespace rrs
             markerPress = MarkerPress {};
         }
 
+        // Epic 8 phase 4: the painted right-cluster controls (`[-][Fit][+]` and the
+        // snap chip) own their rects. A click on them never seeks/scrubs, and a
+        // disabled zoom button consumes the click instead of starting a seek.
+        if (isEnabled() && session.getEdit() != nullptr)
+        {
+            const auto controlsLayout = ruler_controls::layout (getLocalBounds());
+            const auto part = ruler_controls::hitTest (controlsLayout, e.getPosition());
+
+            if (part != ruler_controls::Part::none)
+            {
+                scrubbing = false;
+                selecting = false;
+
+                if (part == ruler_controls::Part::snap)
+                {
+                    if (onSnapClicked)
+                        onSnapClicked (e.mods.isPopupMenu(),
+                                       localPointToGlobal (e.getPosition()));
+                }
+                else if (! e.mods.isPopupMenu())
+                {
+                    if (part == ruler_controls::Part::zoomOut && controls.canZoomOut
+                        && onZoomOut)
+                        onZoomOut();
+                    else if (part == ruler_controls::Part::fit && onZoomFit)
+                        onZoomFit();
+                    else if (part == ruler_controls::Part::zoomIn && controls.canZoomIn
+                             && onZoomIn)
+                        onZoomIn();
+                }
+
+                return;
+            }
+        }
+
         // A plain press ON a marker remembers it: it becomes a seek on mouse-up and a
         // move/resize as soon as the pointer travels past the drag threshold. Shift is
         // checked FIRST so the export selection (FR-EXP-2) always works, marker under
@@ -307,6 +376,27 @@ namespace rrs
 
     void Timeline::mouseMove (const juce::MouseEvent& e)
     {
+        // Epic 8 phase 4: hover feedback + tooltip for the ruler controls.
+        const auto controlsLayout = ruler_controls::layout (getLocalBounds());
+        const auto part = (isEnabled() && session.getEdit() != nullptr)
+                              ? ruler_controls::hitTest (controlsLayout, e.getPosition())
+                              : ruler_controls::Part::none;
+
+        if (part != hoverPart)
+        {
+            hoverPart = part;
+            repaint();
+        }
+
+        if (part != ruler_controls::Part::none)
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            setTooltip (controlTooltip (part));
+            return;
+        }
+
+        setTooltip (tr (TextKey::Timeline_Tooltip));
+
         auto kind = rrs::markers::Hit::Kind::none;
 
         if (session.getEdit() != nullptr)
@@ -329,6 +419,18 @@ namespace rrs
                 setMouseCursor (juce::MouseCursor::NormalCursor);
                 break;
         }
+    }
+
+    void Timeline::mouseExit (const juce::MouseEvent&)
+    {
+        if (hoverPart != ruler_controls::Part::none)
+        {
+            hoverPart = ruler_controls::Part::none;
+            repaint();
+        }
+
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        setTooltip (tr (TextKey::Timeline_Tooltip));
     }
 
     bool Timeline::keyPressed (const juce::KeyPress& key)
@@ -513,17 +615,66 @@ namespace rrs
         // as a transport marker, not a tick.
         // Same rule as the lanes: a playhead left of the (frozen) window is not drawn
         // rather than pinned to the left edge.
-        if (position < window.originSeconds)
-            return;
+        if (position >= window.originSeconds)
+        {
+            const auto px = (float) xForTime (position, window, bounds);
+            const auto head = (float) bounds.getY();
 
-        const auto px = (float) xForTime (position, window, bounds);
-        const auto head = (float) bounds.getY();
+            g.setColour (enabled ? brand::accent : brand::textDisabled);
+            g.fillRect (juce::Rectangle<float> (px - 1.0f, (float) bounds.getY(), 2.0f,
+                                                (float) bounds.getHeight()));
 
-        g.setColour (enabled ? brand::accent : brand::textDisabled);
-        g.fillRect (juce::Rectangle<float> (px - 1.0f, (float) bounds.getY(), 2.0f, (float) bounds.getHeight()));
+            juce::Path marker;
+            marker.addTriangle (px - 5.0f, head, px + 5.0f, head, px, head + 6.0f);
+            g.fillPath (marker);
+        }
 
-        juce::Path marker;
-        marker.addTriangle (px - 5.0f, head, px + 5.0f, head, px, head + 6.0f);
-        g.fillPath (marker);
+        // Epic 8 phase 4: right-cluster controls — `[-][Fit][+]` (zoom, R3
+        // `TimelineViewState`) and the compact snap chip. Painted last so they stay
+        // on top of ticks/labels/markers; their geometry is the pure
+        // `ruler_controls::layout` (same hit-test as mouseDown).
+        const auto controlsLayout = ruler_controls::layout (bounds);
+
+        if (controlsLayout.valid)
+        {
+            const auto cluster = ruler_controls::clusterBounds (controlsLayout);
+            g.setColour (brand::bgPanel);
+            g.fillRoundedRectangle (cluster.expanded (2).toFloat(), 5.0f);
+
+            auto drawButton = [&g] (juce::Rectangle<int> r, bool buttonEnabled,
+                                    bool active, bool hovered, const juce::String& label,
+                                    float fontSize)
+            {
+                g.setColour (brand::bgTertiary);
+                g.fillRoundedRectangle (r.toFloat(), 4.0f);
+
+                g.setColour (active ? brand::accent
+                                    : (hovered && buttonEnabled ? brand::borderHover
+                                                                : brand::border));
+                g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 4.0f, 1.0f);
+
+                g.setColour (! buttonEnabled
+                                 ? brand::textDisabled
+                                 : (active ? brand::accent
+                                           : (hovered ? brand::textPrimary
+                                                       : brand::textSecondary)));
+                g.setFont (brand::uiMedium (fontSize));
+                g.drawText (label, r, juce::Justification::centred, false);
+            };
+
+            drawButton (controlsLayout.zoomOut, controls.canZoomOut, false,
+                        hoverPart == ruler_controls::Part::zoomOut, "-", 14.0f);
+            drawButton (controlsLayout.fit, true, controls.fitActive,
+                        hoverPart == ruler_controls::Part::fit,
+                        tr (TextKey::Timeline_FitButton), 10.0f);
+            drawButton (controlsLayout.zoomIn, controls.canZoomIn, false,
+                        hoverPart == ruler_controls::Part::zoomIn, "+", 14.0f);
+
+            if (! controlsLayout.snap.isEmpty())
+                drawButton (controlsLayout.snap, true, controls.snapEnabled,
+                            hoverPart == ruler_controls::Part::snap,
+                            tr (snapChipKey (controls.snapEnabled, controls.snapSeconds)),
+                            10.0f);
+        }
     }
 }
