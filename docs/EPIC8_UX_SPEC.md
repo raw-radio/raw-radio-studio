@@ -4,17 +4,18 @@
 > **согласованы владельцем**; этот документ переводит их в точные размеры, цвета и состояния,
 > реализуемые **средствами самого JUCE** (`paint()`, примитивы) без новых зависимостей и ассетов.
 >
-> **Статус фаз (фаза 3 sync, 2026-12-25):** **1a — delivered**; **1b — delivered**; **2 (волна) —
+> **Статус фаз (фаза 4 sync, 2026-12-25):** **1a — delivered**; **1b — delivered**; **2 (волна) —
 > delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`); **input routing & recording semantics — delivered**
 > (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`; делегированы shared-span trim/engine-switch);
-> **4 — partial** (Epic 9 R3-5 `d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist
-> `ui.timelineView`; остаток: seconds-snap 0.1/0.25/1 + сетка/индикатор, follow только при
-> воспроизведении/записи, `[-][Fit][+]`, сверка диапазона); **3 — частично delivered (3a/3b)**:
-> триада LAT/XRUN/CPU + статус-строка 28 px + компактный метр (`678374a`) и пары активных каналов
+> **4 — code complete** (merge `e82514c`: `feat/e8-4-timeline` от `7cc1c11`: `0c521f6`; E8-4.1
+> follow gate, E8-4.2a/b seconds-grid snap (`TimeGridSnap.h`), E8-4.3 ruler controls
+> (`TimelineRulerControls.h`); база R3-5 `d91b3b2` `TimelineViewState`; ручная приёмка `[4]`
+> pending; отклонения от §7 — в заметке к §7 ниже); **3 — code delivered (3a/3b)**: триада
+> LAT/XRUN/CPU + статус-строка 28 px + компактный метр (`678374a`) и пары активных каналов
 > в `MeterPanel` IN (`6a80bec`), без патча Tracktion (`getXRunCount()` JUCE напрямую); ручная
 > приёмка `[3]` pending; откл. `--` вместо `—` и ` | ` вместо ` · ` (ASCII guard), `worstCase`
-> 9999.9/100/9999; **5 — не начата** (loop/punch только model-driven, concert/legacy — отказ;
-> loop-жест только в 6 px band). Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md`,
+> 9999.9/100/9999; **5 — не начата — следующая** (loop/punch только model-driven, concert/legacy —
+> отказ; loop-жест только в 6 px band). Per-phase dmg не делать. Детали и планы — `EPIC8_GAPS.md`,
 > чек-лист — [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (статусы разделов заполнены, ручные
 > прогоны pending).
 >
@@ -753,6 +754,26 @@ L/R пара (в строке):        Mono (1 канал):
 ---
 
 ## 7. Таймлайн (фаза 4)
+
+> **Статус (фаза 4 sync, 2026-12-25): code complete** — merge `e82514c` (`feat/e8-4-timeline` от
+> `7cc1c11`: `0c521f6`; E8-4.1 follow gate, E8-4.2a/b seconds-grid snap, E8-4.3 ruler controls;
+> база R3-5 `d91b3b2`). Ручная приёмка `[4]` pending. Спека ниже описывает намерение; **фактические
+> отклонения реализации (зафиксированы в `EPIC8_GAPS.md`, фаза 4):**
+>
+> - **Диапазон зума:** кламп **4–400 px/s не вводился** — сохранена span-модель R3
+>   (`originSeconds`/`spanSeconds`): min span **1 с** (≈ 1000 px/s), max span
+>   `min(6 h, 1.05×session)`; на Fit `[-]` ещё активна до 1.05× длины, `[+]` выключается на 1 с.
+> - **Порог читаемости hairlines:** **6 px** (в спеке 8 px); **alpha сетки 0.55** (в спеке @60 %);
+>   сетка рисуется **поверх клипов**.
+> - **Snap:** `split` снапится **только к сетке** (на границе клипа — raw playhead); при
+>   `timeSnapEnabled=false` (дефолт) прежняя целосекундная привязка исчезла — остаются края
+>   клипов, `0` и playhead; 1 s-сетка только явным выбором.
+> - **Кнопки зума:** шаг **1.25×** (клавиатура `+/-` — 1.5×); **якорь зума** — playhead, если он в
+>   окне, иначе центр; snap-чип (`Snap off/0.1/0.25/1`, ПКМ — меню) входит в правый кластер
+>   линейки; кластер **перекрывает крайние тики/маркеры** ruler'а (валиден с 104 px, при узком
+>   ruler чип опускается).
+> - **Follow:** только при воспроизведении/записи; остановленный seek/драг playhead окно не
+>   двигает.
 
 Расширение `Timeline` (сейчас фиксированный full-session, без зума) до зум-линейки с
 loop-диапазоном и snap-сеткой.

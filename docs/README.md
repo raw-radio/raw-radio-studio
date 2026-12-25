@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.40.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.41.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -48,18 +48,22 @@ licensing/corresponding-source section).
 - [`EPIC7_GAPS.md`](EPIC7_GAPS.md) — Epic 7 hardening / hardware acceptance; the
   ASan-before-release gate and the integration-suite flake.
 - [`EPIC8_GAPS.md`](EPIC8_GAPS.md) — Epic 8 (Arrangement UX) phase plan and live
-  status; **phase 3 sync (2026-12-25)**: phases 1a/1b/2 delivered (2: `3c710cc`, `a0b4dfd`,
+  status; **phase 4 sync (2026-12-25)**: phases 1a/1b/2 delivered (2: `3c710cc`, `a0b4dfd`,
   `d0359a4`), input routing & recording semantics delivered (`871e6c1`…`f1a3180`, `a0b4dfd`,
   `d0359a4`; deferred shared-span trim/engine-switch), **phase 3 (3a/3b) delivered in code**
   (3a merge `678374a` — `ab6ed79` + fix `05aaa7b`, 28 px status strip LAT/XRUN/CPU + compact
   meter, `AudioEngine::getXRunCount()` without a Tracktion patch; 3b merge `6a80bec` — `9949f5e`,
   active input channels in fixed L/R pairs in `MeterPanel` IN; manual `[3]` pending; no per-phase
-  dmg), phase 4 partial via R3-5 `d91b3b2` (`TimelineViewState`, zoom/pan/fit/follow, persist
-  `ui.timelineView`; remaining E8-4.1 follow-gate, E8-4.2a/b seconds-snap, E8-4.3 zoom buttons/
-  verification), phase 5 not started; plans E8-4.x/E8-5.x; defaults: XRUN `--/unavailable`,
-  compact status-line meter + `MeterPanel` pairs, loop gesture only in 6 px band, loop/punch
-  model-driven only, **no per-phase dmg**. Manual checklist —
-  [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md). UX status block — `EPIC8_UX_SPEC.md`.
+  dmg), **phase 4 code complete** (merge `e82514c`: `feat/e8-4-timeline` from `7cc1c11`:
+  `0c521f6`; 12 files, +1272/−46; new `src/ui/TimeGridSnap.h`, `src/ui/TimelineRulerControls.h`;
+  E8-4.1 follow gate, E8-4.2a/b seconds-grid snap + snap chip + hairlines, E8-4.3 ruler zoom
+  controls `[-][Fit][+]`; base R3-5 `d91b3b2`; review `approve with comments`; ASan on `0c521f6`
+  12/12 `537.07 s`; manual `[4]` pending; deviations from UX §7: no 4–400 px/s clamp, hairlines
+  6 px / 0.55 alpha, split grid-only), phase 5 not started (next: E8-5.0 probe → 5.1–5.5);
+  plans E8-5.x; defaults: XRUN `--/unavailable`, compact status-line meter + `MeterPanel` pairs,
+  loop gesture only in 6 px band, loop/punch model-driven only, **no per-phase dmg**. Manual
+  checklist — [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md). UX status block —
+  `EPIC8_UX_SPEC.md`.
 - [`EPIC9_GAPS.md`](EPIC9_GAPS.md) — Epic 9 (concert pipeline: record → mix →
   master) live status; **P0.5b engine error/message localisation (UI boundary, architecture (b),
   395 `Engine_*`, merges `bcf2837`/`5c937d1`/`a922bbe`) delivered** — engine stays canonical EN,
@@ -237,12 +241,13 @@ licensing/corresponding-source section).
   [`../mentor/opencode/`](../mentor/opencode/) (skill/agent/README, v2 layout, read-only
   permissions) and [`../mentor/acceptance/`](../mentor/acceptance/) (5 cases, sample context,
   verifier tests).
-- [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) — **Epic 8 manual acceptance checklist (phase 3
+- [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) — **Epic 8 manual acceptance checklist (phase 4
   sync, 2026-12-25; section statuses filled, manual runs pending)**: `[1a]` sidebar/lane heights/
   scroll, `[1b]` in-lane controls, `[2]` clip waveforms (`3c710cc`/`a0b4dfd`/`d0359a4`), `[input]`
   input routing & recording semantics (`871e6c1`…`f1a3180`), `[3]` runtime diagnostics — **3a/3b
   delivered** (`678374a`/`6a80bec`; 28 px LAT/XRUN/CPU strip, compact meter, `MeterPanel` IN on
-  pairs; manual pending), `[4]` timeline zoom/follow/snap (partial via R3-5 `d91b3b2`), `[5]`
+  pairs; manual pending), `[4]` timeline zoom/follow/snap — **code complete** (`e82514c`):
+  follow gate, snap chip/grid, `[-][Fit][+]`, limitations; manual pending, `[5]`
   loop-range/loop-record/punch-in-out (not started; model-driven only, concert/legacy refused);
   per-phase dmg — no.
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
@@ -280,10 +285,10 @@ licensing/corresponding-source section).
   (planned/in progress: Open without starting the take, faders 0.1 dB wheel/fine drag, mono VU
   bars, stereo-width via an external plugin once P5 lands);
   [`HANDOFF_NEXT_SESSION.md`](HANDOFF_NEXT_SESSION.md) — compact handoff + orchestrator starter
-  prompt for a new session (updated 2026-12-25: Epic 8 phase 3a/3b delivered `678374a`/`6a80bec`;
-  manual `[3]` pending; new dmg `c167ee3d…`/`d0d09ea9…` installed (does not contain E8-3/R7);
-  P5-1 on-site, P5-2 repo `543f279`, R audit, R7 delivered; queue Epic 8 phase 4 (remainder) → 5
-  → final acceptance/optional dmg); C1/C2 checklist —
+  prompt for a new session (updated 2026-12-25: Epic 8 phase 4 code complete `e82514c` (E8-4.1/
+  4.2a/4.2b/4.3); manual `[4]`/`[3]` pending; new dmg `c167ee3d…`/`d0d09ea9…` installed (does not
+  contain E8-3/E8-4/R7); P5-1 on-site, P5-2 repo `543f279`, R audit, R7 delivered; queue Epic 8
+  phase 5 (E8-5.0 probe → 5.1–5.5) → final acceptance/optional dmg); C1/C2 checklist —
   [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
   mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`

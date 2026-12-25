@@ -209,9 +209,13 @@ rows) — hover one to read its tooltip, which names the action and its shortcut
 - **Fade in/out:** drag the small top-left / top-right corner of a clip
   horizontally; the ramp is shaded on the clip.
 - **Snapping:** while moving or trimming, the dragged edge is pulled onto nearby
-  clip boundaries, the playhead and the whole-second grid when it comes within
-  ~6 px; a yellow line marks the boundary it will land on. **Hold `Alt`** during
-  the drag to bypass snapping and place the edge freely.
+  clip boundaries, zero and the playhead when it comes within ~6 px; a yellow line marks the
+  boundary it will land on. The **snap chip** in the ruler (`Snap off / 0.1 / 0.25 / 1`) adds an
+  optional **seconds grid** — **off by default** (the old whole-second snap is gone unless you
+  enable the 1 s grid explicitly); move/trim follow the grid, split snaps to the grid only. An
+  edge within the threshold wins over the grid (tie → edge). **Hold `Alt`** during the drag or
+  split to bypass all snapping and place the edge freely; the grid hairlines are hidden while
+  Alt-dragging.
 - **Delete a clip vs. a track:** **Delete** (trash icon, `Delete` key) removes
   only the selected clip. The same trash glyph is used by **Remove track**, which
   removes the whole track (with all of its clips): it removes the selected clip's
@@ -995,6 +999,23 @@ arrangement itself.
 view to its length (fit is the widest zoom), so `+`/`-`, `Cmd/Ctrl+wheel` and Home/Fit always make a
 visible change. Transport and time-zoom keys work with any non-text control focused (a toolbar button,
 a combo, an Inputs row); a text field keeps its own keys.
+
+**Ruler zoom controls and snap (Epic 8 phase 4, delivered `e82514c`).** The right cluster of the
+timeline ruler holds **`[-]`**, **`[Fit]`** and **`[+]`** plus the **snap chip** (`Snap off / 0.1 /
+0.25 / 1`): left click on the chip cycles `off → 0.1 → 0.25 → 1 → off`, right click opens the menu,
+and a status-line message confirms the change; the settings persist (`ui.timeSnapEnabled` default
+`false`, `ui.timeSnapSeconds` default `0.25`). Clicking the buttons zooms (button step 1.25×,
+keyboard `+`/`-` 1.5×) with the **playhead as the anchor if it is in the window, otherwise the
+centre**; `[Fit]` is shown active when the view is at fit. Controls never seek or select; a
+disabled button ignores the click silently. The zoom range is the view's span: **min span 1 s**
+(≈ 1000 px/s), **max span `min(6 h, 1.05×session)`** (so on Fit `[-]` is still active until 1.05×
+the session length and `[+]` stops at 1 s; no 4–400 px/s clamp). The optional seconds grid draws
+faint **hairlines over the lanes** (0.55 alpha) only when the spacing is readable (≥ 6 px), and
+they are hidden while you Alt-drag. **Follow runs only while the transport plays or records**: a
+stopped seek or playhead drag does not move the window. On a narrow ruler the snap chip is
+dropped; the cluster stays valid from 104 px and overlaps the edge ticks/markers. Known
+follow-up: clicks in the gaps between the controls currently fall through to scrub/seek. (Full
+deviations from the UX spec — `EPIC8_GAPS.md`, phase 4.)
 
 **Time pan.** The time axis moves **without changing the zoom** like this:
 

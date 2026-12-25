@@ -1,10 +1,10 @@
 # Ручное тестирование Epic 8: экран аранжировки (сайдбар, контролы дорожек, волна, диагностика, зум/snap, loop/punch)
 
 Практический чек-лист ручной приёмки **Epic 8** ([`STUDIO_SPEC.md`](STUDIO_SPEC.md) §9 «Epic 8 —
-Arrangement UX»; статусы/планы — [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (**фаза 3 sync, 2026-12-25**);
+Arrangement UX»; статусы/планы — [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (**фаза 4 sync, 2026-12-25**);
 визуальная спека — [`EPIC8_UX_SPEC.md`](EPIC8_UX_SPEC.md)). Скелет создан E8-0.1; **статусы
 разделов обновлены по доставке кода, сами ручные проверки — pending** (чек-лист не выполнен).
-Per-phase dmg не делать — проверка на сборке из `main` (`6a80bec`+) или dmg по решению владельца.
+Per-phase dmg не делать — проверка на сборке из `main` (`e82514c`+) или dmg по решению владельца.
 
 **Статус фаз (2026-12-25):**
 
@@ -15,7 +15,7 @@ Per-phase dmg не делать — проверка на сборке из `mai
 | **2** | Волна клипов (живой тейк/обычные клипы, ребра, полосы L/R, dB/linear + normalise) | **delivered** (`3c710cc`, `a0b4dfd`, `d0359a4`) | `[2]` |
 | **input** | Input routing & recording semantics (группировка 1 трек = 1 устройство/пара, Mono/Stereo, 1-канальный моно-тейк, occupancy, right-click remove, re-apply после смены устройства, live-growing тейк) | **delivered** (`871e6c1`…`f1a3180`, `a0b4dfd`, `d0359a4`) | `[input]` |
 | **3** | Статус-строка: LAT / XRUN / CPU%, компактный вход-метр + пары активных каналов L/R в `MeterPanel` | **3a/3b delivered** (`ab6ed79`+`05aaa7b`→`678374a`, `9949f5e`→`6a80bec`); ручные проверки pending | `[3]` |
-| **4** | Таймлайн: zoom 4–400 px/s, `[-][Fit][+]`, follow только при воспроизведении/записи, seconds-snap (off/0.1/0.25/1) + сетка/индикатор | **partial** (R3-5 `d91b3b2`: `TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`) | `[4]` |
+| **4** | Таймлайн: `[-][Fit][+]` + snap-чип, follow только при воспроизведении/записи, seconds-snap (off/0.1/0.25/1) + сетка/индикатор | **code complete** (`e82514c`: E8-4.1/4.2a/4.2b/4.3; база R3-5 `d91b3b2`); ручные проверки pending | `[4]` |
 | **5** | Loop-range/loop playback/loop-record/punch-in/out (model-driven only; concert/legacy — отказ; loop-жест только в 6 px band) | **не начата** | `[5]` |
 
 **Безопасность:** проверять на копиях в `$TMPDIR/raw-radio-epic8/`; `~/concerts/*` и релиз не
@@ -107,17 +107,61 @@ Per-phase dmg не делать — проверка на сборке из `mai
 - [ ] `[3]` Ограничения (не баги): живой XRUN на дропаутах headless не проверялся; визуал 28 px /
       тултипов / микро-метра — ручной; CPU Tracktion сглажен и не per-core; per-phase dmg нет.
 
-## `[4]` — timeline zoom + follow + snap (partial: R3-5 delivered; остаток pending)
+## `[4]` — timeline zoom + follow + snap (code complete `e82514c`; ручные проверки pending)
+
+**Статус:** код доставлен — merge **`e82514c`** (`feat/e8-4-timeline` от `main` `7cc1c11`:
+`0c521f6`; 12 файлов, +1272/−46; новые `src/ui/TimeGridSnap.h`, `src/ui/TimelineRulerControls.h`;
+ревью `code-reviewer` **`approve with comments`**, блокеров/мажоров нет). База — Epic 9 R3-5
+`d91b3b2` (`TimelineViewState`, zoom/pan/fit/follow, persist `ui.timelineView`). Ручные проверки
+ниже — **pending у владельца**; per-phase dmg нет (сборка из `main` `e82514c`+).
 
 - [x] `[4]` Базовое: `TimelineViewState` (`originSeconds`, `spanSeconds`, `followPlayhead`),
       zoom/pan/fit/follow, persist `ui.timelineView` (`d91b3b2`); окно не переподгоняется при
       росте длины.
-- [ ] `[4]` Zoom 4–400 px/s, `Cmd/Ctrl+wheel` вокруг курсора; кнопки `[-][Fit][+]` в линейке.
-- [ ] `[4]` Follow автоскролл **только** при воспроизведении/записи (не в остановленном состоянии).
-- [ ] `[4]` Seconds-snap: off по умолчанию; шаги 0.1 / 0.25 / 1 с; сетка hairline + индикатор;
-      применяется к drag/trim/split.
-- [ ] `[4]` Сверка диапазона (origin/span clamp, zoom-to-selection/region) — без регресса
+- [ ] `[4]` **Follow только при воспроизведении/записи (E8-4.1):** при play/record плейхед
+      ведёт окно; **остановленный** seek (клик по линейке/дорожкам) и **драг плейхеда в
+      остановленном состоянии** окно **не двигают**; take-tracker не изменился; ручной pan
+      по-прежнему выключает follow (напоминание в статус-строке, `F` возвращает).
+- [ ] `[4]` **Snap-чип в линейке (E8-4.2b):** `Snap off / 0.1 / 0.25 / 1`; левый клик —
+      цикл `off → 0.1 → 0.25 → 1 → off`; ПКМ — меню; смена значения видна в чипе и в строке
+      статуса. Дефолт — **off** (`ui.timeSnapEnabled=false`, `ui.timeSnapSeconds=0.25`), состояние
+      переживает перезапуск.
+- [ ] `[4]` **Grid-snap (E8-4.2a/b):** при включённом шаге move/trim квантуются к сетке
+      (шаги 0.1 / 0.25 / 1 с, half tie → вверх); **split** снапится только к сетке (на границе
+      клипа — raw playhead); **edge-snap** (края клипов, `0`, playhead) побеждает, если край
+      ближе или равно (tie → край; внутри edges tie → меньшему времени); при `off` — только
+      edge-snap, **целосекундной привязки по умолчанию нет**.
+- [ ] `[4]` **`Alt` обходит привязку полностью** (drag и split); hairline-сетка в `trackLaneArea`
+      (alpha 0.55 `brand::border`) видна при читаемом зуме и скрыта при Alt-drag.
+- [ ] `[4]` **Кнопки зума линейки (E8-4.3):** `[-] 24×20 · [Fit] 32×20 · [+] 24×20` + snap-чип
+      76×20 в правом кластере линейки (gaps 4/8/8, inset 8); hover/paint/disabled/tooltips;
+      клики по контролам **не** дают seek/scrubbing/selection; disabled-кнопка потребляет клик без
+      callback; ПКМ по чипу → меню. Шаг кнопок 1.25× (клавиатура `+/-` — 1.5×); якорь зума —
+      playhead, если он в окне, иначе центр. [Fit] активна, когда вид = fit; `[+]` упирается в
+      min span 1 с; `[-]` на Fit ещё активна до 1.05× длины сессии; max span `min(6 h, 1.05×
+      session)`.
+- [ ] `[4]` **Границы/z-order:** диапазон зума — span-модель R3 (кламп 4–400 px/s **не
+      вводился**); порог читаемости hairlines 6 px; сетка рисуется поверх клипов; кластер
+      контролов перекрывает крайние тики/маркеры линейки. (Отклонения от `EPIC8_UX_SPEC.md` §7 —
+      зафиксированы в `EPIC8_GAPS.md`.)
+- [ ] `[4]` **Известный follow-up (не блокер):** клики в gap'ах внутри `clusterBounds()` пока
+      проваливаются в scrub/seek (цель — consume без callback).
+- [ ] `[4]` **Клавиатура/wheel:** `Cmd/Ctrl+wheel`, `+/-`, `F/Home`, `Z` работают как раньше;
+      зум вокруг playhead/центра сохраняет видимую точку; колесо/панорама без регресса
       выделения/экспорта.
+- [ ] `[4]` **Fit 56-минутной сессии** работает (fit = вся длина сессии), при узком ruler чип
+      опускается, кластер валиден с ширины 104 px; проверить на 1100×820; RU/EN ключи
+      `Timeline_*` (16 шт.) без обрезки.
+- [ ] `[4]` Автотесты: Mac fast-set 3/3; `--i18n` OK; `add_test=12`; unit **304 / 273 813**
+      (105; Mac 273 800); targeted integration `timeline*,Epic 4 clip editing*,clip edits:*`
+      6/6 (167); `automation:*,markup:*,timeline seek*` 66/66 (2 894); targeted unit 8/134;
+      integration `timeline: ruler zoom buttons…` 1/16; **ASan-гейт на `0c521f6` (105,
+      инкрементально):** сборка 1451 s, `ctest` **12/12**, **537.07 s** (unit 8.53 s,
+      integration 478.34 s); targeted ASan `timeline*,clip snap*,Epic 4 clip editing*` — unit
+      15/21 (431), integration 5/111.
+- [ ] `[4]` Ограничения (не баги): целосекундная привязка исчезла по умолчанию (grid только
+      явно); диапазон зума — span-модель (см. выше); клики в gap'ах кластера; ручной визуал
+      pending; per-phase dmg нет.
 
 ## `[5]` — loop-range / loop playback / loop-record / punch-in/out (не начата)
 

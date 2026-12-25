@@ -5,8 +5,59 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.40.0
-> **Last updated:** 2026-12-25 (**delivery note: Epic 8 phase 3a/3b — runtime diagnostics, 28 px
+> **Document version:** 1.41.0
+> **Last updated:** 2026-12-25 (**delivery note: Epic 8 phase 4 — follow gate, seconds-grid snap
+> and ruler zoom controls; no requirement text amended, no requirement IDs added — FR/NFR
+> unchanged**): **E8-4.1** — `src/ui/TimelineViewState.h` `shouldFollowTransport(isPlaying,
+> isRecording, followFlag)` + `followPlayheadIfRolling(...)`; `MainComponent::refreshTimelineWindow`
+> uses the gate — follow only while the transport plays/records; a stopped seek or playhead drag
+> does not move the window; the take-tracker is unchanged. **E8-4.2a** — new
+> `src/ui/TimeGridSnap.h` (pure): `nearestGrid` O(1) (`floor(t/step + 0.5 + 1e-9) * step` from 0;
+> half tie up), steps 0.1 / 0.25 / 1 s (default 0.25, `enabled=false`), `snapTime(candidate,
+> gridStep, edges, threshold)` (grid quantises when enabled; an edge within the threshold wins if
+> closer or equal, tie → edge, edges tie → earlier time; grid off = historical edge-snap),
+> `hairlinesReadable(pxPerSecond, step, minSpacingPx=6)`, `stepFromSetting` strictly
+> `"0.1"/"0.25"/"1"` (off/garbage → 0.25), `stepForSetting`. **E8-4.2b** — persist
+> `ui.timeSnapEnabled=false`, `ui.timeSnapSeconds=0.25` (validated on read; `persistTimeSnap` +
+> `persistUiState`); `snapEdgesFor` no longer generates every whole second O(length) — clip edges
+> + `0` + playhead only; move/trim use `snapTime`, split uses `nearestGrid` (grid only; raw
+> playhead at a clip edge), `Alt` bypasses everything; hairline grid in `paint` over
+> `trackLaneArea` (alpha 0.55 `brand::border`) when `hairlinesReadable`, hidden only during an
+> Alt-drag; snap chip in the ruler `Snap off/0.1/0.25/1` (left click cycles off→0.1→0.25→1→off,
+> right click opens the menu, status message on change); 16 `Timeline_*` keys EN/RU (+ unit
+> budgets). **E8-4.3** — new `src/ui/TimelineRulerControls.h`: `[-] 24×20 · [Fit] 32×20 · [+] 24×20`
+> + snap chip 76×20 in the ruler's right cluster (gaps 4/8/8, inset 8; chip dropped on a narrow
+> ruler; cluster valid from 104 px), paint/hover/disabled/tooltips/hit-test, control clicks never
+> seek/scrub/select, a disabled button consumes the click with no callback, right click on the
+> chip opens the menu; `TimelineViewState`: `zoomButtonStep=1.25`, `fitSpanSeconds` (floor 10 s /
+> cap 6 h), `maxSpanSeconds = min(6 h, 1.05×session)`, `canZoomIn/Out`, `isFitView`,
+> `pixelsPerSecond`; shared `zoomTimelineBy`/`timelineZoomIn/Out`/`timelineFit`; `pushTimelineControls`
+> from `refreshTimelineWindow`; zoom anchor = playhead if in the window else the centre; keyboard
+> `Cmd/Ctrl+wheel`, `+/-` (1.5× step), `F/Home`, `Z` kept; Fit of a 56-minute session works.
+> Merge **`e82514c`** (`merge: Epic 8 phase 4 remainder — follow gate, seconds-grid snap, ruler
+> zoom controls (E8-4.1/4.2/4.3)`; `--no-ff --signoff`; branch `feat/e8-4-timeline` from `main`
+> `7cc1c11`: `0c521f6`; 12 files, +1272/−46; new `src/ui/TimeGridSnap.h`,
+> `src/ui/TimelineRulerControls.h`); review `code-reviewer` **`approve with comments`** (no
+> blockers/majors). Gate 2 ASan (105, incremental) on `0c521f6`: build 1451 s, `ctest` **12/12**,
+> **537.07 s** (unit 8.53 s, integration 478.34 s); targeted ASan `timeline*,clip snap*,Epic 4
+> clip editing*` — unit 15/21 (431), integration 5/111. Numbers: Mac fast-set 3/3; `--i18n` OK;
+> `add_test=12`; unit **304 / 273 813** (105; Mac 273 800); targeted integration `timeline*,Epic 4
+> clip editing*,clip edits:*` 6/6 (167); `automation:*,markup:*,timeline seek*` 66/66 (2 894);
+> targeted unit 8/134; integration `timeline: ruler zoom buttons…` 1/16. **Deviations from
+> `EPIC8_UX_SPEC.md` §7:** the 4–400 px/s clamp was **not** introduced (R3 span model kept; min
+> span 1 s ≈ 1000 px/s; max `min(6 h, 1.05×session)`; on Fit `[-]` is active until 1.05× length,
+> `[+]` stops at 1 s); hairline readability threshold **6 px** (spec 8 px); hairline alpha **0.55**
+> (spec @60 %); split snaps to the grid only; button step **1.25×** vs keyboard 1.5×; zoom anchor
+> = playhead if in the window else centre; ruler cluster overlaps edge ticks/markers; the grid is
+> painted over the clips (0.55); with `timeSnapEnabled=false` (default) the previous whole-second
+> snap is gone (edges/0/playhead only; 1 s grid explicit only). **Phase 4 status: code complete
+> (E8-4.1/4.2a/4.2b/4.3); manual acceptance `MANUAL_TEST_EPIC8.md` `[4]` pending with the owner;
+> no per-phase dmg.** Installed dmg `c167ee3d…`/`d0d09ea9…` does not contain E8-3/E8-4/R7; `main`
+> HEAD `e82514c`. Docs: `EPIC8_GAPS.md`, `MANUAL_TEST_EPIC8.md`, `EPIC8_UX_SPEC.md`,
+> `PLAN_STUDIO_LEVEL.md`, `HANDOFF_MIX_MASTERING.md` §7.39, `HANDOFF_NEXT_SESSION.md`,
+> `docs/README.md`, `USAGE.md`/`USAGE_RU.md`; changelog `[1.41.0]`.
+>
+> **Last updated (previous),** 2026-12-25 (**delivery note: Epic 8 phase 3a/3b — runtime diagnostics, 28 px
 > status strip and active-channel input meters; no requirement text amended, no requirement IDs
 > added — FR/NFR unchanged**): **E8-3a** — `src/ui/RuntimeDiagnostics.h` (pure model: CPU
 > thresholds on the quantised integer percent `<70 ok / 70–90 warn / >90 overload`; XRUN `0 / 1–9 /
@@ -863,8 +914,8 @@
 > [§4.9](#49-recording-soak-parity--gate), [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned),
 > [§9](#9-roadmap-epics-09),
 > [`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) and [`docs/adr/`](adr/README.md).
-> Epic 8 (Arrangement UX) — in progress (phase 3 sync 2026-12-25: 1a/1b/2 + input package +
-> phase 3 3a/3b delivered; phase 4 partial via R3-5; phase 5 plan ready, implementation pending) —
+> Epic 8 (Arrangement UX) — in progress (phase 4 sync 2026-12-25: 1a/1b/2 + input package +
+> phase 3 3a/3b + phase 4 `e82514c` delivered in code; phase 5 next) —
 > [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md)
 > **Owner:** raw-radio project owner
 > **Repository:** https://github.com/raw-radio/raw-radio-studio
@@ -1326,7 +1377,7 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-MM-11 | **Reference A/B**: load the finished `cm` master (or any WAV) as a reference track and switch between mix and reference at matched loudness. | [target] | planned M4 |
 | FR-MM-12 | **Export scope** — full session, named region, or **selected tracks only** (stems) via `Renderer::Parameters::tracksToDo`; the export UI shows **progress** (`Handle::getProgress()`) and a working **Cancel** (`Handle::cancel()`). Neither is surfaced today. | [hard] | planned M2 |
 | FR-MM-13 | **Delivery format**: **24-bit WAV at the session rate (48 kHz)** only — session mix, region mix, per-track stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the existing `cm`/ffmpeg CLI; no encoder or distribution path ships in the app (NG11). | [hard] | planned M2 |
-| FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. | [hard] | **partial (R3, 2026-12-08)** — user zoom/pan/fit and follow are delivered and persisted (`src/ui/TimelineViewState.h`, `zoomToRange` exists); the window is expressed as `originSeconds` + `spanSeconds` rather than pixels-per-second, zoom-to-region is not wired to a UI action, and snap/grid (`EPIC8_GAPS.md` phase 4) remains open |
+| FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. | [hard] | **partial (R3, 2026-12-08)** — user zoom/pan/fit and follow are delivered and persisted (`src/ui/TimelineViewState.h`, `zoomToRange` exists); the window is expressed as `originSeconds` + `spanSeconds` rather than pixels-per-second, zoom-to-region is not wired to a UI action; snap/grid (Epic 8 phase 4) — **delivered in code** (`e82514c`: E8-4.2a `TimeGridSnap.h`, E8-4.2b snap chip/grid, E8-4.3 `[-][Fit][+]`; manual `[4]` pending) |
 | FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | **partial (2026-12-24, P4-4/P5-0/P5-1 on-site)** — framework `docs/PLUGIN_SET.md` (goals, admission criteria, verification procedure, install/scan, plugin-free path via `cm`/ffmpeg); **candidates in §4** (research `scout` + **on-site P5-1 2026-12-24** on 105 + macOS scan: x42-dpl v0.7.3 master chain OK, TP ON −0.981 dBTP at −1, state 459/460/455 B, `dpl:mono`, reopen/recipe, `monoSum` delta 0; LSP 1.2.38 `ovs=22` + `boost=0` −1.000 dBTP, state 2183 B; install 1.2.38 instead of apt 1.2.14), **still NOT approved** (pending LV2 editor/GUI, `ffmpeg ebur128`, end-to-end −13.5 LUFS, LSP mac, owner approval); stereo widener/Haas/doubler category — own plugin P5-2 (`raw-radio-studio-stereo`, local repo `543f279`), external candidates not chosen; ADR 0006 Accepted |
 | FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | **partial (2026-12-24, R7-1/R7-2/R7-3 delivered merge `338ca03`)** — v1 = R7 out-of-app: `studio/mentor/context.json` export (schema v1, read-only, `--open-project <dir> --export-context [<file>]`, compile-time guide sha256; `R7-1`), opencode skill + read-only agent in `mentor/opencode/` (`R7-2`), verifier `scripts/check-mentor-context.py` (21 unittests) + 5 acceptance cases prepared (`R7-3`, manual run with a real model pending — `MANUAL_TEST_AGENT.md`); in-app Assistant — separate owner decision (NG12 amendment); `JUCE_USE_CURL=0`; on 105 `qwen2.5vl:7b` lacks tool-calling — owner chooses the model (`EPIC9_GAPS.md` §5.7) |
 | FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 Accepted (2026-12-24, [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)); mono check contract [`MONO_CHECK.md`](MONO_CHECK.md) (P5-0 docs; **mono-check measurement delivered 2026-12-24, merge `3f0acce`, P5-3.1** — `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` in `WavExport::Measurements`, `--measure` JSON and `.report.json` `measured`; UI control not in v1). | [target] | **partial** — mono-check measurement delivered (`3f0acce`, FR-MM-17/NG9); own plugin P5-2 — local repo `raw-radio-studio-stereo` (`543f279`, mono-safe M/S widener `width`/`delay`/`decay`/`mono_compatibility`/`mix`/`low_cut`, macOS VST3/AU built, tests 16/119 329; remote/Linux/CI/acceptance pending; not bundled); external on-site P5-1 done on 105 + macOS scan (candidates not approved); P5-3.4 guide updated (`MIXING_GUIDE.md` §6.1); P5-4 manual acceptance pending |
@@ -3083,8 +3134,8 @@ preset management, transient region selection) are tracked in
 
 ### Epic 8 — Arrangement UX
 
-**Status: in progress** — phases 1a, 1b, 2, the input-routing & recording-semantics package and
-phase 3 (3a/3b, code) are delivered; phase 4 is partial; phase 5 is not started (see the status
+**Status: in progress** — phases 1a, 1b, 2, the input-routing & recording-semantics package, phase 3
+(3a/3b, code) and phase 4 (E8-4.1/4.2a/4.2b/4.3, code) are delivered; phase 5 is not started (see the status
 note at the end of this section and [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md)). This epic records the
 **owner-agreed** arrangement/UX
 rework as a frozen, phase-ordered plan. It is an *interface/ergonomics* epic: it does not
@@ -3105,7 +3156,7 @@ runtime health read-outs, a zoomable/snapping timeline, and loop/punch recording
 | **1b** | **In-lane track controls**, at the left of each lane: **arm / mute / solo + input selector + mini level indicator**. Keyboard shortcuts for arm/record; **clicking the lane arms/disarms** (retained). |
 | **2** | **Waveform.** Live take drawn from `Engine::getRecordingThumbnailManager()->getThumbnailFor(file)` (the engine writes peaks on the audio thread — RT-safe); ordinary clips drawn via `te::SmartThumbnail`. The waveform is drawn **instead of** the current solid `brand::accent` fill (background dimmed, waveform in the brand colour). |
 | **3** | **Status-bar diagnostics**: latency (round-trip) + **xrun** + **CPU%**. Input meters show **only active channels, in L/R pairs** (today they are hard-wired to 2 channels). *(The «L/R pairs» shorthand predates the concert recorder; for the record/input view it is superseded by the per-channel meters of R2 — FR-CAP-17/23, FR-MET-5. L/R applies to track/master buses, Epic 9 R4.)* **Delivered in code 2026-12-25 (3a `678374a`, 3b `6a80bec`)**: 28 px status strip with LAT·XRUN·CPU triad + compact meter, `AudioEngine::getXRunCount()` (no Tracktion patch), `MeterPanel` IN on fixed hardware pairs; manual `[3]` pending. |
-| **4** | **Timeline**: **pixels-per-second zoom (4–400 px/s)** via Ctrl+wheel and buttons; **page auto-scroll only while playing**; **snap by seconds, off by default**, steps **0.1 / 0.25 / 1 s**. |
+| **4** | **Timeline**: **pixels-per-second zoom (4–400 px/s)** via Ctrl+wheel and buttons; **page auto-scroll only while playing**; **snap by seconds, off by default**, steps **0.1 / 0.25 / 1 s**. **Delivered in code 2026-12-25 (`e82514c`: E8-4.1 follow gate, E8-4.2a/b seconds-grid snap, E8-4.3 ruler zoom controls `[-][Fit][+]` + snap chip; base R3-5 `d91b3b2`)**: span model kept instead of the 4–400 px/s clamp (min span 1 s, max `min(6 h, 1.05×session)`), hairlines 6 px / alpha 0.55, split grid-only; manual `[4]` pending. |
 | **5** | **Recording**: **loop-record first** (transport loop in/out + `record()`), **then punch-in/out** (same loop range + `edit->recordingPunchInOut = true`). **Pre-roll = the existing count-in** (FR-REC-10). |
 
 **Related requirements:** FR-ED-1 (arrangement view), FR-ED-7 (snap/grid — `[target]`,
@@ -3136,12 +3187,13 @@ punch/loop-record `[target]`; both are annotated in their gaps docs.
   multichannel metering is limited to active L/R pairs. Recorded in
   [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md) §«Design decisions».
 
-> **Epic 8 — in progress (phase 3 sync, 2026-12-25).** Phases 1a/1b/2 and the input-routing &
+> **Epic 8 — in progress (phase 4 sync, 2026-12-25).** Phases 1a/1b/2 and the input-routing &
 > recording-semantics package are delivered; phase 3 (3a/3b) is delivered in code
-> (`678374a`/`6a80bec`; manual `[3]` pending); phase 4 is partially delivered via Epic 9 R3-5
-> (`d91b3b2`); phase 5 is not started — **plan ready, implementation pending**; live status, plans
-> and defaults (XRUN `--/unavailable`, no Tracktion patch; compact meter + `MeterPanel` pairs;
-> loop gesture only in 6 px band; loop/punch model-driven only; **no per-phase dmg**) —
+> (`678374a`/`6a80bec`; manual `[3]` pending); phase 4 is delivered in code (`e82514c`:
+> E8-4.1/4.2a/4.2b/4.3; base R3-5 `d91b3b2`; manual `[4]` pending); phase 5 is not started — **next**;
+> live status, plans and defaults (XRUN `--/unavailable`, no Tracktion patch; compact meter +
+> `MeterPanel` pairs; loop gesture only in 6 px band; loop/punch model-driven only; **no per-phase
+> dmg**) —
 > [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md), manual checklist
 > [`docs/MANUAL_TEST_EPIC8.md`](docs/MANUAL_TEST_EPIC8.md). This entry freezes the scope, the
 > phase order, and the delivery/verification rules so the work is not re-litigated phase by
@@ -3610,6 +3662,74 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.41.0] — 2026-12-25 — Epic 8: phase 4 follow gate, seconds-grid snap and ruler zoom controls
+
+- **Delivery note — no requirement text amended, no requirement IDs added.** Epic 8 phase 4 code
+  complete (E8-4.1/4.2a/4.2b/4.3); manual acceptance `[4]` pending; no per-phase dmg.
+- **E8-4.1 — follow gate (merge `e82514c`; branch `feat/e8-4-timeline` from `main` `7cc1c11`:
+  `0c521f6`; `--no-ff --signoff`; 12 files, +1272/−46; new `src/ui/TimeGridSnap.h`,
+  `src/ui/TimelineRulerControls.h`).** `TimelineViewState.h` `shouldFollowTransport(isPlaying,
+  isRecording, followFlag)` + `followPlayheadIfRolling(...)`; `MainComponent::refreshTimelineWindow`
+  uses the gate — follow only while playing/recording; a stopped seek / playhead drag does not
+  move the window; the take-tracker is unchanged. Tests: `timeline view: follow only runs while
+  transport rolls`, `timeline view: stopped seek does not pan`.
+- **E8-4.2a — `TimeGridSnap.h` (pure).** `nearestGrid` O(1) (`floor(t/step + 0.5 + 1e-9) * step`
+  from 0; half tie → up); steps 0.1 / 0.25 / 1 s (default 0.25, `enabled=false`); `snapTime(
+  candidate, gridStep, edges, threshold)` — grid quantises when the step is enabled; an edge within
+  the threshold wins if closer or equal (tie → edge; ties among edges → earlier time); grid off =
+  historical edge-snap; `hairlinesReadable(pxPerSecond, step, minSpacingPx=6)`; `stepFromSetting`
+  strictly `"0.1"/"0.25"/"1"` (off/garbage → 0.25); `stepForSetting`. Tests: `clip snap: grid is off
+  by default and steps are validated`, `clip snap: 0.25 s snaps to nearest with deterministic
+  ties`, `clip snap: edge wins when closer than grid`, `clip snap: hairlines hidden below readable
+  spacing`.
+- **E8-4.2b — snap UI/settings.** Persist `ui.timeSnapEnabled=false`, `ui.timeSnapSeconds=0.25`
+  (validated on read; `persistTimeSnap` + `persistUiState`); `snapEdgesFor` no longer generates
+  every whole second O(length) — clip edges + `0` + playhead only; move/trim use `snapTime`, split
+  uses `nearestGrid` (grid only; raw playhead at a clip edge), `Alt` bypasses everything; hairline
+  grid in `paint` over `trackLaneArea` (alpha 0.55 `brand::border`) when `hairlinesReadable`,
+  hidden only during an Alt-drag; snap chip in the ruler `Snap off/0.1/0.25/1` (left click cycles
+  off→0.1→0.25→1→off, right click opens the menu, status message on change); 16 `Timeline_*` keys
+  EN/RU (+ unit budgets).
+- **E8-4.3 — `TimelineRulerControls.h`.** `[-] 24×20 · [Fit] 32×20 · [+] 24×20` + snap chip 76×20
+  in the ruler's right cluster (gaps 4/8/8, inset 8; chip dropped on a narrow ruler; cluster valid
+  from 104 px); paint/hover/disabled/tooltips/hit-test; control clicks never seek/scrub/select; a
+  disabled button consumes the click with no callback; right click on the chip opens the menu;
+  `TimelineViewState`: `zoomButtonStep=1.25`, `fitSpanSeconds` (floor 10 s / cap 6 h),
+  `maxSpanSeconds = min(6 h, 1.05×session)`, `canZoomIn/Out`, `isFitView`, `pixelsPerSecond`;
+  shared `zoomTimelineBy`/`timelineZoomIn/Out`/`timelineFit`; `pushTimelineControls` from
+  `refreshTimelineWindow`; zoom anchor = playhead if in the window else centre; keyboard
+  `Cmd/Ctrl+wheel`, `+/-` (1.5× step), `F/Home`, `Z` kept; Fit of a 56-minute session works.
+  Tests: `Timeline view: ruler zoom buttons stop at the view limits and detect fit`, `timeline
+  ruler: zoom buttons and snap chip fit inside the ruler`; integration `timeline: ruler zoom
+  buttons invoke callbacks and never seek` (16 assertions).
+- **Review (`code-reviewer`):** **`approve with comments`** (no blockers/majors; follow-ups:
+  cluster-gap clicks fall through to scrub/seek; hairlines over the name overlay; disabled
+  look/hover; `tr()` in `Timeline::paint` every frame; unused `pixelsPerSecond` helper; test gaps
+  `snapTime` negative/NaN/edge boundary, chip cycle/persist, Alt-drag hairline hide, follow
+  integration).
+- **Gate 2 ASan (105, incremental) on `0c521f6`:** build 1451 s, `ctest` **12/12**, **537.07 s**
+  (unit 8.53 s, integration 478.34 s); targeted ASan `timeline*,clip snap*,Epic 4 clip editing*` —
+  unit 15/21 (431), integration 5/111. Numbers: Mac fast-set 3/3; `--i18n` OK; `add_test=12`; unit
+  **304 / 273 813** (105; Mac 273 800); targeted integration `timeline*,Epic 4 clip editing*,clip
+  edits:*` 6/6 (167); `automation:*,markup:*,timeline seek*` 66/66 (2 894); targeted unit 8/134;
+  integration `timeline: ruler zoom buttons…` 1/16.
+- **Deviations from `EPIC8_UX_SPEC.md` §7:** no 4–400 px/s clamp (R3 span model kept; min span 1 s
+  ≈ 1000 px/s; max `min(6 h, 1.05×session)`; on Fit `[-]` still active to 1.05× length, `[+]`
+  stops at 1 s); hairline readability threshold **6 px** (spec 8 px); alpha **0.55** (spec @60 %);
+  split snaps to the grid only; button step 1.25× vs keyboard 1.5×; zoom anchor = playhead if in
+  the window else centre; ruler cluster overlaps edge ticks/markers; grid painted over clips
+  (0.55); with `timeSnapEnabled=false` (default) the previous whole-second snap is gone
+  (edges/0/playhead only; 1 s grid explicit only).
+- **Status:** Epic 8 phase 4 — code complete (E8-4.1/4.2a/4.2b/4.3); manual acceptance
+  `MANUAL_TEST_EPIC8.md` `[4]` pending with the owner; installed dmg `c167ee3d…`/`d0d09ea9…` does
+  not contain E8-3/E8-4/R7; `main` HEAD `e82514c`. Queue: phase 5 (E8-5.0 mandatory probe of
+  Tracktion 3.5 loop/punch semantics → E8-5.1 loop-range + loop playback → 5.2 loop band/gestures →
+  5.3 loop-record → 5.4 punch-in/out → 5.5 guards/i18n/acceptance) → final acceptance / optional
+  dmg.
+- **Docs synced:** `EPIC8_GAPS.md`, `MANUAL_TEST_EPIC8.md`, `EPIC8_UX_SPEC.md`,
+  `PLAN_STUDIO_LEVEL.md`, `HANDOFF_MIX_MASTERING.md` §7.39/§1/§11, `HANDOFF_NEXT_SESSION.md`,
+  `USAGE.md`/`USAGE_RU.md`, `docs/README.md`.
 
 ### [1.40.0] — 2026-12-25 — Epic 8: phase 3 runtime diagnostics, 28 px status strip and active-channel meters
 

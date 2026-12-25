@@ -2,13 +2,94 @@
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.38, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
-`§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (фаза 3); план —
+§7.7–§7.39, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
+`§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (фаза 4); план —
 [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5, §5.5, §5.7, §6, §7);
-канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.40.0**; **Epic 8 фаза 3a/3b — код
-доставлен**).
+канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.41.0**; **Epic 8 фаза 4 — code
+complete**).
 
-## 0. Снимок 2026-12-25 (новый) — Epic 8 фаза 3 (3a/3b) код доставлен (`678374a`/`6a80bec`); ручная приёмка `[3]` pending
+## 0. Снимок 2026-12-25 (новый) — Epic 8 фаза 4 (E8-4.1/4.2a/4.2b/4.3) — code complete (`e82514c`); ручная приёмка `[4]` pending
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `e82514c`** — `merge: Epic 8 phase 4 remainder — follow gate, seconds-grid snap, ruler zoom controls (E8-4.1/4.2a/4.2b/4.3)` (`--no-ff --signoff`; ветка `feat/e8-4-timeline` от `main` `7cc1c11`: `0c521f6`; **12 файлов, +1272/−46**; новые `src/ui/TimeGridSnap.h`, `src/ui/TimelineRulerControls.h`); ранее merge `6a80bec` (3b, `9949f5e`; 4 файла, +648/−51; `src/ui/InputMeterPairs.h`), merge `678374a` (3a, `ab6ed79` + фикс `05aaa7b`; 11 файлов, +1463/−8; `src/ui/RuntimeDiagnostics.h`), docs `e319528`, merge R7 `338ca03`; + текущий docs-коммит (локально, не запушен) |
+| Ревью | `code-reviewer`: **`approve with comments`** (блокеров/мажоров нет) |
+| Гейт 2 (ASan) | на `0c521f6` (105, инкрементально): сборка **1451 s**, `ctest` **12/12**, **537.07 s** (unit 8.53 s, integration 478.34 s); targeted ASan `timeline*,clip snap*,Epic 4 clip editing*` — unit 15/21 (431), integration 5/111 |
+| Числа | Mac fast-set **3/3**; `--i18n` OK; `add_test=12`; unit **304 / 273 813** (105; Mac 273 800); targeted integration `timeline*,Epic 4 clip editing*,clip edits:*` **6/6 (167)**; `automation:*,markup:*,timeline seek*` 66/66 (2 894); targeted unit 8/134; integration `timeline: ruler zoom buttons…` 1/16 |
+| Что вошло | **E8-4.1:** `TimelineViewState.h` `shouldFollowTransport(isPlaying, isRecording, followFlag)` + `followPlayheadIfRolling(...)`; `MainComponent::refreshTimelineWindow` — follow только при play/record; остановленный seek/драг playhead окно не двигает; take-tracker не изменён. **E8-4.2a:** `TimeGridSnap.h` (`nearestGrid` O(1), шаги 0.1/0.25/1, default 0.25/enabled=false; `snapTime(candidate, gridStep, edges, threshold)` — edge побеждает если ближе/равно, tie→edge, внутри edges tie→меньшему времени; `hairlinesReadable(px/s, step, 6)`; `stepFromSetting` строго `"0.1"/"0.25"/"1"`, мусор→0.25; `stepForSetting`). **E8-4.2b:** persist `ui.timeSnapEnabled=false`, `ui.timeSnapSeconds=0.25` (`persistTimeSnap`/`persistUiState`); `snapEdgesFor` — только края клипов + `0` + playhead (не все секунды); move/trim `snapTime`, split `nearestGrid` (только сетка; на границе клипа — raw playhead); `Alt` обходит всё; hairline-сетка в `paint` (alpha 0.55 `brand::border`) при `hairlinesReadable`; snap-чип `Snap off/0.1/0.25/1` (левый клик — цикл, правый — меню, статус); 16 ключей `Timeline_*` EN/RU. **E8-4.3:** `TimelineRulerControls.h` `[-] 24×20 · [Fit] 32×20 · [+] 24×20` + snap-чип 76×20 в правом кластере (gap 4/8/8, inset 8; узкий ruler — чип опускается; кластер валиден с 104 px); клики не seek/scrub/select; disabled потребляет клик; `TimelineViewState`: `zoomButtonStep=1.25`, `fitSpanSeconds` (floor 10 s / cap 6 h), `maxSpanSeconds=min(6h, 1.05×session)`, `canZoomIn/Out`, `isFitView`, `pixelsPerSecond`; общие `zoomTimelineBy`/`timelineZoomIn/Out`/`timelineFit`; `pushTimelineControls`; якорь zoom — playhead если в окне, иначе центр; клавиатура `Cmd/Ctrl+wheel`, `+/-` (1.5×), `F/Home`, `Z` сохранены; Fit 56-мин сессии |
+| Решения/откл. | Отклонения от `EPIC8_UX_SPEC.md` §7: 4–400 px/s **не вводился** (R3 span-модель; min span 1 s ≈ 1000 px/s; max `min(6h, 1.05×session)`; на Fit `[-]` активна до 1.05× длины, `[+]` стоп на 1 s); hairlines 6 px (спека 8), alpha 0.55 (@60 %), split grid-only, кнопка 1.25× vs клавиатура 1.5×, якорь playhead/центр, кластер перекрывает крайние тики/маркеры, сетка поверх клипов; при `timeSnapEnabled=false` (дефолт) прежней целосекундной привязки нет (края/0/playhead; 1 s явно); per-phase dmg нет |
+| Установка | установленная сборка (`c167ee3d…`/`d0d09ea9…`, build `a1dbdf4`/code `a922bbe`) **E8-3/E8-4 и R7 не содержит**; installed — awaiting owner acceptance; новая dmg — по решению владельца |
+| Статус | Epic 8 фаза 4 (E8-4.1/4.2a/4.2b/4.3) — **code complete**; ручная приёмка `MANUAL_TEST_EPIC8.md` `[4]` — **pending у владельца**; E8-4.4 docs/acceptance; фаза 3 `[3]` — pending у владельца |
+| Follow-up'ы (не блокеры) | клики в gap'ах внутри `clusterBounds()` проваливаются в scrub/seek (consume без callback); hairlines поверх name-overlay; disabled-вид/hover при `!isEnabled()`; `tr()` в `Timeline::paint` каждый кадр; `pixelsPerSecond` helper не используется; тест-гэпы (`snapTime` negative/NaN/edge boundary, cycle/persist settings, Alt-drag hairline hide, follow integration); ручной визуал `[4]` pending |
+| Статусы/спека | `STUDIO_SPEC.md` **1.41.0** (delivery note Epic 8 phase 4; changelog `[1.41.0]`); `EPIC8_GAPS.md` фаза 4; `MANUAL_TEST_EPIC8.md` `[4]`; `EPIC8_UX_SPEC.md` статус-блок + §7 note; `PLAN_STUDIO_LEVEL.md`; `HANDOFF_MIX_MASTERING.md` §7.39/§1/§11; `USAGE.md`/`USAGE_RU.md`; `docs/README.md` |
+| Очередь | **Epic 8 фаза 5** (планы — `EPIC8_GAPS.md`; per-phase dmg не делать): **E8-5.0** обязательный probe семантики Tracktion 3.5 loop/punch → **E8-5.1** loop-range + loop playback → **5.2** loop band/жесты → **5.3** loop-record → **5.4** punch-in/out → **5.5** guards/i18n/приёмка (model-driven, concert/legacy — отказ; loop-жест только в 6 px band) → финальная приёмка / опц. dmg; ручные приёмки `[3]`/`[4]` — pending; **R7 acceptance — ручной**; **in-app Assistant — отдельным решением владельца (NG12)**; P5-1/P5-2/P5-4 — owner acceptance; P5-2 remote/Linux/CI — владелец; очистка кандидатов R — только по решению владельца; фикс macOS-раннера — отдельной строкой |
+| Детали | `EPIC8_GAPS.md` (фаза 4); `HANDOFF_MIX_MASTERING.md` §7.39; `MANUAL_TEST_EPIC8.md` `[4]`; `EPIC8_UX_SPEC.md`; `STUDIO_SPEC.md` 1.41.0; `USAGE.md`/`USAGE_RU.md`; `docs/README.md` |
+
+**Стартовый промпт (Epic 8 фаза 5, 2026-12-25):**
+
+```text
+Repo: raw-radio-studio, main HEAD e82514c (merge: Epic 8 phase 4 remainder — follow gate,
+seconds-grid snap, ruler zoom controls (E8-4.1/4.2a/4.2b/4.3); --no-ff --signoff; branch
+feat/e8-4-timeline from main 7cc1c11: 0c521f6; 12 files, +1272/-46; new src/ui/TimeGridSnap.h,
+src/ui/TimelineRulerControls.h) + current docs commit (local, not pushed). Earlier: merge 6a80bec
+(3b: 9949f5e; 4 files, +648/-51; src/ui/InputMeterPairs.h), merge 678374a (3a: ab6ed79 +
+05aaa7b; 11 files, +1463/-8; src/ui/RuntimeDiagnostics.h), docs e319528, merge R7 338ca03.
+Installed build (a1dbdf4/a922bbe): dmg
+c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7 (15 295 314 B), binary
+d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6 (33 118 144 B, --version 0.1.3)
+— installed, awaiting owner acceptance; it does NOT contain E8-3/E8-4 or R7; new dmg by owner
+decision; rollback $TMPDIR/raw-radio-studio-rollback/
+Applications-raw-radio-studio.app.20261224T165747Z/ = prior f52f156. Epic 8 phase 4 remainder
+DELIVERED in code (merge e82514c): E8-4.1 — TimelineViewState.h shouldFollowTransport(
+isPlaying, isRecording, followFlag) + followPlayheadIfRolling(...); refreshTimelineWindow
+follow only while playing/recording; stopped seek/drag does not pan; take-tracker unchanged.
+E8-4.2a — TimeGridSnap.h (pure): nearestGrid O(1), steps 0.1/0.25/1 (default 0.25,
+enabled=false), snapTime(candidate, gridStep, edges, threshold) (grid quantises when enabled;
+edge wins if closer/equal, tie->edge; edges tie->earlier; grid off = historical edge-snap),
+hairlinesReadable(px/s, step, 6), stepFromSetting strictly "0.1"/"0.25"/"1" (garbage->0.25),
+stepForSetting. E8-4.2b — persist ui.timeSnapEnabled=false, ui.timeSnapSeconds=0.25; snapEdgesFor
+only clip edges + 0 + playhead; move/trim snapTime, split nearestGrid (grid only; raw playhead
+at a clip edge); Alt bypasses everything; hairline grid in paint (alpha 0.55 brand::border) when
+hairlinesReadable, hidden only during Alt-drag; snap chip Snap off/0.1/0.25/1 (left click
+cycles, right click menu, status on change); 16 Timeline_* keys EN/RU. E8-4.3 —
+TimelineRulerControls.h: [-] 24x20, [Fit] 32x20, [+] 24x20 + snap chip 76x20 in the right
+cluster (gaps 4/8/8, inset 8; chip dropped on narrow ruler; cluster valid from 104 px); clicks
+never seek/scrub/select; disabled button consumes the click; right click chip -> menu;
+TimelineViewState: zoomButtonStep=1.25, fitSpanSeconds (floor 10 s / cap 6 h), maxSpanSeconds =
+min(6h, 1.05xsession), canZoomIn/Out, isFitView, pixelsPerSecond; shared zoomTimelineBy/
+timelineZoomIn/Out/timelineFit; pushTimelineControls; zoom anchor = playhead if in window else
+centre; keyboard Cmd/Ctrl+wheel, +/-, F/Home, Z kept; Fit of a 56-min session works. Deviations
+from UX §7: no 4-400 px/s clamp (R3 span model; min span 1 s ~1000 px/s; max min(6h, 1.05x
+session); on Fit [-] active to 1.05x length, [+] stops at 1 s); hairlines 6 px, alpha 0.55,
+split grid-only, button 1.25x vs keyboard 1.5x, anchor playhead/centre, cluster overlaps edge
+ticks/markers, grid over clips; timeSnapEnabled=false (default) = no whole-second snap
+(edges/0/playhead only; 1 s explicit only). Review code-reviewer: approve with comments (no
+blockers/majors). Gate 2 ASan (105, incremental) on 0c521f6: build 1451 s, ctest 12/12,
+537.07 s (unit 8.53 s, integration 478.34 s); targeted ASan timeline*,clip snap*,Epic 4 clip
+editing* — unit 15/21 (431), integration 5/111. Numbers: Mac fast-set 3/3; --i18n OK;
+add_test=12; unit 304 / 273 813 (105; Mac 273 800); targeted integration timeline*,Epic 4 clip
+editing*,clip edits:* 6/6 (167); automation:*,markup:*,timeline seek* 66/66 (2894); targeted
+unit 8/134; integration timeline: ruler zoom buttons... 1/16. Phase 4 status: code complete;
+manual acceptance MANUAL_TEST_EPIC8.md [4] PENDING (owner); no per-phase dmg. Follow-ups (not
+blockers): cluster-gap clicks fall through to scrub/seek; hairlines over name-overlay; disabled
+look/hover; tr() in Timeline::paint per frame; unused pixelsPerSecond helper; test gaps
+(snapTime negative/NaN/edge boundary, chip cycle/persist, Alt-drag hairline hide, follow
+integration); manual visual pending. Queue: Epic 8 phase 5 (E8-5.0 mandatory probe of Tracktion
+3.5 loop/punch semantics -> E8-5.1 loop-range + loop playback -> 5.2 loop band/gestures -> 5.3
+loop-record -> 5.4 punch-in/out -> 5.5 guards/i18n/acceptance; model-driven only, concert/legacy
+refused; loop gesture only in the 6 px band) -> final acceptance / optional dmg; phase 3
+manual [3] and phase 4 manual [4] pending (owner); R7 acceptance — manual (owner); in-app
+Assistant — separate owner decision (NG12); owner acceptance of the installed build per
+MANUAL_TEST_P2/P4/I18N 8/P5 [5-3]/CONCERT_PREP/C4/P1/C3/FX_WINDOWS; P5-1/P5-2/P5-4 owner
+acceptance; P5-2 remote/Linux/CI owner; cleanup candidates only on owner decision. Documents:
+STUDIO_SPEC.md 1.41.0 (delivery note Epic 8 phase 4; changelog [1.41.0]), EPIC8_GAPS.md phase
+4, MANUAL_TEST_EPIC8.md [4], EPIC8_UX_SPEC.md status block + §7 note, PLAN_STUDIO_LEVEL.md,
+HANDOFF_MIX_MASTERING.md 7.39/1/11, HANDOFF_NEXT_SESSION.md, docs/README.md, USAGE.md/USAGE_RU.md.
+```
+
+---
+
+## 0-пред-Epic8-4 2026-12-25 — Epic 8 фаза 3 (3a/3b) код доставлен (`678374a`/`6a80bec`); ручная приёмка `[3]` pending (история)
 
 | Что | Значение |
 |---|---|
