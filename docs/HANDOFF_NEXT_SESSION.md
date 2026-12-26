@@ -8,7 +8,18 @@
 канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.44.0**; **Epic 8 фаза 5c —
 delivered in code**).
 
-## 0. Снимок 2026-12-26 (новый) — recording-session reopen fix (баг 0.1.4) доставлен (`7577cca`); новая сборка + переустановка → восстановление концертов → приёмка 0.1.4
+## 0. Снимок 2026-12-26 (новый) — 0.1.5 (`c0e30bd`, тег `v0.1.5-alpha`) собрана, установлена; восстановление/verify обоих концертов выполнено; приёмка — владельцу
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `c0e30bd`** — `chore(release): bump version to 0.1.5 and add changelog entry` (тег `v0.1.5-alpha` запушен; CMake VERSION 0.1.5); содержит merge `7577cca` (recording-session reopen fix: `0a4f7cc`+`259d1fa`+`e348ba7`, ревью `approve`, ASan 12/12 на `e348ba7`) + docs `a3fc570` |
+| Установка | **0.1.5 установлена (devops 2026-12-26)** — `scripts/local-macos-build.sh --jobs 4 --test` exit 0, fast-set **3/3** (configure 10 s + build 5636 s + test 11 s, всего ~1:34:19; полная пересборка 267 шагов из-за смены версии в CMake; ccache 1425/3893 = 36.60 %, cache 1.4/5.0 GB); бинарь sha256 `17c660aa4cd66df4e40a53f5f0f489eb97cec8eca031b1e29b18f022fcfc598f` (33 387 632 B, `--version` 0.1.5, Info.plist 0.1.5/0.1.5); dmg `dist/raw-radio-studio-0.1.5-macos-arm64.dmg` — 15 416 212 B, mtime 2026-12-26 19:21:32 MSK, sha256 `3ee00f4b0e6362b33e2df5da7eb50ec13bab0da23a9295c39cf35fb0fbb0a8dc`, `hdiutil verify` VALID; atomic swap, quarantine снят (`xattr -lr` пуст), GUI не запускался; **installed — awaiting owner acceptance**; rollback `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261226T162146Z/` = 0.1.4 `aed06c0` (бинарь `b90c55e0…`) |
+| Восстановление концертов | **выполнено headless CLI (без `--rebuild-from-record`), оба `--verify` → `ok:true`:** `concert-19-12-2026` — `tracks:13`, clips 13/13, offset 0, length 6134.972, модель hw 1..12,14, `repaired 12 concert clip(s)…`; `concert-19-12-2026-full` — `tracks:10`, clips 10/10, offset 0, length 11923.943, модель hw 1..5,9..12,14, `dro`/`efir_mic` вернулись, `mic_1`/`Track 10`/дублей нет, бэкап `session.tracktionedit.bak-20261226T192153Z` (reconcile прошёл на авто-открытии последней сессии `--help`-пробой — см. §1/§7.44); сырьё (`record.json`, `audiofiles/`, `journal.jsonl`) не изменилось; `studio.before-fix` не трогались. Логи: `$TMPDIR/opencode/concert-recover-015/`. Детали — `HANDOFF_MIX_MASTERING.md` §7.44 |
+| Статус | 0.1.5 — **installed — awaiting owner acceptance**; recording-session reopen fix — в установленной сборке (санити-чек строк: `no layout changes were applied`, `Session track layout repaired`, ` Preserved `, `--rebuild-from-record`); ручные приёмки `[3]`/`[4]`/`[5]` и `MANUAL_TEST_0.1.4.md` — **pending у владельца** |
+| Очередь | **владелец: перезапуск GUI + приёмка** (концерты `concert-19-12-2026`/`-full` открыть и послушать, `MANUAL_TEST_0.1.4.md`) → финальная приёмка Epic 8 фаза 5d / опц. финальный dmg; `rap-*`/`lissa-day-041226` — по желанию; `concert-2026-12-12` — только после `cp -R studio studio.before-fix`; R7 acceptance — ручной; in-app Assistant — отдельным решением (NG12); P5-1/P5-2/P5-4 — owner acceptance; очистка кандидатов R — только по решению владельца |
+| Детали | `HANDOFF_MIX_MASTERING.md` §7.44/§7.43/§1/§11; `CHANGELOG.md` `[0.1.5-alpha]`; `docs/README.md` |
+
+## 0-pre-0.1.5 2026-12-26 — recording-session reopen fix (баг 0.1.4) доставлен (`7577cca`); новая сборка + переустановка → восстановление концертов → приёмка 0.1.4 (история)
 
 | Что | Значение |
 |---|---|

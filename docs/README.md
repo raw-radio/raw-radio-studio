@@ -118,9 +118,13 @@ licensing/corresponding-source section).
   `338ca03`** (R7-1 `context.json` export, R7-2 `mentor/opencode/` skill + read-only agent, R7-3
   verifier `scripts/check-mentor-context.py` + 5 acceptance cases; FR-MM-16 partial; manual run
   with a real model pending — `MANUAL_TEST_AGENT.md`; in-app Assistant — separate owner decision,
-  NG12; §5.7); **new dmg install 2026-12-25 (0.1.4, build `aed06c0`/tag `v0.1.4-alpha`; dmg
-  `c42ec699…`, binary `b90c55e0…`, contains E8-3/4/5a/5b/5c + R7)** — installed, awaiting owner
-  acceptance; previous install 2026-12-24 (0.1.3, build `a1dbdf4`/code `a922bbe`) — history;
+  NG12; §5.7); **new dmg install 2026-12-26 (0.1.5, build `c0e30bd`/tag `v0.1.5-alpha`; dmg
+  `3ee00f4b…`, binary `17c660aa…`, recording-session reopen fix `7577cca`; owner concerts
+  `concert-19-12-2026` and `concert-19-12-2026-full` recovered headless, verify `ok:true`
+  tracks 13/10, clips 13/13 and 10/10)** — installed, awaiting owner acceptance; previous
+  install 2026-12-25 (0.1.4, build `aed06c0`/code `v0.1.4-alpha`, dmg `c42ec699…`, binary
+  `b90c55e0…`, contained the recording-session reopen bug) — history; earlier 2026-12-24
+  (0.1.3, build `a1dbdf4`/code `a922bbe`) — history;
   **stage R1 (read-only concert-master session import)
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
@@ -296,11 +300,10 @@ licensing/corresponding-source section).
   per-phase dmg — no.
 - [`MANUAL_TEST_0.1.4.md`](MANUAL_TEST_0.1.4.md) — **полный приёмочный гайд по всем функциям
   0.1.4** (все функции 0.1.4 vs 0.1.3 + E8-3/4/5a/5b/5c + R7 + регрессия; **397 тест-кейсов**,
-  ID без дублей; консолидирует `MANUAL_TEST_*`); установка 0.1.4 выполнена (`aed06c0`/`v0.1.4-alpha`),
-  статус — **pending у владельца**. **Внимание:** установленная 0.1.4 (`aed06c0`) содержит баг
-  recording-session reopen (установленная сборка требует обновления: фикс `7577cca` + новая
-  сборка/переустановка + восстановление концертов владельца — см.
-  `HANDOFF_MIX_MASTERING.md` §7.43).
+  ID без дублей; консолидирует `MANUAL_TEST_*`); статус — **pending у владельца**. **Внимание:**
+  баг recording-session reopen был только в 0.1.4 (`aed06c0`); установленная **0.1.5** (`c0e30bd`/`v0.1.5-alpha`)
+  содержит фикс `7577cca`, концерты владельца восстановлены и проверены `--verify` (`ok:true`;
+  см. `HANDOFF_MIX_MASTERING.md` §7.44).
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
   `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
   `Ab_*` EN/RU keys with layout budgets, manual checks (§9).
