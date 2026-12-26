@@ -716,7 +716,10 @@ namespace rrs
             finalize, and an older edit may reference `Recordings/*`). One
             full-length clip per channel, exactly like the cm import. Saves the
             edit when something changed. */
-        bool remapConcertClipsToCanonical (const std::vector<StudioProject::Channel>& channels);
+        bool remapConcertClipsToCanonical (const std::vector<StudioProject::Channel>& channels,
+                                           bool* sourcesRepointed = nullptr,
+                                           int* geometryRepaired = nullptr,
+                                           int* misplacedRemoved = nullptr);
 
         /** Diagnostic: how many clips resolve on disk, and which files are missing. */
         struct ClipResolution
@@ -890,6 +893,15 @@ namespace rrs
         void adoptConcertInputModel (const std::vector<int>& hardwareInputs,
                                      const juce::StringArray& roles);
 
+        /** Replaces a stale/mismatched concert model with the manifest preset while
+            KEEPING the saved model's extra (non-channel) rows that belong to the
+            user's surviving input tracks (a track added in a concert session, even
+            with its default `Track N` name): each surviving input track gets a row
+            with its engineItemID, display name and hardware mapping preserved.
+            Returns the number of preserved extra rows (also in `preservedOut`). */
+        int replaceConcertInputModelPreservingUsers (const std::vector<int>& hardwareInputs,
+                                                     const juce::StringArray& roles);
+
         //==============================================================================
         // Recording by the Inputs/Tracks model (Epic 9, stage R2b-2)
 
@@ -952,6 +964,12 @@ namespace rrs
             Returns false with `lastError` when there is no record.json or the
             rebuild cannot be opened. */
         bool rebuildFromRecordingJson();
+
+        /** Rebuilds `<root>/studio` from `record.json` + `audiofiles` even when the
+            current Edit is unreadable/not open: backs both files up (`.bak-<UTC>`,
+            unique), then lets `openConcertSession` rebuild the first-import path.
+            On failure the backed-up edit/notes are restored. */
+        bool rebuildFromRecordingJson (const juce::File& concertRoot);
 
         /** Diagnostic snapshot for `--selftest-inputs`: what the input-meter path
             currently sees (devices, clients, enabled flags, first 8 level slots). */
@@ -3089,6 +3107,28 @@ namespace rrs
             regions, and applies the link-group pan defaults. */
         bool buildConcertEdit (const StudioProject&);
 
+        /** Reconciles a saved concert/recording studio Edit with the manifest's
+            channel list: converts legacy recording input rails (`rrsInputTrack` +
+            `rrsInputFirstChannel`) into playback-only rails, stamps missing
+            `rrsStudioChannel` identities, removes ONLY stale input-only tracks
+            that belong to the replaced model (`itemID`/hardware/name row or a
+            seed name `mic_N`/`Track N`/`Input N` — a user's own input track is
+            kept), and inserts playback tracks for channels that have none (in
+            channel order). Before any deletion/insertion: backs the edit up to
+            `.bak-<UTC>` (unique) and reports the removed/inserted tracks via
+            `addStudioWarning`. Returns the number of repairs (0 = consistent);
+            `insertFailed` is set when a channel track could not be created; never
+            saves. */
+        int reconcileConcertTracks (const StudioProject&, bool persist, bool* insertFailed = nullptr);
+
+        /** Which manifest channel (by `channels[].index`) owns a clip source, or 0
+            when no channel matches. Exact canonical file name beats a stem match,
+            which beats a role token, so `13_efir_mic.wav` is `efir_mic` and never
+            the shorter `mic` role. */
+        static int channelIndexOwningClipSource (const juce::String& stored,
+                                                 const juce::File& resolved,
+                                                 const std::vector<StudioProject::Channel>& channels);
+
         /** Engine track index whose name equals `role`, or -1. Name matching is a
             LEGACY fallback only: cm roles are not unique, so identity comes from
             the per-track `rrsStudioChannel` index. */
@@ -3871,6 +3911,12 @@ namespace rrs
         /** Re-applies a model change that was deferred while a take was recording. */
         void applyPendingModelChanges();
         bool pendingModelApply = false;
+        /** True while `openConcertSession` drives the Edit load/build: an ordinary
+            session seeds `studioDefault(2)` on open and reconciles a model against
+            the engine, but a concert/recording session must take its model from the
+            manifest (record.json channels) and its rails from the channel list — the
+            studio-default seed / model-to-engine recovery must not run there. */
+        bool openingConcertSession = false;
         /** Timer hook: captures the finished pass into the model + `notes.json`. */
         void pollModelRecording();
         void captureModelTakes();
