@@ -57,7 +57,11 @@ def main() -> int:
             print(f"rebuild failed: {rebuilt.get('error')!r}", file=sys.stderr)
             return 1
 
-        if not rebuilt.get("backups"):
+        backups = rebuilt.get("backups") or []
+
+        # A fresh recording root has no studio edit yet, so there is nothing to back
+        # up; an existing session (tracksBefore > 0) must leave a .bak- backup.
+        if not backups and int(rebuilt.get("tracksBefore", 0)) > 0:
             print("rebuild did not create a .bak- backup", file=sys.stderr)
             return 1
 

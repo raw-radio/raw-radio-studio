@@ -716,7 +716,10 @@ namespace rrs
             finalize, and an older edit may reference `Recordings/*`). One
             full-length clip per channel, exactly like the cm import. Saves the
             edit when something changed. */
-        bool remapConcertClipsToCanonical (const std::vector<StudioProject::Channel>& channels);
+        bool remapConcertClipsToCanonical (const std::vector<StudioProject::Channel>& channels,
+                                           bool* sourcesRepointed = nullptr,
+                                           int* geometryRepaired = nullptr,
+                                           int* misplacedRemoved = nullptr);
 
         /** Diagnostic: how many clips resolve on disk, and which files are missing. */
         struct ClipResolution
@@ -952,6 +955,12 @@ namespace rrs
             Returns false with `lastError` when there is no record.json or the
             rebuild cannot be opened. */
         bool rebuildFromRecordingJson();
+
+        /** Rebuilds `<root>/studio` from `record.json` + `audiofiles` even when the
+            current Edit is unreadable/not open: backs both files up (`.bak-<UTC>`,
+            unique), then lets `openConcertSession` rebuild the first-import path.
+            On failure the backed-up edit/notes are restored. */
+        bool rebuildFromRecordingJson (const juce::File& concertRoot);
 
         /** Diagnostic snapshot for `--selftest-inputs`: what the input-meter path
             currently sees (devices, clients, enabled flags, first 8 level slots). */
@@ -3092,11 +3101,16 @@ namespace rrs
         /** Reconciles a saved concert/recording studio Edit with the manifest's
             channel list: converts legacy recording input rails (`rrsInputTrack` +
             `rrsInputFirstChannel`) into playback-only rails, stamps missing
-            `rrsStudioChannel` identities, removes stale input-only tracks that are
-            not a channel rail and inserts playback tracks for channels that have
-            none (in channel order). Returns the number of repairs (0 = layout was
-            already consistent); the caller persists when `persist`. Never saves. */
-        int reconcileConcertTracks (const StudioProject&);
+            `rrsStudioChannel` identities, removes ONLY stale input-only tracks
+            that belong to the replaced model (`itemID`/hardware/name row or a
+            seed name `mic_N`/`Track N`/`Input N` — a user's own input track is
+            kept), and inserts playback tracks for channels that have none (in
+            channel order). Before any deletion/insertion: backs the edit up to
+            `.bak-<UTC>` (unique) and reports the removed/inserted tracks via
+            `addStudioWarning`. Returns the number of repairs (0 = consistent);
+            `insertFailed` is set when a channel track could not be created; never
+            saves. */
+        int reconcileConcertTracks (const StudioProject&, bool persist, bool* insertFailed = nullptr);
 
         /** Which manifest channel (by `channels[].index`) owns a clip source, or 0
             when no channel matches. Exact canonical file name beats a stem match,

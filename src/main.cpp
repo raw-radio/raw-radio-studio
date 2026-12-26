@@ -2096,15 +2096,22 @@ namespace
             return 1;
         }
 
-        if (! session.openConcertSession (*loaded.project))
+        // Rebuild BEFORE opening: the normal `openConcertSession` runs mutating
+        // repairs and cannot open an unreadable Edit at all — this path must be able
+        // to recover exactly such a session. `tracksBefore` is counted read-only
+        // from the old Edit (0 when it cannot be loaded).
+        const auto studioDir = loaded.project->getStudioDirectory();
+        const auto editFile = studioDir.getChildFile ("session.tracktionedit");
+
+        int tracksBefore = 0;
+
+        if (editFile.existsAsFile())
         {
-            std::cerr << "error: " << session.getLastError() << std::endl;
-            return 1;
+            if (auto oldEdit = tracktion::loadEditFromFile (audio.engine(), editFile))
+                tracksBefore = tracktion::getAudioTracks (*oldEdit).size();
         }
 
-        const auto tracksBefore = session.getNumAudioTracks();
-        const auto editFile = session.getEditFile();
-        const bool ok = session.rebuildFromRecordingJson();
+        const bool ok = session.rebuildFromRecordingJson (loaded.project->getRoot());
         const auto tracksAfter = session.getNumAudioTracks();
         const auto error = session.getLastError();
 

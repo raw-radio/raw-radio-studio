@@ -612,9 +612,19 @@ namespace rrs
         if (hardwareInputs.empty() || tracks.size() != hardwareInputs.size())
             return false;
 
+        if (inputs.size() < hardwareInputs.size())
+            return false;
+
         for (size_t i = 0; i < tracks.size(); ++i)
-            if (tracks[i].inputHardware != juce::jlimit (1, 32, hardwareInputs[i]))
+        {
+            const int hardware = juce::jlimit (1, 32, hardwareInputs[i]);
+
+            if (tracks[i].inputHardware != hardware)
                 return false;
+
+            if (findInput (hardware) == nullptr)
+                return false;
+        }
 
         return true;
     }

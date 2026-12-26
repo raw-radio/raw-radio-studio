@@ -234,7 +234,8 @@ namespace rrs
 
         /** True when the model mirrors a concert/recording manifest's channel list:
             one track per manifest channel, in session order, each on the manifest's
-            real 1-based device channel. Input/track NAMES and other per-track
+            real 1-based device channel, AND the `inputs[]` list really carries those
+            device channels (count + presence). Input/track NAMES and other per-track
             settings are not compared (the owner may rename them); only the layout
             is. Used by a recording-session reopen to tell a real concert model
             apart from a stale/default one (`studioDefault(2)`, another session's

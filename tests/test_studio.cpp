@@ -8558,6 +8558,20 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
         foreign.addTrack (15, "Track 2");
         CHECK_FALSE (foreign.matchesChannelLayout (hardware));
 
+        // tracks[] matching is not enough: the `inputs[]` list must carry the
+        // manifest's device channels too (count + presence).
+        auto missingInputs = concert;
+        std::vector<rrs::InputSource> partialInputs (missingInputs.getInputs().begin(),
+                                                     missingInputs.getInputs().begin() + 2);
+        missingInputs.setInputs (partialInputs);
+        CHECK_FALSE (missingInputs.matchesChannelLayout (hardware));
+
+        // Legacy identity preset -> repair -> the repaired layout matches.
+        auto legacy = InputTrackModel::concertPreset ((int) hardware.size(), roles);
+        CHECK_FALSE (legacy.matchesChannelLayout (hardware));
+        CHECK (legacy.repairLegacyConcertInputs (hardware));
+        CHECK (legacy.matchesChannelLayout (hardware));
+
         // An empty manifest never matches.
         CHECK_FALSE (concert.matchesChannelLayout ({}));
     }
