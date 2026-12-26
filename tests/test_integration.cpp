@@ -15387,6 +15387,447 @@ TEST_CASE ("concert session: re-opening the studio project does not re-import or
 }
 
 //==============================================================================
+// Recording-session reopen/recovery (2026-12-19 concert incident):
+//   * a clip longer than the canonical take must be trimmed from the TAIL
+//     (`offset` stays 0) — `setEnd(..., false)` moved the source window to the
+//     end of the old take (the "only tom2 plays / waveform" symptom);
+//   * a stale model / stale input rails / lost channels must be repaired from
+//     `record.json`, with no shifted duplicate clips;
+//   * the legacy 0.1.3 recording layout (`rrsInputTrack` + `rrsInputFirstChannel`)
+//     opens as playback rails and plays every channel from its start.
+TEST_CASE ("concert remap: a clip longer than the canonical take is trimmed from the tail (offset stays 0)")
+{
+    auto dir = scratchDirectory ("concert-remap-trim");
+
+    const auto canonicalFile = dir.getChildFile ("audiofiles").getChildFile ("01_kick.wav");
+    REQUIRE (canonicalFile.getParentDirectory().createDirectory());
+    REQUIRE (writeSineWav (canonicalFile, 48000.0, 0.25, 0.5f, 440.0, 1).existsAsFile());
+
+    const auto rawFile = dir.getChildFile ("studio").getChildFile ("Recordings")
+                             .getChildFile ("Session_kick_Take_1.wav");
+    REQUIRE (rawFile.getParentDirectory().createDirectory());
+    REQUIRE (writeSineWav (rawFile, 48000.0, 0.5, 0.5f, 220.0, 1).existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("studio").getChildFile ("session.tracktionedit")));
+    REQUIRE (session.importAudioFile (rawFile));
+    session.removeAudioTrack (0);
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    std::vector<StudioProject::Channel> channels;
+    StudioProject::Channel channel;
+    channel.index = 1;
+    channel.role = "kick";
+    channel.name = "Kick";
+    channel.file = canonicalFile;
+    channels.push_back (channel);
+
+    REQUIRE (session.remapConcertClipsToCanonical (channels));
+
+    const auto clips = session.getClips (0);
+    REQUIRE (clips.size() == 1);
+    CHECK (clips[0].sourceFile == canonicalFile);
+    CHECK (clips[0].startSeconds == doctest::Approx (0.0));
+    // The old code called setEnd(start + canonicalLength, false): the whole
+    // difference (old length - canonical length) landed in `offset`, so the clip
+    // played the tail of the old take / past EOF of the trimmed file.
+    CHECK (clips[0].offsetSeconds == doctest::Approx (0.0));
+    CHECK (clips[0].lengthSeconds == doctest::Approx (0.25).epsilon (0.01));
+}
+
+TEST_CASE ("recording session reopen: stale input model and input rails are repaired; no lost or shifted clips")
+{
+    auto dir = scratchDirectory ("recording-reopen-repair");
+
+    const juce::StringArray roles { "bd", "dro", "tom1", "tom2", "tom3",
+                                    "aux_l", "aux_r", "hat_l", "hat_r", "efir_mic" };
+    const std::vector<int> hardware { 1, 2, 3, 4, 5, 9, 10, 11, 12, 14 };
+    ConcertFixtureDir fixture (dir, roles, "", false, 0.4, hardware);
+
+    SourceSnapshot snapshot (dir);
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->isRecordingSession());
+
+    const auto editFile = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+
+    auto channelFile = [&dir] (int index, const juce::String& role)
+    {
+        return dir.getChildFile ("audiofiles").getChildFile (
+            juce::String (index).paddedLeft ('0', 2) + "_" + role + ".wav");
+    };
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        // A fresh recording-session open adopts the manifest's model (10 channels,
+        // real hardware numbers), never the old `studioDefault(2)` seed.
+        const auto& freshModel = session.getInputTrackModel();
+        REQUIRE ((int) freshModel.getTracks().size() == roles.size());
+        REQUIRE ((int) freshModel.getInputs().size() == roles.size());
+
+        for (int i = 0; i < roles.size(); ++i)
+        {
+            CHECK (freshModel.getTracks()[(size_t) i].name == roles[i]);
+            CHECK (freshModel.getTracks()[(size_t) i].inputHardware == hardware[(size_t) i]);
+        }
+
+        // Emulate the broken state from the owner's session: `dro` and `efir_mic`
+        // tracks were lost, two stale INPUT rails (`mic_1` hw1, `Track 2` hw15) came
+        // from a foreign 2-input model, and the old positional remap inserted a
+        // neighbour's clip on channel tracks.
+        for (int i = session.getNumAudioTracks() - 1; i >= 0; --i)
+            if (session.getTrackName (i) == "dro" || session.getTrackName (i) == "efir_mic")
+                REQUIRE (session.removeAudioTrack (i));
+
+        REQUIRE (session.getNumAudioTracks() == 8);
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+
+        edit->state.setProperty (juce::Identifier ("rrsInputTrackModel"),
+                                 juce::String (R"({"version": 1, "inputs": [
+                                    {"hardwareInput": 1, "enabled": true, "role": "mic_1", "armed": false, "trimDb": 0.0},
+                                    {"hardwareInput": 15, "enabled": true, "role": "mic_15", "armed": false, "trimDb": 0.0}],
+                                   "tracks": [
+                                    {"index": 1, "name": "mic_1", "input": 1, "inputHardware": 1, "volumeDb": 0.0, "pan": 0.0, "armed": false, "nextTake": 1},
+                                    {"index": 2, "name": "Track 2", "input": 15, "inputHardware": 15, "volumeDb": 0.0, "pan": 0.0, "armed": false, "nextTake": 1}]})"),
+                                 nullptr);
+
+        auto addStaleInputTrack = [&] (const juce::String& name, int firstChannel)
+        {
+            auto track = edit->insertNewAudioTrack (te::TrackInsertPoint::getEndOfTracks (*edit),
+                                                    nullptr, true);
+            REQUIRE (track != nullptr);
+            track->setName (name);
+            track->state.setProperty (juce::Identifier ("rrsInputTrack"), true, nullptr);
+            track->state.setProperty (juce::Identifier ("rrsInputFirstChannel"), firstChannel, nullptr);
+            track->state.setProperty (juce::Identifier ("rrsInputNumChannels"), 1, nullptr);
+            track->state.setProperty (juce::Identifier ("rrsInputLayout"), "mono", nullptr);
+            return track;
+        };
+
+        auto stale1 = addStaleInputTrack ("mic_1", 0);
+        auto stale2 = addStaleInputTrack ("", 14);
+        juce::ignoreUnused (stale2);
+
+        te::AudioTrack* tom1Track = nullptr;
+
+        for (auto* candidate : te::getAudioTracks (*edit))
+            if (candidate != nullptr && candidate->getName() == "tom1")
+                tom1Track = candidate;
+
+        REQUIRE (tom1Track != nullptr);
+
+        const te::ClipPosition fullClip {
+            { te::TimePosition(), te::TimeDuration::fromSeconds (0.4) }, {} };
+        REQUIRE (tom1Track->insertWaveClip ("Dro", channelFile (2, "dro"), fullClip, false) != nullptr);
+        REQUIRE (stale1->insertWaveClip ("hat R", channelFile (9, "hat_r"), fullClip, false) != nullptr);
+
+        // Drop the track Ptrs before the Edit is destroyed by `close()`: a live
+        // ReferenceCountedObjectPtr would outlive its Edit (ASan UAF on teardown).
+        stale1 = nullptr;
+        stale2 = nullptr;
+
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    std::vector<juce::String> firstClipIds;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        REQUIRE (session.getNumAudioTracks() == (int) roles.size());
+        CHECK (session.getInputTrackIndices().isEmpty());
+
+        for (int i = 0; i < (int) roles.size(); ++i)
+        {
+            INFO ("track " << i << ": " << session.getTrackName (i));
+            CHECK (session.getTrackName (i) == roles[i]);
+
+            const auto clips = session.getClips (i);
+            REQUIRE (clips.size() == 1);
+            CHECK (clips[0].sourceFile == channelFile (i + 1, roles[i]));
+            CHECK (clips[0].offsetSeconds == doctest::Approx (0.0));
+            CHECK (clips[0].startSeconds == doctest::Approx (0.0));
+            CHECK (clips[0].lengthSeconds == doctest::Approx (0.4).epsilon (0.01));
+            firstClipIds.push_back (session.getClipId (i, 0));
+        }
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE ((int) model.getTracks().size() == roles.size());
+        REQUIRE ((int) model.getInputs().size() == roles.size());
+
+        for (int i = 0; i < roles.size(); ++i)
+        {
+            CHECK (model.getTracks()[(size_t) i].name == roles[i]);
+            CHECK (model.getTracks()[(size_t) i].inputHardware == hardware[(size_t) i]);
+        }
+
+        CHECK (model.findInput (15) == nullptr);
+
+        const auto resolution = session.inspectConcertClips();
+        CHECK (resolution.total == (int) roles.size());
+        CHECK (resolution.missing.isEmpty());
+
+        StudioProject::Notes notes;
+        juce::String error;
+        REQUIRE (StudioProject::readNotesFile (dir.getChildFile ("studio"), notes, error));
+        REQUIRE ((int) notes.tracks.size() == roles.size());
+
+        for (int i = 0; i < (int) roles.size(); ++i)
+        {
+            CHECK ((int) notes.tracks[i].getProperty (juce::Identifier ("trackIndex"), {}) == i);
+            CHECK (notes.tracks[i].getProperty (juce::Identifier ("role"), {}).toString() == roles[i]);
+        }
+
+        InputTrackModel notesModel;
+        juce::String modelError;
+        REQUIRE (notes.inputTrackModel.getDynamicObject() != nullptr);
+        REQUIRE (notesModel.fromVar (notes.inputTrackModel, modelError));
+        REQUIRE ((int) notesModel.getTracks().size() == roles.size());
+
+        for (int i = 0; i < roles.size(); ++i)
+            CHECK (notesModel.getTracks()[(size_t) i].inputHardware == hardware[(size_t) i]);
+
+        // Both stereo pairs are restored (aux by its stored identity, hat rebuilt
+        // because the old sidecar did not carry it).
+        const auto groups = session.getLinkGroups();
+        REQUIRE (groups.size() == 2);
+
+        session.close();
+    }
+
+    // A second reopen is idempotent: same clip identities, same structure.
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getNumAudioTracks() == (int) roles.size());
+
+        for (int i = 0; i < (int) roles.size(); ++i)
+        {
+            const auto clips = session.getClips (i);
+            REQUIRE (clips.size() == 1);
+            CHECK (session.getClipId (i, 0) == firstClipIds[(size_t) i]);
+            CHECK (clips[0].offsetSeconds == doctest::Approx (0.0));
+        }
+
+        CHECK (session.getInputTrackModel().getTracks().size() == roles.size());
+        session.close();
+    }
+
+    CHECK (snapshot.unchanged (dir));
+}
+
+TEST_CASE ("recording session reopen: legacy input-track layout opens as playback rails and repairs all channels")
+{
+    auto dir = scratchDirectory ("recording-reopen-legacy");
+
+    const juce::StringArray roles { "bd", "dro", "tom1", "tom2", "tom3", "mic", "git",
+                                    "bass", "aux_l", "aux_r", "hat_l", "hat_r", "efir_mic" };
+    const std::vector<int> hardware { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14 };
+    ConcertFixtureDir fixture (dir, roles, "", false, 0.2, hardware);
+
+    SourceSnapshot snapshot (dir);
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->isRecordingSession());
+
+    const auto editFile = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+
+    auto channelFile = [&dir] (int index, const juce::String& role)
+    {
+        return dir.getChildFile ("audiofiles").getChildFile (
+            juce::String (index).paddedLeft ('0', 2) + "_" + role + ".wav");
+    };
+
+    // The 0.1.3 recording layout: one INPUT track per channel (`rrsInputTrack` +
+    // `rrsInputFirstChannel` + `rrsStudioChannel`), a whole-take clip whose length
+    // is the untrimmed take (2x the canonical file). Half of the channels carry the
+    // geometry the old `setEnd(..., false)` trim produced on reopen (offset = oldLen
+    // - newLen, length = canonical).
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+
+        for (auto* track : te::getAudioTracks (*edit))
+            edit->deleteTrack (track);
+
+        for (int i = 0; i < roles.size(); ++i)
+        {
+            auto track = edit->insertNewAudioTrack (te::TrackInsertPoint::getEndOfTracks (*edit),
+                                                    nullptr, true);
+            REQUIRE (track != nullptr);
+            track->setName (roles[i]);
+            track->state.setProperty (juce::Identifier ("rrsInputTrack"), true, nullptr);
+            track->state.setProperty (juce::Identifier ("rrsInputFirstChannel"), hardware[(size_t) i] - 1,
+                                      nullptr);
+            track->state.setProperty (juce::Identifier ("rrsInputNumChannels"), 1, nullptr);
+            track->state.setProperty (juce::Identifier ("rrsInputLayout"), "mono", nullptr);
+            track->state.setProperty (juce::Identifier ("rrsStudioChannel"), i + 1, nullptr);
+
+            const bool damaged = (i % 2) == 0;
+            const te::ClipPosition position {
+                { te::TimePosition(), te::TimeDuration::fromSeconds (0.2) },
+                te::TimeDuration::fromSeconds (damaged ? 0.2 : 0.0) };
+            auto clip = track->insertWaveClip (roles[i] + " Recording 1", channelFile (i + 1, roles[i]),
+                                               position, false);
+            REQUIRE (clip != nullptr);
+
+            if (! damaged)
+                clip->setEnd (te::TimePosition::fromSeconds (0.4), true); // untrimmed 2x take
+        }
+
+        edit->state.setProperty (juce::Identifier ("rrsInputTrackModel"),
+                                 juce::JSON::toString (
+                                     InputTrackModel::concertPreset (hardware, roles).toVar(), true),
+                                 nullptr);
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    std::vector<juce::String> firstClipIds;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        REQUIRE (session.getNumAudioTracks() == (int) roles.size());
+        CHECK (session.getInputTrackIndices().isEmpty());
+
+        for (int i = 0; i < (int) roles.size(); ++i)
+        {
+            INFO ("track " << i << ": " << session.getTrackName (i));
+            CHECK (session.getTrackName (i) == roles[i]);
+
+            const auto clips = session.getClips (i);
+            REQUIRE (clips.size() == 1);
+            CHECK (clips[0].sourceFile == channelFile (i + 1, roles[i]));
+            CHECK (clips[0].offsetSeconds == doctest::Approx (0.0));
+            CHECK (clips[0].startSeconds == doctest::Approx (0.0));
+            CHECK (clips[0].lengthSeconds == doctest::Approx (0.2).epsilon (0.01));
+            firstClipIds.push_back (session.getClipId (i, 0));
+        }
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE ((int) model.getTracks().size() == roles.size());
+
+        for (int i = 0; i < roles.size(); ++i)
+            CHECK (model.getTracks()[(size_t) i].inputHardware == hardware[(size_t) i]);
+
+        const auto resolution = session.inspectConcertClips();
+        CHECK (resolution.total == (int) roles.size());
+        CHECK (resolution.missing.isEmpty());
+
+        StudioProject::Notes notes;
+        juce::String error;
+        REQUIRE (StudioProject::readNotesFile (dir.getChildFile ("studio"), notes, error));
+        REQUIRE ((int) notes.tracks.size() == roles.size());
+
+        for (int i = 0; i < (int) roles.size(); ++i)
+            CHECK ((int) notes.tracks[i].getProperty (juce::Identifier ("trackIndex"), {}) == i);
+
+        const auto groups = session.getLinkGroups();
+        REQUIRE (groups.size() == 2);
+        CHECK (groups[0].roles == juce::StringArray { "aux_l", "aux_r" });
+        CHECK (groups[0].trackIndices == juce::Array<int> { 8, 9 });
+        CHECK (groups[1].roles == juce::StringArray { "hat_l", "hat_r" });
+        CHECK (groups[1].trackIndices == juce::Array<int> { 10, 11 });
+
+        session.close();
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getNumAudioTracks() == (int) roles.size());
+
+        for (int i = 0; i < (int) roles.size(); ++i)
+        {
+            const auto clips = session.getClips (i);
+            REQUIRE (clips.size() == 1);
+            CHECK (session.getClipId (i, 0) == firstClipIds[(size_t) i]);
+            CHECK (clips[0].offsetSeconds == doctest::Approx (0.0));
+        }
+
+        session.close();
+    }
+
+    CHECK (snapshot.unchanged (dir));
+}
+
+TEST_CASE ("recording session rebuild from record.json: backs up, rebuilds tracks/clips, source stays read-only")
+{
+    auto dir = scratchDirectory ("recording-rebuild");
+
+    const juce::StringArray roles { "bd", "dro", "tom1", "tom2", "tom3",
+                                    "aux_l", "aux_r", "hat_l", "hat_r", "efir_mic" };
+    const std::vector<int> hardware { 1, 2, 3, 4, 5, 9, 10, 11, 12, 14 };
+    ConcertFixtureDir fixture (dir, roles, "", false, 0.4, hardware);
+
+    SourceSnapshot snapshot (dir);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    // User-visible change that a rebuild from the manifest must not keep.
+    REQUIRE (session.setTrackName (0, "Renamed bd"));
+    REQUIRE (session.save());
+
+    REQUIRE (session.rebuildFromRecordingJson());
+    CHECK (session.isConcertSession());
+    REQUIRE (session.getNumAudioTracks() == (int) roles.size());
+    CHECK (session.getTrackName (0) == "bd");
+
+    for (int i = 0; i < (int) roles.size(); ++i)
+    {
+        const auto clips = session.getClips (i);
+        REQUIRE (clips.size() == 1);
+        CHECK (clips[0].sourceFile
+               == dir.getChildFile ("audiofiles").getChildFile (
+                      juce::String (i + 1).paddedLeft ('0', 2) + "_" + roles[i] + ".wav"));
+        CHECK (clips[0].offsetSeconds == doctest::Approx (0.0));
+        CHECK (clips[0].lengthSeconds == doctest::Approx (0.4).epsilon (0.01));
+    }
+
+    REQUIRE ((int) session.getInputTrackModel().getTracks().size() == roles.size());
+
+    const auto studioDir = dir.getChildFile ("studio");
+    CHECK (studioDir.findChildFiles (juce::File::findFiles, false,
+                                     "session.tracktionedit.bak-*").size() >= 1);
+    CHECK (studioDir.findChildFiles (juce::File::findFiles, false, "notes.json.bak-*").size() >= 1);
+
+    StudioProject::Notes notes;
+    juce::String error;
+    REQUIRE (StudioProject::readNotesFile (studioDir, notes, error));
+    REQUIRE ((int) notes.tracks.size() == roles.size());
+
+    for (int i = 0; i < (int) roles.size(); ++i)
+        CHECK ((int) notes.tracks[i].getProperty (juce::Identifier ("trackIndex"), {}) == i);
+
+    session.close();
+
+    CHECK (snapshot.unchanged (dir));
+}
+
+//==============================================================================
 // Epic 9 markup: authoring markers and regions on the Session (P2-P5, P7, P8).
 //
 // The Markup panel is only a view over these calls: "Add marker" is `addMarker`,

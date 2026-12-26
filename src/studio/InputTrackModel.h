@@ -232,6 +232,15 @@ namespace rrs
             takes stay selectable — they are a supported flow). */
         juce::String tracksUsingInputLabel (int hardwareInput) const;
 
+        /** True when the model mirrors a concert/recording manifest's channel list:
+            one track per manifest channel, in session order, each on the manifest's
+            real 1-based device channel. Input/track NAMES and other per-track
+            settings are not compared (the owner may rename them); only the layout
+            is. Used by a recording-session reopen to tell a real concert model
+            apart from a stale/default one (`studioDefault(2)`, another session's
+            model) that must be replaced by the manifest preset. */
+        bool matchesChannelLayout (const std::vector<int>& hardwareInputs) const;
+
         /** Bug-C repair for a STORED model written by the old identity concert
             preset: `hardwareInputs` are the manifest's real 1-based channels in
             session order. The rewrite happens ONLY when the model is provably that

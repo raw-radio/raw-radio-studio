@@ -607,6 +607,18 @@ namespace rrs
     }
 
     //==============================================================================
+    bool InputTrackModel::matchesChannelLayout (const std::vector<int>& hardwareInputs) const
+    {
+        if (hardwareInputs.empty() || tracks.size() != hardwareInputs.size())
+            return false;
+
+        for (size_t i = 0; i < tracks.size(); ++i)
+            if (tracks[i].inputHardware != juce::jlimit (1, 32, hardwareInputs[i]))
+                return false;
+
+        return true;
+    }
+
     bool InputTrackModel::repairLegacyConcertInputs (const std::vector<int>& hardwareInputs)
     {
         const auto count = (int) inputs.size();

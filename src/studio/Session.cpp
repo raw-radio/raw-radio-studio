@@ -1130,6 +1130,7 @@ namespace rrs
         // keep their own (empty) model: they are not recorded this way.
         if (inputTrackModel.isEmpty()
             && (! hadStoredInputTrackModel || storedInputModelUnreadable)
+            && ! openingConcertSession
             && ! isConcertRecordingSession() && ! hasPlaybackOnlyTracks())
         {
             inputTrackModel = InputTrackModel::studioDefault (2);
@@ -1208,6 +1209,7 @@ namespace rrs
         // existing `configureTracks` recovery, and concert/playback projects (which
         // have their own rails) are never rewired.
         if (loadIfExists
+            && ! openingConcertSession
             && ! hasPlaybackOnlyTracks()
             && inputTrackIndices().size() > 0
             && inputTrackModel.getTracks().size() > (size_t) inputTrackIndices().size())
@@ -2701,6 +2703,16 @@ namespace rrs
     {
         if (rejectAbMeasurementMutation ("modify the session"))
             return false;
+        // A concert/recording session takes its rails from the manifest and its
+        // Inputs/Tracks model from the manifest's channels: suppress the ordinary
+        // studio-default seed and the model-to-engine recovery while the Edit
+        // loads (both would otherwise fight the manifest on a reopen).
+        struct OpeningConcertGuard
+        {
+            explicit OpeningConcertGuard (bool& flag) : f (flag) { f = true; }
+            ~OpeningConcertGuard() { f = false; }
+            bool& f;
+        } concertOpenGuard (openingConcertSession);
         clearSelection();
         clearStudioWarnings();
         resetCueListenStateForEditReplacement();
@@ -2742,14 +2754,6 @@ namespace rrs
                 // plain path here - `open()` would recurse into this function.
                 if (! openEditFile (studioEditFile, persist))
                     return false;
-
-                if (getNumAudioTracks() == 0)
-                {
-                    lastError = "The studio project for this session has no tracks:\n"
-                              + studioEditFile.getFullPathName()
-                              + "\nDelete the studio folder to re-import the session.";
-                    return false;
-                }
             }
             else
             {
@@ -2779,17 +2783,39 @@ namespace rrs
         }
 
         studioProject = std::make_unique<StudioProject> (project);
+
+        // The studio Edit is the user's mix, but its TRACK RAILS must mirror the
+        // manifest's channels: legacy recording rails (input tracks) become
+        // playback-only, stale input tracks (a foreign/stale Inputs/Tracks model,
+        // an old shifted remap) are removed, missing channels get their playback
+        // track. Without this, `remapConcertClipsToCanonical` matched channels to
+        // tracks POSITIONALLY and inserted clips into the wrong tracks (the
+        // "mic_1 plays hat" shift), and lost channels stayed lost.
+        const auto layoutRepairs = reconcileConcertTracks (project);
+
+        if (persist && layoutRepairs > 0)
+            save();
+
+        if (getNumAudioTracks() == 0)
+        {
+            lastError = "The studio project for this session has no tracks:\n"
+                      + studioEditFile.getFullPathName()
+                      + "\nRebuild it from record.json or delete the studio folder to re-import.";
+            return false;
+        }
+
         restoreLinkGroups (project);
 
         if (persist)
             writeInterruptionMarker();
 
-        // R2b-1 migration: an existing concert session (recorded before the
-        // Inputs/Tracks model existed) gets all its channels as enabled inputs and
-        // one track per input, exactly like a fresh concert preset — with the REAL
-        // 1-based device channels of the manifest (`hardwareInput`; a manifest
-        // without the field falls back to the channel ordinal, i.e. identity).
-        if (persist && inputTrackModel.isEmpty())
+        // R2b-1 migration / repair: the model of a concert/recording session is
+        // derived from the manifest's channels (`record.json`), never from a
+        // stale/default model the stored Edit happened to carry. The old code
+        // adopted only an EMPTY model, so a model seeded by the studio default
+        // (`studioDefault(2)`: 2 inputs, 1 track) or left over from another
+        // session stayed in the Edit and in notes.json forever.
+        if (persist)
         {
             juce::StringArray roles;
             std::vector<int> hardwareInputs;
@@ -2801,31 +2827,35 @@ namespace rrs
                                                                     : channel.index);
             }
 
-            adoptConcertInputModel (hardwareInputs, roles);
-            storeInputTrackModelInEdit();
-            save();
-        }
-        else if (persist && ! inputTrackModel.isEmpty())
-        {
-            // Bug-C repair for a model stored by the OLD identity preset: it numbered
-            // the session channels 1..11 even though the console fed `efir_mic` from
-            // input 14, so the channel plan opened 11 channels and the next apply
-            // would have moved the track to channel 11. Re-point it at the manifest's
-            // real channels (no-op unless the model is provably that preset's output).
-            std::vector<int> hardwareInputs;
-
-            for (auto& channel : project.getChannels())
-                hardwareInputs.push_back (channel.hardwareInput > 0 ? channel.hardwareInput
-                                                                    : channel.index);
-
-            if (inputTrackModel.repairLegacyConcertInputs (hardwareInputs))
+            if (inputTrackModel.isEmpty())
             {
+                adoptConcertInputModel (hardwareInputs, roles);
+                storeInputTrackModelInEdit();
+                save();
+            }
+            else if (inputTrackModel.repairLegacyConcertInputs (hardwareInputs))
+            {
+                // Bug-C repair for a model stored by the OLD identity preset: it numbered
+                // the session channels 1..11 even though the console fed `efir_mic` from
+                // input 14, so the channel plan opened 11 channels and the next apply
+                // would have moved the track to channel 11. Re-point it at the manifest's
+                // real channels (no-op unless the model is provably that preset's output).
                 storeInputTrackModelInEdit();
                 save();
                 addStudioWarning ("Input numbers were taken from the session manifest: the "
                                   "model was numbered 1..N by an older build.");
                 std::cerr << "[session] input model re-pointed at the manifest's hardware "
                              "inputs" << std::endl;
+            }
+            else if (! inputTrackModel.matchesChannelLayout (hardwareInputs))
+            {
+                adoptConcertInputModel (hardwareInputs, roles);
+                storeInputTrackModelInEdit();
+                save();
+                addStudioWarning ("The saved input model did not match the recording's channels; "
+                                  "it was rebuilt from record.json.");
+                std::cerr << "[session] stale input model replaced with the manifest's channels"
+                          << std::endl;
             }
         }
 
@@ -2835,6 +2865,7 @@ namespace rrs
         if (persist)
             ensureAudioDeviceOpen();
 
+        inputsConfigured = false;
         configureTracks();
 
         // R2-A3d: the studio edit of a recorded session can still reference the
@@ -2873,6 +2904,284 @@ namespace rrs
 
         clearLastError();
         return true;
+    }
+
+    int Session::channelIndexOwningClipSource (const juce::String& stored,
+                                               const juce::File& resolved,
+                                               const std::vector<StudioProject::Channel>& channels)
+    {
+        const auto storedNorm = stored.replace ("\\", "/").toLowerCase();
+        const auto resolvedPath = resolved.getFullPathName().replace ("\\", "/").toLowerCase();
+        const auto storedName = juce::File (stored).getFileName().toLowerCase();
+        const auto resolvedName = resolved.getFileName().toLowerCase();
+
+        int bestChannel = 0;
+        int bestScore = 0;
+
+        for (auto& channel : channels)
+        {
+            int score = 0;
+
+            const auto canonicalName = channel.file.getFileName().toLowerCase();
+            const auto canonicalPath = channel.file.getFullPathName().replace ("\\", "/").toLowerCase();
+            const auto stem = channel.file.getFileNameWithoutExtension().toLowerCase();
+            const auto role = channel.role.trim().toLowerCase();
+
+            if (resolved != juce::File()
+                && (resolved == channel.file || resolvedPath == canonicalPath))
+                score = 4;
+            else if (canonicalName.isNotEmpty()
+                     && (resolvedName == canonicalName || storedName == canonicalName))
+                score = 3;
+            else if (stem.isNotEmpty()
+                     && (storedNorm.contains (stem) || resolvedPath.contains (stem)))
+                score = 2;
+            else if (role.isNotEmpty()
+                     && (storedNorm.contains (role) || resolvedPath.contains (role)))
+                score = 1;
+
+            // Higher score wins; a tie keeps the earlier channel (session order).
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestChannel = channel.index;
+            }
+        }
+
+        return bestChannel;
+    }
+
+    int Session::reconcileConcertTracks (const StudioProject& project)
+    {
+        if (edit == nullptr)
+            return 0;
+
+        const auto& channels = project.getChannels();
+
+        if (channels.empty())
+            return 0;
+
+        auto audioTracks = te::getAudioTracks (*edit);
+        const int numTracks = audioTracks.size();
+
+        std::vector<int> trackForChannel ((size_t) channels.size(), -1);
+        std::vector<char> claimed ((size_t) juce::jmax (0, numTracks), 0);
+
+        auto ordinalForChannel = [&channels] (int channelIndex)
+        {
+            for (size_t i = 0; i < channels.size(); ++i)
+                if (channels[i].index == channelIndex)
+                    return (int) i;
+
+            return -1;
+        };
+
+        // Stable identity first: `rrsStudioChannel` IS the recorded channel index.
+        for (int t = 0; t < numTracks; ++t)
+        {
+            auto* track = audioTracks[t];
+
+            if (track == nullptr || ! track->state.hasProperty (idStudioChannel))
+                continue;
+
+            const auto ordinal = ordinalForChannel ((int) track->state.getProperty (idStudioChannel, -1));
+
+            if (ordinal >= 0 && trackForChannel[(size_t) ordinal] < 0)
+            {
+                trackForChannel[(size_t) ordinal] = t;
+                claimed[(size_t) t] = 1;
+            }
+        }
+
+        // Legacy fallback (sessions saved before `rrsStudioChannel` existed): an
+        // unclaimed track with no channel id whose name equals the channel role.
+        for (size_t c = 0; c < channels.size(); ++c)
+        {
+            if (trackForChannel[c] >= 0 || channels[c].role.isEmpty())
+                continue;
+
+            for (int t = 0; t < numTracks; ++t)
+            {
+                auto* track = audioTracks[t];
+
+                if (track == nullptr || claimed[(size_t) t] != 0
+                    || track->state.hasProperty (idStudioChannel))
+                    continue;
+
+                if (track->getName().equalsIgnoreCase (channels[c].role))
+                {
+                    trackForChannel[c] = t;
+                    claimed[(size_t) t] = 1;
+                    break;
+                }
+            }
+        }
+
+        bool needsWork = false;
+        std::vector<juce::String> railID ((size_t) channels.size());
+
+        for (size_t c = 0; c < channels.size(); ++c)
+        {
+            if (trackForChannel[c] < 0)
+            {
+                needsWork = true;
+                continue;
+            }
+
+            auto* track = audioTracks[trackForChannel[c]];
+
+            if (track == nullptr)
+            {
+                trackForChannel[c] = -1;
+                needsWork = true;
+                continue;
+            }
+
+            railID[c] = track->itemID.toString();
+
+            // A legacy recording rail is an INPUT track (`rrsInputTrack` + channel
+            // mapping); a recording-session edit is playback-only. Anything without
+            // the playback marker or without its channel identity is repaired too.
+            if (isInputTrack (*track) || ! isPlaybackOnlyTrack (*track)
+                || ! track->state.hasProperty (idStudioChannel))
+                needsWork = true;
+        }
+
+        // Channel-attributed INPUT tracks in a recording/concert studio are stale (a
+        // `studioDefault(2)` seed / another session's model applied to the engine,
+        // or a leftover from an old bug). They are not the user's mix and must not
+        // survive as phantom rails. Non-input extra tracks (a foreign/backing
+        // clip track) are left alone.
+        std::vector<te::AudioTrack*> stale;
+
+        for (int t = 0; t < numTracks; ++t)
+        {
+            if (claimed[(size_t) t] != 0)
+                continue;
+
+            auto* track = audioTracks[t];
+
+            if (track != nullptr && isInputTrack (*track))
+            {
+                stale.push_back (track);
+                needsWork = true;
+            }
+        }
+
+        if (! needsWork)
+            return 0;
+
+        int repairs = 0;
+        bool insertedAny = false;
+
+        // Deleting/inserting tracks invalidates the meter clients: detach before,
+        // re-bind after (a deleted track owns its LevelMeasurer).
+        detachMeters();
+
+        for (auto* track : stale)
+        {
+            releaseInputTargets (*edit, *track);
+            edit->deleteTrack (track);
+            ++repairs;
+        }
+
+        auto findTrackByItemID = [this] (const juce::String& itemID) -> te::AudioTrack*
+        {
+            if (itemID.isEmpty())
+                return nullptr;
+
+            for (int i = 0; i < getNumAudioTracks(); ++i)
+                if (auto* track = getTrack (i))
+                    if (track->itemID.toString() == itemID)
+                        return track;
+
+            return nullptr;
+        };
+
+        for (size_t c = 0; c < channels.size(); ++c)
+        {
+            auto* track = findTrackByItemID (railID[c]);
+
+            if (track == nullptr)
+            {
+                trackForChannel[c] = -1;
+                railID[c] = {};
+                continue;
+            }
+
+            if (isInputTrack (*track))
+            {
+                // Legacy recording rail -> playback-only rail: drop the hardware
+                // routing and the input marker so `configureTracks` never re-binds
+                // it to a live input (and the clip/verify paths see a playback rail).
+                releaseInputTargets (*edit, *track);
+                track->state.removeProperty (idInputTrack, nullptr);
+                track->state.removeProperty (idFirstChannel, nullptr);
+                track->state.removeProperty (idNumChannels, nullptr);
+                track->state.removeProperty (idLayout, nullptr);
+                track->state.removeProperty (idInputGainDb, nullptr);
+                track->state.removeProperty (idMidiTrack, nullptr);
+                ++repairs;
+            }
+
+            if (! isPlaybackOnlyTrack (*track))
+            {
+                track->state.setProperty (idPlaybackTrack, true, nullptr);
+                ++repairs;
+            }
+
+            if ((int) track->state.getProperty (idStudioChannel, -1) != channels[c].index)
+            {
+                track->state.setProperty (idStudioChannel, channels[c].index, nullptr);
+                ++repairs;
+            }
+
+            if (track->getName().isEmpty())
+                track->setName (channels[c].role.isNotEmpty() ? channels[c].role
+                                                              : channels[c].name);
+        }
+
+        // Insert missing channel rails in channel order: before the next existing
+        // rail, else at the end of the track list.
+        for (size_t c = 0; c < channels.size(); ++c)
+        {
+            if (findTrackByItemID (railID[c]) != nullptr)
+            {
+                trackForChannel[c] = -1;
+                continue;
+            }
+
+            te::AudioTrack* nextTrack = nullptr;
+
+            for (size_t n = c + 1; n < channels.size() && nextTrack == nullptr; ++n)
+                nextTrack = findTrackByItemID (railID[n]);
+
+            const te::TrackInsertPoint point = nextTrack != nullptr
+                                                   ? te::TrackInsertPoint (*nextTrack, true)
+                                                   : te::TrackInsertPoint::getEndOfTracks (*edit);
+            auto track = edit->insertNewAudioTrack (point, nullptr, true);
+
+            if (track == nullptr)
+            {
+                lastError = "Could not create the track for channel \""
+                          + channels[c].role + "\".";
+                continue;
+            }
+
+            track->state.setProperty (idPlaybackTrack, true, nullptr);
+            track->state.setProperty (idStudioChannel, channels[c].index, nullptr);
+            track->setName (channels[c].role.isNotEmpty() ? channels[c].role : channels[c].name);
+            railID[c] = track->itemID.toString();
+            insertedAny = true;
+            ++repairs;
+        }
+
+        if (insertedAny)
+            ensureTrackGainStagePlugins();
+
+        refreshMetersIfNeeded();
+        edit->restartPlayback();
+        return repairs;
     }
 
     bool Session::buildConcertEdit (const StudioProject& project)
@@ -3034,11 +3343,62 @@ namespace rrs
     {
         linkGroups.clear();
 
-        auto isValidConcertTrack = [this] (int trackIndex) -> bool
+        // The member identity is the recorded CHANNEL (its role in the manifest),
+        // never the track name (a renamed member keeps its pair) and never a raw
+        // track index from an older sidecar (a repaired/missing track shifts them).
+        auto channelRoleForTrack = [this, &project] (int trackIndex) -> juce::String
         {
             auto* track = getTrack (trackIndex);
-            return track != nullptr && isPlaybackOnlyTrack (*track)
-                   && track->state.hasProperty (idStudioChannel);
+
+            if (track == nullptr || ! isPlaybackOnlyTrack (*track)
+                || ! track->state.hasProperty (idStudioChannel))
+                return {};
+
+            const auto channelIndex = (int) track->state.getProperty (idStudioChannel, -1);
+
+            for (auto& channel : project.getChannels())
+                if (channel.index == channelIndex)
+                    return channel.role;
+
+            return {};
+        };
+
+        auto channelIndexForRole = [&project] (const juce::String& role) -> int
+        {
+            for (auto& channel : project.getChannels())
+                if (channel.role.equalsIgnoreCase (role))
+                    return channel.index;
+
+            return -1;
+        };
+
+        auto resolveIndicesForRoles = [this, &channelIndexForRole] (const juce::StringArray& roles)
+        {
+            juce::Array<int> result;
+
+            for (auto& role : roles)
+            {
+                const auto trackIndex = findTrackIndexByChannel (channelIndexForRole (role));
+
+                if (trackIndex < 0)
+                    return juce::Array<int> {};
+
+                result.add (trackIndex);
+            }
+
+            return result;
+        };
+
+        auto sameRoles = [] (const juce::StringArray& a, const juce::StringArray& b)
+        {
+            if (a.size() != b.size())
+                return false;
+
+            for (int k = 0; k < a.size(); ++k)
+                if (! a[k].equalsIgnoreCase (b[k]))
+                    return false;
+
+            return true;
         };
 
         StudioProject::Notes notes;
@@ -3058,24 +3418,31 @@ namespace rrs
                     for (auto& role : *roles)
                         group.roles.add (role.toString());
 
-                bool valid = ! group.roles.isEmpty();
+                if (group.roles.isEmpty())
+                    continue;
 
                 juce::String leadRole;
                 readStringMember (value, "leadRole", leadRole);
 
+                bool valid = true;
                 const auto indicesValue = value.getProperty (juce::Identifier ("trackIndices"), {});
 
                 if (auto* indices = indicesValue.getArray())
                 {
-                    for (auto& index : *indices)
+                    if (indices->size() != group.roles.size())
+                        valid = false;
+
+                    for (int k = 0; valid && k < indices->size(); ++k)
                     {
+                        const auto& index = indices->getReference (k);
                         const auto trackIndex = (int) index;
 
-                        if ((index.isInt() || index.isInt64()) && trackIndex >= 0
-                            && trackIndex < getNumAudioTracks() && isValidConcertTrack (trackIndex))
-                            group.trackIndices.add (trackIndex);
-                        else
+                        if (! (index.isInt() || index.isInt64()) || trackIndex < 0
+                            || trackIndex >= getNumAudioTracks()
+                            || ! channelRoleForTrack (trackIndex).equalsIgnoreCase (group.roles[k]))
                             valid = false;
+                        else
+                            group.trackIndices.add (trackIndex);
                     }
                 }
                 else
@@ -3083,55 +3450,55 @@ namespace rrs
                     valid = false;
                 }
 
-                if (group.trackIndices.size() != group.roles.size())
-                    valid = false;
+                // A sidecar written before a track was repaired/inserted can carry
+                // shifted indices: re-resolve them by role identity.
+                if (! valid)
+                    group.trackIndices = resolveIndicesForRoles (group.roles);
 
-                if (valid)
-                {
-                    // Identity is the recorded channel index, never the track name:
-                    // renaming a member must not break the pair.
-                    const auto leadPosition = juce::jmax (0, group.roles.indexOf (leadRole));
-                    group.leadTrackIndex = group.trackIndices[juce::jmin (leadPosition,
-                                                                         group.trackIndices.size() - 1)];
-                    linkGroups.push_back (group);
-                }
+                if (group.trackIndices.size() != group.roles.size())
+                    continue;
+
+                if (leadRole.isEmpty() || group.roles.indexOf (leadRole) < 0)
+                    leadRole = group.roles[0];
+
+                const auto leadPosition = juce::jmax (0, group.roles.indexOf (leadRole));
+                group.leadTrackIndex = group.trackIndices[juce::jmin (leadPosition,
+                                                                     group.trackIndices.size() - 1)];
+                linkGroups.push_back (group);
             }
         }
 
-        if (! linkGroups.empty())
-            return;
-
-        // No usable sidecar: rebuild the import defaults from the source session.
-        // Resolve a role to its channel index first - roles may repeat, but the
-        // channel index is unique by definition.
-        auto channelIndexForRole = [&project] (const juce::String& role) -> int
-        {
-            for (auto& channel : project.getChannels())
-                if (channel.role.equalsIgnoreCase (role))
-                    return channel.index;
-
-            return -1;
-        };
-
+        // Rebuild the import defaults for any project pair the sidecar does not
+        // carry (an older notes.json written before the pair existed / a repaired
+        // group): identity comes from the manifest's roles.
         for (auto& source : project.getLinkGroups())
         {
+            bool present = false;
+
+            for (auto& group : linkGroups)
+                if (sameRoles (group.roles, source.roles))
+                {
+                    present = true;
+                    break;
+                }
+
+            if (present)
+                continue;
+
             LinkedTrackGroup group;
             group.id = source.id;
             group.kind = source.kind;
             group.roles = source.roles;
-
-            for (auto& role : source.roles)
-            {
-                const auto trackIndex = findTrackIndexByChannel (channelIndexForRole (role));
-
-                if (trackIndex >= 0)
-                    group.trackIndices.add (trackIndex);
-            }
+            group.trackIndices = resolveIndicesForRoles (source.roles);
 
             if (group.trackIndices.size() != group.roles.size())
                 continue;
 
-            group.leadTrackIndex = group.trackIndices[0];
+            const auto leadPosition = source.leadRole.isNotEmpty()
+                                          ? juce::jmax (0, group.roles.indexOf (source.leadRole))
+                                          : 0;
+            group.leadTrackIndex = group.trackIndices[juce::jmin (leadPosition,
+                                                                 group.trackIndices.size() - 1)];
             linkGroups.push_back (group);
         }
     }
@@ -24646,16 +25013,6 @@ namespace rrs
             return false;
         }
 
-        // Backup BEFORE touching anything (owner requirement).
-        const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
-        const auto backup = editFile.getSiblingFile (editFile.getFileName() + ".bak-" + stamp);
-
-        if (editFile.existsAsFile() && ! editFile.copyFileTo (backup))
-        {
-            lastError = "Could not back the session up to " + backup.getFullPathName();
-            return false;
-        }
-
         const auto loaded = StudioProject::load (root);
 
         if (! loaded.success)
@@ -24663,6 +25020,42 @@ namespace rrs
             lastError = "record.json could not be loaded: " + loaded.error;
             return false;
         }
+
+        // Backup BEFORE touching anything (owner requirement): the Edit AND the
+        // audit sidecar. Both are replaced by a fresh build from record.json +
+        // audiofiles; raw files (record.json, audiofiles/, journal.jsonl) are
+        // never written (SourceSnapshot / the read-only contract).
+        const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
+        const auto notesFile = editFile.getSiblingFile ("notes.json");
+
+        auto backupFile = [&stamp] (const juce::File& file) -> bool
+        {
+            if (! file.existsAsFile())
+                return true;
+
+            const auto backup = file.getSiblingFile (file.getFileName() + ".bak-" + stamp);
+            return file.copyFileTo (backup);
+        };
+
+        if (! backupFile (editFile) || ! backupFile (notesFile))
+        {
+            lastError = "Could not back the session up next to "
+                      + editFile.getFullPathName();
+            return false;
+        }
+
+        // A true rebuild: drop the studio Edit and its audit sidecar so
+        // `openConcertSession` takes the first-import path (tracks/clips/markers/
+        // link groups from the manifest) instead of reopening the broken one.
+        if (editFile.existsAsFile() && ! editFile.deleteFile())
+        {
+            lastError = "Could not remove the old studio edit: "
+                      + editFile.getFullPathName();
+            return false;
+        }
+
+        if (notesFile.existsAsFile())
+            juce::ignoreUnused (notesFile.deleteFile());
 
         if (! openConcertSession (*loaded.project))
             return false;
@@ -25698,21 +26091,40 @@ namespace rrs
 
         auto audioTracks = te::getAudioTracks (*edit);
         bool changed = false;
+        int removedMisplaced = 0;
+        int repairedGeometry = 0;
 
-        // Track order == channel order for a concert session (the recording path
-        // builds them that way; the import path uses the same order). P1-1: EVERY
-        // clip on the track is visited in place — a split/duplicated clip keeps its
-        // clipId, position, length, offset, fades, loop, gain/pan/pitch and clip
-        // plugins; only its source reference is re-pointed at the canonical file.
-        for (size_t i = 0; i < channels.size() && i < (size_t) audioTracks.size(); ++i)
+        // Track identity is the recorded CHANNEL (`rrsStudioChannel`), never the
+        // track's position in the list — a session with a missing/extra track used
+        // to shift every channel onto its neighbour and insert duplicate clips
+        // ("mic_1 plays hat"). Position is only a legacy fallback for a caller on an
+        // ordinary edit (a track with no channel id at all).
+        //
+        // P1-1: EVERY owned clip on the track is visited in place — a split/
+        // duplicated clip keeps its clipId, position, offset, fades, loop, gain/pan/
+        // pitch and clip plugins; only the source reference (and a broken clip
+        // geometry) is re-pointed at the canonical file.
+        for (size_t i = 0; i < channels.size(); ++i)
         {
             const auto& channel = channels[i];
-            auto* track = audioTracks[(int) i];
 
-            if (track == nullptr || ! channel.file.existsAsFile())
+            if (! channel.file.existsAsFile())
                 continue;
 
-            const auto canonical = channel.file.getFullPathName();
+            int trackIndex = findTrackIndexByChannel (channel.index);
+
+            if (trackIndex < 0 && i < (size_t) audioTracks.size())
+            {
+                auto* candidate = audioTracks[(int) i];
+
+                if (candidate != nullptr && ! candidate->state.hasProperty (idStudioChannel))
+                    trackIndex = (int) i;
+            }
+
+            auto* track = trackIndex >= 0 ? getTrack (trackIndex) : nullptr;
+
+            if (track == nullptr)
+                continue;
 
             double lengthSeconds = 0.0;
 
@@ -25728,9 +26140,8 @@ namespace rrs
             if (lengthSeconds <= 0.0)
                 continue;
 
-            const auto roleLower = channel.role.trim().toLowerCase();
-            const auto canonicalStem = channel.file.getFileNameWithoutExtension().toLowerCase();
             int matchedClips = 0;
+            juce::Array<te::Clip*> misplaced;
 
             for (auto* clip : track->getClips())
             {
@@ -25741,24 +26152,21 @@ namespace rrs
 
                 const auto stored = audioClip->getSourceFileReference().source.get();
                 const auto resolved = audioClip->getOriginalFile();
-                const auto storedLower = stored.toLowerCase();
-                const auto resolvedNameLower = resolved.getFileName().toLowerCase();
-                const auto resolvedLower = resolved.getFullPathName().toLowerCase();
+                const auto owner = channelIndexOwningClipSource (stored, resolved, channels);
 
-                bool belongs = resolved == channel.file
-                               || resolvedLower == canonical.toLowerCase()
-                               || storedLower == canonical.toLowerCase();
-
-                if (! belongs && roleLower.isNotEmpty())
-                    belongs = storedLower.contains (roleLower)
-                              || resolvedNameLower.contains (roleLower);
-
-                if (! belongs && canonicalStem.isNotEmpty())
-                    belongs = storedLower.contains (canonicalStem)
-                              || resolvedNameLower.contains (canonicalStem);
-
-                if (! belongs)
+                // A clip whose source belongs to ANOTHER channel on this track is a
+                // misplaced duplicate (the old positional remap inserted the
+                // neighbour's clip). Remove it — the real clip lives on its channel.
+                if (owner > 0 && owner != channel.index)
                 {
+                    misplaced.add (clip);
+                    continue;
+                }
+
+                if (owner != channel.index)
+                {
+                    // A foreign clip (backing track / unrelated audio): keep it, but
+                    // report a missing source so the user knows.
                     if (! stored.isEmpty() && ! resolved.existsAsFile())
                         addStudioWarning ("Clip \"" + audioClip->getName()
                                           + "\" references a missing source: "
@@ -25770,7 +26178,47 @@ namespace rrs
 
                 ++matchedClips;
 
-                // Already canonical + absolute: nothing to do (idempotent).
+                // Geometry repair: a clip whose source window runs past the end of
+                // the canonical file (an older build trimmed the source with
+                // `setEnd(..., false)`, which shifted `offset` to oldLen-newLen — the
+                // clip then played the tail/past EOF of the trimmed take and its
+                // waveform vanished). Clamp it back into the file; a whole-take clip
+                // (length >= file) starts at 0 and covers the whole canonical file.
+                {
+                    const auto pos = audioClip->getPosition();
+                    const double startSeconds = pos.getStart().inSeconds();
+                    double length = pos.getLength().inSeconds();
+                    double offset = pos.getOffset().inSeconds();
+                    const bool outOfRange = offset < -1.0e-6
+                                            || (offset + length) > lengthSeconds + 0.001;
+
+                    if (outOfRange)
+                    {
+                        double newOffset = juce::jmax (0.0, offset);
+                        double newLength = length;
+
+                        if (newLength >= lengthSeconds - 0.001)
+                        {
+                            newLength = lengthSeconds;
+                            newOffset = 0.0;
+                        }
+                        else
+                        {
+                            newLength = juce::jmin (newLength, lengthSeconds);
+                            newOffset = juce::jlimit (0.0, juce::jmax (0.0, lengthSeconds - newLength),
+                                                      newOffset);
+                        }
+
+                        audioClip->setPosition (te::ClipPosition {
+                            { te::TimePosition::fromSeconds (startSeconds),
+                              te::TimeDuration::fromSeconds (newLength) },
+                            te::TimeDuration::fromSeconds (newOffset) });
+                        ++repairedGeometry;
+                        changed = true;
+                    }
+                }
+
+                // Already canonical + absolute: nothing more to do (idempotent).
                 if (juce::File::isAbsolutePath (stored) && resolved == channel.file
                     && resolved.existsAsFile())
                     continue;
@@ -25778,25 +26226,23 @@ namespace rrs
                 // Re-point IN PLACE (keeps clipId and every clip setting).
                 audioClip->getSourceFileReference().setToFile (
                     channel.file, te::SourceFileReference::PathStyle::alwaysAbsolute, false);
-
-                // A clip longer than the canonical source is trimmed to the file length
-                // (the old single-clip behaviour); split/duplicate clips shorter than
-                // or equal to the source keep their exact length.
-                if (lengthSeconds > 0.0
-                    && audioClip->getPosition().getLength().inSeconds() > lengthSeconds + 0.001)
-                    audioClip->setEnd (audioClip->getPosition().getStart()
-                                       + te::TimeDuration::fromSeconds (lengthSeconds),
-                                       false);
-
                 changed = true;
             }
+
+            for (auto* clip : misplaced)
+                clip->removeFromParent();
+
+            removedMisplaced += misplaced.size();
+
+            if (! misplaced.isEmpty())
+                changed = true;
 
             // No clip on the track matched the channel (an empty track or only
             // foreign/unrelated clips): never leave it silently empty — report it
             // and insert the canonical full-length clip like the old import.
             if (matchedClips == 0)
             {
-                addStudioWarning ("Track " + juce::String ((int) i + 1) + " (channel \""
+                addStudioWarning ("Track " + juce::String (trackIndex) + " (channel \""
                                   + channel.role + "\") has no clip matching "
                                   + channel.file.getFileName()
                                   + "; inserted the canonical clip.");
@@ -25816,6 +26262,19 @@ namespace rrs
                 }
             }
         }
+
+        if (removedMisplaced > 0)
+        {
+            addStudioWarning (juce::String (removedMisplaced)
+                              + " misplaced clip(s) from a wrong track were removed.");
+            std::cerr << "[session] removed " << removedMisplaced
+                      << " misplaced concert clip(s)" << std::endl;
+        }
+
+        if (repairedGeometry > 0)
+            std::cerr << "[session] repaired " << repairedGeometry
+                      << " concert clip(s) whose source window ran past the end of the take"
+                      << std::endl;
 
         if (changed)
         {

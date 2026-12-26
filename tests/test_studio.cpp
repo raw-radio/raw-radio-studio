@@ -8533,6 +8533,35 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
         CHECK (model.ensureInputEnabled (0) == nullptr);
     }
 
+    SUBCASE ("manifest layout match tells a concert model from a stale/default one")
+    {
+        const std::vector<int> hardware { 1, 2, 3, 4, 5, 9, 10, 11, 12, 14 };
+        const juce::StringArray roles { "bd", "dro", "tom1", "tom2", "tom3",
+                                        "aux_l", "aux_r", "hat_l", "hat_r", "efir_mic" };
+
+        const auto concert = InputTrackModel::concertPreset (hardware, roles);
+        CHECK (concert.matchesChannelLayout (hardware));
+        CHECK_FALSE (concert.matchesChannelLayout ({ 1, 2, 3 }));
+        // A renamed track keeps the layout (the symbol compares channels only).
+        auto renamed = concert;
+        renamed.setTrackName (1, "kick renamed");
+        CHECK (renamed.matchesChannelLayout (hardware));
+
+        // The studio default seed and a foreign 2-input model never match.
+        const auto studioDefault = InputTrackModel::studioDefault (2);
+        CHECK_FALSE (studioDefault.matchesChannelLayout (hardware));
+
+        InputTrackModel foreign;
+        foreign.ensureInputEnabled (1);
+        foreign.ensureInputEnabled (15);
+        foreign.addTrack (1, "mic_1");
+        foreign.addTrack (15, "Track 2");
+        CHECK_FALSE (foreign.matchesChannelLayout (hardware));
+
+        // An empty manifest never matches.
+        CHECK_FALSE (concert.matchesChannelLayout ({}));
+    }
+
     SUBCASE ("JSON round-trip keeps inputs, bindings, arm, volume and pan")
     {
         auto model = InputTrackModel::concertPreset (4);

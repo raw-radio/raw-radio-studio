@@ -3089,6 +3089,23 @@ namespace rrs
             regions, and applies the link-group pan defaults. */
         bool buildConcertEdit (const StudioProject&);
 
+        /** Reconciles a saved concert/recording studio Edit with the manifest's
+            channel list: converts legacy recording input rails (`rrsInputTrack` +
+            `rrsInputFirstChannel`) into playback-only rails, stamps missing
+            `rrsStudioChannel` identities, removes stale input-only tracks that are
+            not a channel rail and inserts playback tracks for channels that have
+            none (in channel order). Returns the number of repairs (0 = layout was
+            already consistent); the caller persists when `persist`. Never saves. */
+        int reconcileConcertTracks (const StudioProject&);
+
+        /** Which manifest channel (by `channels[].index`) owns a clip source, or 0
+            when no channel matches. Exact canonical file name beats a stem match,
+            which beats a role token, so `13_efir_mic.wav` is `efir_mic` and never
+            the shorter `mic` role. */
+        static int channelIndexOwningClipSource (const juce::String& stored,
+                                                 const juce::File& resolved,
+                                                 const std::vector<StudioProject::Channel>& channels);
+
         /** Engine track index whose name equals `role`, or -1. Name matching is a
             LEGACY fallback only: cm roles are not unique, so identity comes from
             the per-track `rrsStudioChannel` index. */
@@ -3871,6 +3888,12 @@ namespace rrs
         /** Re-applies a model change that was deferred while a take was recording. */
         void applyPendingModelChanges();
         bool pendingModelApply = false;
+        /** True while `openConcertSession` drives the Edit load/build: an ordinary
+            session seeds `studioDefault(2)` on open and reconciles a model against
+            the engine, but a concert/recording session must take its model from the
+            manifest (record.json channels) and its rails from the channel list — the
+            studio-default seed / model-to-engine recovery must not run there. */
+        bool openingConcertSession = false;
         /** Timer hook: captures the finished pass into the model + `notes.json`. */
         void pollModelRecording();
         void captureModelTakes();
