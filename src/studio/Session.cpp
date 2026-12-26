@@ -35,6 +35,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <mutex>
 #include <set>
@@ -2713,6 +2714,7 @@ namespace rrs
             ~OpeningConcertGuard() { f = false; }
             bool& f;
         } concertOpenGuard (openingConcertSession);
+        lastError.clear();
         clearSelection();
         clearStudioWarnings();
         resetCueListenStateForEditReplacement();
@@ -2839,11 +2841,48 @@ namespace rrs
                                                                     : channel.index);
             }
 
+            auto modelCoversUserTracks = [this] ()
+            {
+                for (int index : inputTrackIndices())
+                {
+                    auto* track = getTrack (index);
+
+                    if (track == nullptr || ! isInputTrack (*track))
+                        continue;
+
+                    const auto itemID = track->itemID.toString();
+                    const auto mapping = readTrackMapping (index);
+                    const int hardware = mapping.layout == InputLayout::None
+                                             ? 0 : juce::jlimit (1, 32, mapping.firstChannel + 1);
+                    const auto name = track->getName().trim();
+                    bool covered = false;
+
+                    for (auto& row : inputTrackModel.getTracks())
+                        if (row.engineItemID.isNotEmpty() && row.engineItemID == itemID
+                            && (hardware == 0 || row.inputHardware == hardware)
+                            && (name.isEmpty() || row.name.isEmpty()
+                                || row.name.equalsIgnoreCase (name)))
+                        {
+                            covered = true;
+                            break;
+                        }
+
+                    if (! covered)
+                        return false;
+                }
+
+                return true;
+            };
+
             if (inputTrackModel.isEmpty())
             {
-                adoptConcertInputModel (hardwareInputs, roles);
-                storeInputTrackModelInEdit();
+                const int preserved = replaceConcertInputModelPreservingUsers (hardwareInputs, roles);
                 save();
+
+                if (preserved > 0)
+                    addStudioWarning ("The saved input model was empty; it was rebuilt from "
+                                      "record.json and preserved " + juce::String (preserved)
+                                      + " user input track(s).");
             }
             else if (inputTrackModel.repairLegacyConcertInputs (hardwareInputs))
             {
@@ -2859,15 +2898,23 @@ namespace rrs
                 std::cerr << "[session] input model re-pointed at the manifest's hardware "
                              "inputs" << std::endl;
             }
-            else if (! inputTrackModel.matchesChannelLayout (hardwareInputs))
+            else if (! inputTrackModel.matchesChannelLayout (hardwareInputs)
+                     || ! modelCoversUserTracks())
             {
-                adoptConcertInputModel (hardwareInputs, roles);
-                storeInputTrackModelInEdit();
+                const int preserved = replaceConcertInputModelPreservingUsers (hardwareInputs, roles);
                 save();
-                addStudioWarning ("The saved input model did not match the recording's channels; "
-                                  "it was rebuilt from record.json.");
-                std::cerr << "[session] stale input model replaced with the manifest's channels"
-                          << std::endl;
+
+                juce::String modelWarning = "The saved input model did not match the recording's "
+                                            "channels; it was rebuilt from record.json.";
+
+                if (preserved > 0)
+                    modelWarning << " Preserved " << preserved
+                                 << " user input track(s) in the model.";
+
+                addStudioWarning (modelWarning);
+                std::cerr << "[session] stale input model replaced with the manifest's channels "
+                             "(preserved "
+                          << preserved << " user row(s))" << std::endl;
             }
         }
 
@@ -2930,8 +2977,13 @@ namespace rrs
         {
             // A channel whose rail could not be created is a real repair failure:
             // surface it (the warning list also carries it) instead of swallowing it
-            // in the final clear.
-            lastError = layoutError;
+            // in the final clear — without overwriting another open error (e.g. a
+            // missing-audio warning left in `lastError`).
+            if (lastError.isEmpty())
+                lastError = layoutError;
+            else if (! lastError.contains (layoutError))
+                lastError = layoutError + "\n" + lastError;
+
             return true;
         }
 
@@ -3168,12 +3220,14 @@ namespace rrs
         }
 
         // Snapshot of the Inputs/Tracks model the stored Edit carried BEFORE this
-        // open. ONLY a model that does not match the manifest is the "replaced
-        // stale model": its own engine input tracks (row by itemID / input hardware
-        // / name) and seed-named tracks (`mic_N`, `Track N`, `Input N`) are the
-        // stale artefacts to remove. Any other unclaimed input track is the user's
-        // own (UI allows adding/recording an input track in a concert session) and
-        // is KEPT intact.
+        // open. Only a FOREIGN/STALE model (neither the manifest layout nor the
+        // manifest channels with user extras) may condemn an unclaimed input track:
+        //   * a user track added in a concert session — default `Track N` name or
+        //     renamed, sharing a hardware channel with a channel rail — is KEPT
+        //     together with its model row (the model replacement preserves extras);
+        //   * deletion is limited to rows of the replaced stale model: engineItemID
+        //     match, a seed-shaped row/name match (or the ≤2-row studioDefault
+        //     shape), and a hardware match ONLY for seed-named tracks.
         std::vector<int> manifestHardware;
 
         for (auto& channel : channels)
@@ -3202,12 +3256,43 @@ namespace rrs
             return false;
         };
 
+        // Does the saved model already carry a row for every manifest channel
+        // (hardware-matched, distinct rows)? Then it is a manifest model with user
+        // extras — never a foreign stale model.
+        auto oldModelCarriesManifestChannels = [&] ()
+        {
+            if (replacedModelTracks.empty())
+                return false;
+
+            std::vector<char> used (replacedModelTracks.size(), 0);
+
+            for (int hw : manifestHardware)
+            {
+                const int wanted = juce::jlimit (1, 32, hw);
+                bool found = false;
+
+                for (size_t o = 0; o < replacedModelTracks.size(); ++o)
+                    if (used[o] == 0 && replacedModelTracks[o].inputHardware == wanted)
+                    {
+                        used[o] = 1;
+                        found = true;
+                        break;
+                    }
+
+                if (! found)
+                    return false;
+            }
+
+            return true;
+        };
+
+        const bool modelIsForeignStale = ! inputTrackModel.isEmpty()
+                                         && ! modelMatchesManifest
+                                         && ! oldModelCarriesManifestChannels();
+
         auto belongsToReplacedModel = [&] (const te::AudioTrack& track, int engineIndex)
         {
-            if (isSeedTrackName (track.getName()))
-                return true;
-
-            if (modelMatchesManifest)
+            if (! modelIsForeignStale)
                 return false;
 
             const auto itemID = track.itemID.toString();
@@ -3215,17 +3300,28 @@ namespace rrs
             const int hardware = mapping.layout == InputLayout::None
                                      ? 0 : juce::jlimit (1, 32, mapping.firstChannel + 1);
             const auto name = track.getName().trim();
+            const bool seedName = isSeedTrackName (name);
 
             for (auto& row : replacedModelTracks)
-            {
                 if (row.engineItemID.isNotEmpty() && row.engineItemID == itemID)
                     return true;
 
-                if (row.inputHardware > 0 && hardware > 0 && row.inputHardware == hardware)
+            // Seed names are stale only when they name a seed row of the replaced
+            // model (or the model is the tiny studioDefault shape).
+            if (seedName)
+            {
+                for (auto& row : replacedModelTracks)
+                    if (row.name.isNotEmpty() && isSeedTrackName (row.name)
+                        && row.name.equalsIgnoreCase (name))
+                        return true;
+
+                if (replacedModelTracks.size() <= 2)
                     return true;
 
-                if (row.name.isNotEmpty() && row.name.equalsIgnoreCase (name))
-                    return true;
+                for (auto& row : replacedModelTracks)
+                    if (row.inputHardware > 0 && hardware > 0
+                        && row.inputHardware == hardware)
+                        return true;
             }
 
             return false;
@@ -3262,11 +3358,11 @@ namespace rrs
         bool detachedMeters = false;
         const bool destructive = ! stale.empty() || missingChannels > 0;
         juce::File backupFile;
-        bool allowStructural = true;
 
         // Deleting/inserting tracks is the destructive half of the repair: make a
-        // timestamped backup of the current Edit NEXT TO it first, and refuse the
-        // structural changes entirely when that backup cannot be written.
+        // timestamped backup of the current Edit NEXT TO it first. If that backup
+        // cannot be written, NO repair is applied at all (no conversions, no
+        // deletions/insertions, nothing saved) — fail closed, with a warning.
         if (destructive && editFile != juce::File() && editFile.existsAsFile())
         {
             backupFile = makeUniqueSessionBackupFile (editFile);
@@ -3275,23 +3371,15 @@ namespace rrs
             {
                 addStudioWarning ("Could not back the session up before repairing its track "
                                   "layout (" + backupFile.getFullPathName()
-                                  + "); stale tracks were not removed and missing tracks "
-                                    "were not inserted.");
-                backupFile = juce::File();
-                allowStructural = false;
+                                  + "); no layout changes were applied.");
+                return 0;
             }
-        }
-
-        if (! allowStructural)
-        {
-            stale.clear();
-            missingChannels = 0;
         }
 
         std::vector<juce::String> removedNames;
         std::vector<juce::String> insertedNames;
 
-        if (destructive && allowStructural)
+        if (destructive)
         {
             // Deleting/inserting tracks invalidates the meter clients: detach before,
             // re-bind after (a deleted track owns its LevelMeasurer).
@@ -3373,9 +3461,6 @@ namespace rrs
                 trackForChannel[c] = -1;
                 continue;
             }
-
-            if (! allowStructural)
-                continue;
 
             te::AudioTrack* nextTrack = nullptr;
 
@@ -22008,6 +22093,227 @@ namespace rrs
         pruneRoutingToModel();
     }
 
+    int Session::replaceConcertInputModelPreservingUsers (const std::vector<int>& hardwareInputs,
+                                                          const juce::StringArray& roles)
+    {
+        const auto oldModel = inputTrackModel;
+        const auto oldRows = oldModel.getTracks();
+        auto merged = InputTrackModel::concertPreset (hardwareInputs, roles);
+        const auto manifestTracks = merged.getTracks();
+
+        // Match old rows to manifest channel rows (name+hardware first, then
+        // hardware alone): a renamed manifest row is still recognised as a channel
+        // row and never mistaken for a user extra.
+        std::vector<int> manifestToOld (manifestTracks.size(), -1);
+        std::vector<char> oldUsed (oldRows.size(), 0);
+
+        for (size_t m = 0; m < manifestTracks.size(); ++m)
+        {
+            const int hw = manifestTracks[m].inputHardware;
+
+            for (size_t o = 0; o < oldRows.size(); ++o)
+                if (oldUsed[o] == 0 && oldRows[o].inputHardware == hw
+                    && (oldRows[o].name.equalsIgnoreCase (manifestTracks[m].name)
+                        || (m < (size_t) roles.size()
+                            && oldRows[o].name.equalsIgnoreCase (roles[(int) m]))))
+                {
+                    manifestToOld[m] = (int) o;
+                    oldUsed[o] = 1;
+                    break;
+                }
+
+            if (manifestToOld[m] < 0)
+                for (size_t o = 0; o < oldRows.size(); ++o)
+                    if (oldUsed[o] == 0 && oldRows[o].inputHardware == hw)
+                    {
+                        manifestToOld[m] = (int) o;
+                        oldUsed[o] = 1;
+                        break;
+                    }
+        }
+
+        bool allManifestMatched = true;
+
+        for (auto m : manifestToOld)
+            if (m < 0)
+                allManifestMatched = false;
+
+        struct SurvivingInput
+        {
+            int engineIndex = -1;
+            juce::String itemID;
+            juce::String name;
+            int hardware = 0;
+            bool armed = false;
+        };
+
+        std::vector<SurvivingInput> surviving;
+
+        for (int index : inputTrackIndices())
+        {
+            auto* track = getTrack (index);
+
+            if (track == nullptr || ! isInputTrack (*track))
+                continue;
+
+            SurvivingInput info;
+            info.engineIndex = index;
+            info.itemID = track->itemID.toString();
+            info.name = track->getName().trim();
+            const auto mapping = readTrackMapping (index);
+            info.hardware = mapping.layout == InputLayout::None
+                                ? 0 : juce::jlimit (1, 32, mapping.firstChannel + 1);
+            info.armed = isTrackArmed (index);
+            surviving.push_back (info);
+        }
+
+        std::vector<char> survivingUsed (surviving.size(), 0);
+
+        auto bindRowToSurviving = [&] (TrackBinding& row)
+        {
+            // Identity first: engineItemID, then name, then hardware.
+            for (size_t u = 0; u < surviving.size(); ++u)
+            {
+                if (survivingUsed[u] != 0)
+                    continue;
+
+                if (row.engineItemID.isNotEmpty() && row.engineItemID == surviving[u].itemID)
+                {
+                    row.engineItemID = surviving[u].itemID;
+
+                    if (surviving[u].name.isNotEmpty())
+                        row.name = surviving[u].name;
+
+                    if (surviving[u].hardware > 0)
+                        row.inputHardware = surviving[u].hardware;
+
+                    row.armed = row.armed || surviving[u].armed;
+                    survivingUsed[u] = 1;
+                    return true;
+                }
+            }
+
+            for (size_t u = 0; u < surviving.size(); ++u)
+            {
+                if (survivingUsed[u] != 0)
+                    continue;
+
+                if (row.name.isNotEmpty() && row.name.equalsIgnoreCase (surviving[u].name))
+                {
+                    row.engineItemID = surviving[u].itemID;
+                    row.name = surviving[u].name;
+
+                    if (surviving[u].hardware > 0)
+                        row.inputHardware = surviving[u].hardware;
+
+                    row.armed = row.armed || surviving[u].armed;
+                    survivingUsed[u] = 1;
+                    return true;
+                }
+            }
+
+            for (size_t u = 0; u < surviving.size(); ++u)
+            {
+                if (survivingUsed[u] != 0)
+                    continue;
+
+                if (row.inputHardware > 0 && row.inputHardware == surviving[u].hardware)
+                {
+                    row.engineItemID = surviving[u].itemID;
+
+                    if (surviving[u].name.isNotEmpty())
+                        row.name = surviving[u].name;
+
+                    row.armed = row.armed || surviving[u].armed;
+                    survivingUsed[u] = 1;
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        std::vector<TrackBinding> extras;
+
+        // Keep the old model's extra rows (not one of the manifest channel rows):
+        // a row bound to a surviving user input track, or — when the old model
+        // already matched every manifest channel — any extra (model-only) row.
+        for (size_t o = 0; o < oldRows.size(); ++o)
+        {
+            if (oldUsed[o] != 0)
+                continue;
+
+            auto row = oldRows[o];
+            const bool bound = bindRowToSurviving (row);
+
+            if (bound || allManifestMatched)
+                extras.push_back (row);
+        }
+
+        // Every surviving user input track gets a model row (even when the old
+        // model had none, or its row was dropped as a stale artefact).
+        int nextIndex = (int) manifestTracks.size() + (int) extras.size() + 1;
+
+        for (size_t u = 0; u < surviving.size(); ++u)
+        {
+            if (survivingUsed[u] != 0)
+                continue;
+
+            TrackBinding row;
+            row.index = nextIndex++;
+            row.name = surviving[u].name.isNotEmpty()
+                           ? surviving[u].name
+                           : "Track " + juce::String (row.index);
+            row.inputHardware = surviving[u].hardware;
+            row.armed = surviving[u].armed;
+            row.engineItemID = surviving[u].itemID;
+            extras.push_back (row);
+            survivingUsed[u] = 1;
+        }
+
+        const int preserved = (int) extras.size();
+
+        auto tracks = manifestTracks;
+
+        for (auto& extra : extras)
+        {
+            if (extra.inputHardware > 0)
+                merged.ensureInputEnabled (extra.inputHardware);
+
+            tracks.push_back (extra);
+        }
+
+        merged.setTracks (tracks);
+
+        // Carry old per-input settings (trim/enabled/armed, and role for a
+        // non-manifest user input) onto the merged inputs.
+        for (auto& oldInput : oldModel.getInputs())
+        {
+            auto* newInput = merged.findInput (oldInput.hardwareInput);
+
+            if (newInput == nullptr)
+                continue;
+
+            bool isManifestHardware = false;
+
+            for (int hw : hardwareInputs)
+                if (juce::jlimit (1, 32, hw) == oldInput.hardwareInput)
+                    isManifestHardware = true;
+
+            if (! isManifestHardware && oldInput.role.isNotEmpty())
+                newInput->role = oldInput.role;
+
+            newInput->enabled = oldInput.enabled;
+            newInput->trimDb = oldInput.trimDb;
+            newInput->armed = oldInput.armed;
+        }
+
+        setInputTrackModel (merged);
+        pruneRoutingToModel();
+        storeInputTrackModelInEdit();
+        return preserved;
+    }
+
     //==============================================================================
     void Session::storeRoutingInEdit()
     {
@@ -25368,13 +25674,32 @@ namespace rrs
         const auto notesBackup = notesFile.existsAsFile() ? makeUniqueSessionBackupFile (notesFile)
                                                           : juce::File();
 
-        auto restoreBackups = [&] ()
+        auto restoreBackups = [] (std::initializer_list<std::pair<juce::File, juce::File>> moves,
+                                  juce::StringArray& failed)
         {
-            if (editBackup != juce::File() && editBackup.existsAsFile())
-                juce::ignoreUnused (editBackup.moveFileTo (editFile));
+            for (auto& move : moves)
+            {
+                const auto& backup = move.first;
+                const auto& target = move.second;
 
-            if (notesBackup != juce::File() && notesBackup.existsAsFile())
-                juce::ignoreUnused (notesBackup.moveFileTo (notesFile));
+                if (backup != juce::File() && backup.existsAsFile())
+                    if (! backup.moveFileTo (target))
+                        failed.add (target.getFileName());
+            }
+
+            return failed.isEmpty();
+        };
+
+        auto restoreEditAndNotes = [&] ()
+        {
+            juce::StringArray failed;
+
+            // Check every move result: a failed rollback must be reported (and the
+            // .bak file is still next to the edit for manual recovery).
+            juce::ignoreUnused (restoreBackups ({ { editBackup, editFile },
+                                                  { notesBackup, notesFile } },
+                                                failed));
+            return failed;
         };
 
         if (editBackup != juce::File() && ! editFile.moveFileTo (editBackup))
@@ -25385,8 +25710,13 @@ namespace rrs
 
         if (notesBackup != juce::File() && ! notesFile.moveFileTo (notesBackup))
         {
-            restoreBackups();
+            const auto failed = restoreEditAndNotes();
             lastError = "Could not back the session notes up to " + notesBackup.getFullPathName();
+
+            if (! failed.isEmpty())
+                lastError << " (rollback failed: could not restore "
+                          << failed.joinIntoString (", ") << ")";
+
             return false;
         }
 
@@ -25403,8 +25733,13 @@ namespace rrs
             if (notesFile.existsAsFile())
                 juce::ignoreUnused (notesFile.deleteFile());
 
-            restoreBackups();
+            const auto failed = restoreEditAndNotes();
             lastError = error;
+
+            if (! failed.isEmpty())
+                lastError << " (rollback failed: could not restore "
+                          << failed.joinIntoString (", ") << "; the .bak backup stays next to the edit)";
+
             return false;
         }
 
@@ -26565,10 +26900,21 @@ namespace rrs
                         }
                         else
                         {
+                            // Split/duplicated/offset clip: keep its source start
+                            // (offset) and trim only the playable length to what the
+                            // canonical file still holds — never promote it to a
+                            // whole-take clip [0, fileLength].
+                            newOffset = juce::jmax (0.0, offset);
                             newLength = juce::jmin (length, lengthSeconds);
-                            newOffset = juce::jlimit (0.0,
-                                                      juce::jmax (0.0, lengthSeconds - newLength),
-                                                      juce::jmax (0.0, offset));
+
+                            if (newOffset >= lengthSeconds)
+                            {
+                                newOffset = juce::jmax (0.0, lengthSeconds - newLength);
+                            }
+                            else
+                            {
+                                newLength = juce::jmin (newLength, lengthSeconds - newOffset);
+                            }
                         }
 
                         if (std::abs (newLength - length) > 1.0e-9

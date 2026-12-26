@@ -893,6 +893,15 @@ namespace rrs
         void adoptConcertInputModel (const std::vector<int>& hardwareInputs,
                                      const juce::StringArray& roles);
 
+        /** Replaces a stale/mismatched concert model with the manifest preset while
+            KEEPING the saved model's extra (non-channel) rows that belong to the
+            user's surviving input tracks (a track added in a concert session, even
+            with its default `Track N` name): each surviving input track gets a row
+            with its engineItemID, display name and hardware mapping preserved.
+            Returns the number of preserved extra rows (also in `preservedOut`). */
+        int replaceConcertInputModelPreservingUsers (const std::vector<int>& hardwareInputs,
+                                                     const juce::StringArray& roles);
+
         //==============================================================================
         // Recording by the Inputs/Tracks model (Epic 9, stage R2b-2)
 

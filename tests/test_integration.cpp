@@ -15512,7 +15512,7 @@ TEST_CASE ("recording session reopen: stale input model and input rails are repa
         };
 
         auto stale1 = addStaleInputTrack ("mic_1", 0);
-        auto stale2 = addStaleInputTrack ("", 14);
+        auto stale2 = addStaleInputTrack ("Track 2", 14);
         juce::ignoreUnused (stale2);
 
         te::AudioTrack* tom1Track = nullptr;
@@ -15711,6 +15711,154 @@ TEST_CASE ("recording session reopen: a user input track in a concert session su
 
         session.close();
     }
+}
+
+TEST_CASE ("recording session reopen: a Track-N user input track from addAudioTrack survives with its clip and model row")
+{
+    auto dir = scratchDirectory ("recording-reopen-add-track");
+
+    const juce::StringArray roles { "bd", "tom1", "aux_l" };
+    const std::vector<int> hardware { 1, 3, 9 };
+    ConcertFixtureDir fixture (dir, roles, "", false, 0.4, hardware);
+
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    const auto studioDir = dir.getChildFile ("studio");
+    const auto editFile = studioDir.getChildFile ("session.tracktionedit");
+
+    juce::String firstClipId;
+    juce::String userTrackItemID;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        // The UI path: `+` calls `Session::addAudioTrack()`, which names the track
+        // `Track <ordinal+1>` (a seed-looking name!) and declares a model row.
+        const int userIndex = session.addAudioTrack();
+        REQUIRE (userIndex >= 0);
+        REQUIRE (session.getTrackName (userIndex) == "Track 1");
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+        auto* track = te::getAudioTracks (*edit)[userIndex];
+        REQUIRE (track != nullptr);
+        userTrackItemID = track->itemID.toString();
+
+        // A recorded clip on that user input track.
+        const auto bdFile = dir.getChildFile ("audiofiles").getChildFile ("01_bd.wav");
+        const te::ClipPosition clipPos {
+            { te::TimePosition(), te::TimeDuration::fromSeconds (0.4) }, {} };
+        auto clip = track->insertWaveClip ("User Take", bdFile, clipPos, false);
+        REQUIRE (clip != nullptr);
+        clip = nullptr;
+        track = nullptr;
+
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    // Reopen #1: the default-named user input track survives with its clip AND gets
+    // its own model row (the manifest channel rows stay intact). Tracktion resets a
+    // literal "Track N" engine name at load (`AudioTrack::sanityCheckName`), so the
+    // display name is again a seed-shaped `Track <audioTrackNumber>` — which is
+    // exactly the name the old reconcile used to condemn.
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto inputIndices = session.getInputTrackIndices();
+        REQUIRE (inputIndices.size() == 1);
+        const int userIndex = inputIndices[0];
+        const auto userName = session.getTrackName (userIndex);
+        INFO ("user track name: " << userName);
+        CHECK (userName.startsWith ("Track "));
+
+        const auto clips = session.getClips (userIndex);
+        REQUIRE (clips.size() == 1);
+        CHECK (clips[0].name == "User Take");
+        CHECK (clips[0].sourceFile == dir.getChildFile ("audiofiles").getChildFile ("01_bd.wav"));
+        firstClipId = session.getClipId (userIndex, 0);
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+        CHECK (te::getAudioTracks (*edit)[userIndex]->itemID.toString() == userTrackItemID);
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE ((int) model.getTracks().size() == (int) roles.size() + 1);
+
+        int userRow = -1;
+
+        for (int i = 0; i < (int) model.getTracks().size(); ++i)
+            if (model.getTracks()[(size_t) i].engineItemID == userTrackItemID)
+                userRow = i + 1;
+
+        REQUIRE (userRow > 0);
+        CHECK (model.findTrack (userRow)->name == userName);
+        CHECK (model.findTrack (userRow)->inputHardware == 1);
+
+        const auto warnings = session.getStudioWarnings().joinIntoString (" | ");
+        CHECK (warnings.contains ("Preserved 1 user input track"));
+
+        // Manifest channel rows are still present and un-bound.
+        int bdRows = 0;
+
+        for (auto& row : model.getTracks())
+            if (row.name == "bd" && row.inputHardware == 1 && row.engineItemID.isEmpty())
+                ++bdRows;
+
+        CHECK (bdRows == 1);
+
+        // Rename the USER row (the way the Inputs/Tracks panel does) and reopen.
+        REQUIRE (session.renameInputTrack (userRow, "my vocal"));
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    // Reopen #2: the renamed user track, its clip and its model row all survive.
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto inputIndices = session.getInputTrackIndices();
+        REQUIRE (inputIndices.size() == 1);
+        const int userIndex = inputIndices[0];
+        CHECK (session.getTrackName (userIndex) == "my vocal");
+
+        const auto clips = session.getClips (userIndex);
+        REQUIRE (clips.size() == 1);
+        CHECK (clips[0].name == "User Take");
+        CHECK (session.getClipId (userIndex, 0) == firstClipId);
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE ((int) model.getTracks().size() == (int) roles.size() + 1);
+
+        int userRow = -1;
+
+        for (int i = 0; i < (int) model.getTracks().size(); ++i)
+            if (model.getTracks()[(size_t) i].name == "my vocal")
+                userRow = i + 1;
+
+        REQUIRE (userRow > 0);
+        CHECK (model.findTrack (userRow)->engineItemID == userTrackItemID);
+        CHECK (model.findTrack (userRow)->inputHardware == 1);
+
+        bool manifestBdRow = false;
+
+        for (auto& row : model.getTracks())
+            if (row.name == "bd" && row.inputHardware == 1 && row.engineItemID.isEmpty())
+                manifestBdRow = true;
+
+        CHECK (manifestBdRow);
+        session.close();
+    }
+
+    // The source tree outside studio/ is untouched.
+    CHECK (dir.getChildFile ("audiofiles").getChildFile ("01_bd.wav").existsAsFile());
 }
 
 TEST_CASE ("recording session read-only open (persist=false) does not mutate the loaded audio edit")
@@ -16088,10 +16236,12 @@ TEST_CASE ("concert remap: looped clips are untouched and a split-like clip is n
     channels.push_back (channel);
 
     // 1) A looped clip whose source window runs past the file end is LEGAL (the
-    // loop range is what plays): the geometry repair must not touch it.
+    // loop range is what plays): the geometry repair must not touch it. Make it
+    // genuinely out of range (offset 0.5 + length 1.0 > 1.0 canonical) so the
+    // `isLooping()` guard is actually exercised.
     clip->setPosition (te::ClipPosition { { te::TimePosition::fromSeconds (0.5),
-                                            te::TimeDuration::fromSeconds (0.4) },
-                                          te::TimeDuration::fromSeconds (0.3) });
+                                            te::TimeDuration::fromSeconds (1.0) },
+                                          te::TimeDuration::fromSeconds (0.5) });
     clip->setLoopRange (te::TimeRange (te::TimePosition::fromSeconds (0.1),
                                        te::TimePosition::fromSeconds (0.3)));
     REQUIRE (clip->isLooping());
@@ -16100,14 +16250,14 @@ TEST_CASE ("concert remap: looped clips are untouched and a split-like clip is n
     {
         const auto after = session.getClips (0);
         REQUIRE (after.size() == 1);
-        CHECK (after[0].offsetSeconds == doctest::Approx (0.3));
-        CHECK (after[0].lengthSeconds == doctest::Approx (0.4));
+        CHECK (after[0].offsetSeconds == doctest::Approx (0.5));
+        CHECK (after[0].lengthSeconds == doctest::Approx (1.0));
         CHECK (after[0].startSeconds == doctest::Approx (0.5));
     }
 
     // 2) A split/duplicated clip whose length is nearly the file length and which
-    // starts later on the timeline must be clamped, not promoted to a whole-take
-    // clip at source offset 0 with length = fileLength.
+    // starts later on the timeline keeps its source start (offset) and is trimmed
+    // to the remaining canonical length — never promoted to [0, fileLength].
     clip->setLoopRange ({});
     REQUIRE_FALSE (clip->isLooping());
     clip->setPosition (te::ClipPosition { { te::TimePosition::fromSeconds (1.0),
@@ -16119,8 +16269,23 @@ TEST_CASE ("concert remap: looped clips are untouched and a split-like clip is n
         const auto after = session.getClips (0);
         REQUIRE (after.size() == 1);
         CHECK (after[0].startSeconds == doctest::Approx (1.0));
-        CHECK (after[0].lengthSeconds == doctest::Approx (0.995).epsilon (0.0005));
-        CHECK (after[0].offsetSeconds == doctest::Approx (0.005).epsilon (0.0005));
+        CHECK (after[0].offsetSeconds == doctest::Approx (0.3).epsilon (0.0005));
+        CHECK (after[0].lengthSeconds == doctest::Approx (0.7).epsilon (0.0005));
+    }
+
+    // 2b) The same shape with length EXACTLY equal to the file length and start > 0
+    // must not become [offset 0, length = fileLength] either.
+    clip->setPosition (te::ClipPosition { { te::TimePosition::fromSeconds (2.0),
+                                            te::TimeDuration::fromSeconds (1.0) },
+                                          te::TimeDuration::fromSeconds (0.3) });
+    REQUIRE (session.remapConcertClipsToCanonical (channels));
+
+    {
+        const auto after = session.getClips (0);
+        REQUIRE (after.size() == 1);
+        CHECK (after[0].startSeconds == doctest::Approx (2.0));
+        CHECK (after[0].offsetSeconds == doctest::Approx (0.3).epsilon (0.0005));
+        CHECK (after[0].lengthSeconds == doctest::Approx (0.7).epsilon (0.0005));
     }
 
     // 3) The original corrupted whole-take shape (timeline 0, source window shifted
