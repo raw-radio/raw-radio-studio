@@ -11,6 +11,43 @@ reconstructed from the corresponding GitHub Releases; the product roadmap and
 the "what is delivered / still open" status live in
 [`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md) and the `docs/EPIC*_GAPS.md` files.
 
+## [Unreleased]
+
+### Fixed
+
+- **Recording-session reopen (bug shipped in 0.1.4 `aed06c0`)** — reopening a recorded concert
+  session now repairs what 0.1.4 corrupted (`7577cca`, merge of `0a4f7cc` + `259d1fa` +
+  `e348ba7`; 8 files, +2541/−146; review delta #2 `approve`; ASan gate `12/12` on `e348ba7`).
+  Two symptoms:
+  - `concert-19-12-2026` (13 channels, a channel-length-differing emergency recording): sound/
+    spikes only on `tom2` — `remapConcertClipsToCanonical` trimmed long clips with
+    `Clip::setEnd(..., preserveSync=false)` and Tracktion shifted `offset` by `oldLen−newLen`
+    (≈5791.85 s for 9 channels; the clip read the tail/EOF). Defect present since R2-A3d
+    `66ea413`, not a 0.1.4 regression (0.1.4 only rewrote `studio/`).
+  - `concert-19-12-2026-full` (10 channels): `mic_1`/`Track 10` appeared, `mic_1` played `hat`,
+    `Track 10` — `efir_mic`, `dro`/`efir_mic` were lost and clips doubled shifted by one — a
+    positional `channels[i] → audioTracks[i]` mapping over 8 playback + 2 stale input tracks from
+    a stale 2-input `inputTrackModel` (`createOrOpenEdit` seeded `studioDefault(2)`; the manifest
+    model was ignored while the model was non-empty; the legacy 13-track layout with
+    `rrsInputTrack`/`rrsInputFirstChannel` was never converted; `restoreLinkGroups` validated
+    indices by name/position; `contains` role search confused `mic` with `efir_mic`).
+  - Fix: clip ownership by `rrsStudioChannel` with exact/name/stem/role priority (`efir_mic` >
+    `mic`, NFC/NFD), misplaced clips removed with a warning, geometry clamped with
+    `preserveSync=true`, looped clips untouched, idempotent; `reconcileConcertTracks` converts
+    legacy input rails to playback, removes only stale input tracks and inserts missing playback
+    tracks in channel order with a unique `session.tracktionedit.bak-<UTC>` backup first
+    (fail-closed if the backup cannot be created); the input model is adopted/repaired/replaced
+    while preserving user input tracks (including the default `Track N`); link groups resolve by
+    channel identity/role; `leadRole` written as the channel role; `persist=false` (`--verify`/
+    `--export-context`) mutates nothing; `rebuildFromRecordingJson` takes unique edit/notes
+    backups with rollback on failure, `--rebuild-from-record <concert-root>` can rebuild an
+    unreadable edit without opening it first, GUI Rebuild button in the Inputs/Tracks panel.
+  - Tests: unit `matchesChannelLayout` + inputs/repair (106 assertions); integration +10 (total
+    **492**). Recovery steps for the owner's concerts and the read-only audit of the other
+    `~/concerts` sessions — [`docs/HANDOFF_MIX_MASTERING.md`](docs/HANDOFF_MIX_MASTERING.md)
+    §7.43. **The installed 0.1.4 build contains the bug — a new build with the fix and a
+    reinstall are required.**
+
 ## [0.1.4-alpha] - 2026-12-25
 
 Fifth alpha — Epic 9 (concert pipeline: record → mix → master) and Epic 8 (Arrangement UX),

@@ -1,14 +1,69 @@
-# HANDOFF — новая сессия оркестратора (2026-12-25, обновлён)
+# HANDOFF — новая сессия оркестратора (2026-12-26, обновлён)
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.42, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
+§7.7–§7.43, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
 `§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (фаза 5c); план —
 [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5, §5.5, §5.7, §6, §7);
 канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.44.0**; **Epic 8 фаза 5c —
 delivered in code**).
 
-## 0. Снимок 2026-12-25 (новый) — Epic 8 фаза 5c (punch-in/out) — delivered (`e7781fd`); 5d (docs/manual `[5]`/финальная приёмка) next
+## 0. Снимок 2026-12-26 (новый) — recording-session reopen fix (баг 0.1.4) доставлен (`7577cca`); новая сборка + переустановка → восстановление концертов → приёмка 0.1.4
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `7577cca`** — `merge: recording-session reopen fix — clip offsets, stale input model, legacy rails (reconcile/remap)` (ветка `fix/recording-session-reopen` от `main` `3409c12`: `0a4f7cc` `fix(session): repair recording-session reopen (trim offset, stale model, legacy rails)` + `259d1fa` `fix(session): address review of recording-session reopen (M1 + minors)` + `e348ba7` `fix(session): keep user input tracks/model rows on reopen (M1 residual + minors)`; **8 файлов, +2541/−146**; `src/studio/InputTrackModel.{h,cpp}`, `src/studio/Session.{h,cpp}`, `src/main.cpp`, `tests/test_integration.cpp`, `tests/test_studio.cpp`, `tests/check_rebuild.py`) + текущий docs-коммит (локально, не запушен); ранее `main` HEAD `aed06c0` (0.1.4, тег `v0.1.4-alpha`) и `e7781fd` (Epic 8 фаза 5c) |
+| Ревью | `code-reviewer` reopen-fix: раунд 1 **`changes requested`** (M1 + миноры) → `259d1fa` → дельта changes (M1 residual) → `e348ba7` → дельта #2 **`approve`** (5 миноров-не-блокеров: per-track manifest rows при replace; enabled/armed со stale-модели на manifest-инпуты; fail-closed только reconcile; edge stale≤2 + user `Track N`; тест-пробелы per-track/disabled/validate) |
+| Гейт 2 (ASan) | на `e348ba7` (105): сборка `rc=0`, полный `ctest` **12/12**, **612.22 s**; integration `--count` **492**; targeted 15 кейсов passed; ASan/LSan чисто |
+| Числа | Mac fast-set **3/3** (10.23 s); unit `--count` **316**; `python3 tools/check_ui_ascii.py src --i18n` OK; `add_test=12`; integration **492** (было 481); unit +`matchesChannelLayout`/inputs[]/repair (106 assertions) |
+| Что вошло | `remapConcertClipsToCanonical` (владелец клипа по `rrsStudioChannel` + exact/имя/стем/роль, NFC/NFD, `efir_mic` > `mic`, misplaced удаляются, `preserveSync=true`, looped не тронуты, идемпотентно); `reconcileConcertTracks` (legacy input-rails → playback, удаление только stale input, вставка playback в порядке каналов, бэкап `session.tracktionedit.bak-<UTC>` до деструктива, fail-closed); модель `adoptConcertInputModel`/`repairLegacyConcertInputs`/`replaceConcertInputModelPreservingUsers` (пользовательский `Track N` с клипом переживает reopen); `InputTrackModel::matchesChannelLayout`; `restoreLinkGroups` по channel identity/роли; `writeStudioNotes` `leadRole`; `persist=false` без мутаций; `rebuildFromRecordingJson` (уникальные бэкапы + откат); CLI `--rebuild-from-record <concert-root>`; GUI Rebuild (Inputs/Tracks) |
+| Баг 0.1.4 | установленная сборка 0.1.4 (`aed06c0`; бинарь `b90c55e0…`, dmg `c42ec699…`) **содержит баг recording-session reopen**: `concert-19-12-2026` (13ch, аварийная запись) — «звук только на tom2» (offset ≈5791.85 с у 9 каналов: `setEnd(..., preserveSync=false)` в remap; дефект с R2-A3d `66ea413`, не регрессия 0.1.4); `concert-19-12-2026-full` (10ch, 3:18:44) — позиционный маппинг при 8 playback + 2 stale input → `mic_1`/`Track 10`, потеряны `dro`/`efir_mic`, клипы задвоены со сдвигом 1. **Требуется новая сборка с фиксом (`7577cca`+) и переустановка** (версия/тег — решение владельца/оркестратора) |
+| Восстановление концертов | бэкапов `.bak*` в `concert-19-12-2026/studio` и `concert-19-12-2026-full/studio` нет; оба `studio/` перезаписаны 0.1.4 (26.12 11:02–11:08). Шаги: (1) `cp -R studio studio.before-fix` для обеих сессий (и для `concert-2026-12-12` перед открытием); (2) установить сборку с фиксом; (3) открыть обе сессии — фикс совместим с испорченными `studio/` и чинит на месте (13ch: 12 клипов offset=0/length 6134.972, 13 legacy input → playback, 13 каналов hw 1..12,14; -full: 2 stale удалены, `dro`/`efir_mic` возвращены, 7 misplaced удалены, 10 треков × 1 клип, hw 1..5,9..12,14, pair_aux+pair_hat); (4) опц. Rebuild / `--rebuild-from-record ~/concerts/<slug>`; (5) `--verify` → `ok:true` (`tracks:10`/`tracks:13`, clips 10/10 и 13/13). Сырьё не меняется. Подробно — `HANDOFF_MIX_MASTERING.md` §7.43 |
+| Прочие сессии | `rap-061226-*` (21) 3ch `completed`, открытые в v0.1.3 — 3 трека × 1 клип, offset 0, 1 link-group — чисто; смешанные/legacy (риск до фикса): `lisa-5` (4 трека, 1 rail), `nik-1` (6 треков, 3 rails), 3-input у `lisa-2`/`lisa-5`/`nik-1`/`nik-6`/`nik-7`; не открывались: `leha-2`, `nik-2`, `nik-3-2`, `nik-3-2-2`, `nik-4`, `nik-5`, `nik-6-1`; `lissa-day-041226` чисто; `concert-2026-12-12` (11ch, 3:30:50) — 11 playback + `Reverb` + лишний input `mic_1` (из 1-input модели), 32 региона, `mix/regions`, `mix-work/`, бэкап `bak-20261217T075336Z`; 0.1.4 не открывала — открывать после фикса с `cp -R studio studio.before-fix` |
+| Установка | 0.1.4 (`aed06c0`) установлена 2026-12-25 (dmg `c42ec699…`, бинарь `b90c55e0…`) — **содержит баг**; rollback `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261225T135813Z/` (prior `a1dbdf4`/`a922bbe`, тоже без фикса); новая сборка с фиксом — по решению владельца |
+| Статус | recording-session reopen fix — **delivered in code** (merge `7577cca`); Epic 8 фаза 5c — delivered in code; **5d** — docs/manual `[5]`/финальная приёмка pending; ручные приёмки `[3]`/`[4]`/`[5]` и `MANUAL_TEST_0.1.4.md` — **pending у владельца** |
+| Очередь | **новая сборка с фиксом (`7577cca`+) → переустановка → восстановление/verify концертов владельца → приёмка `MANUAL_TEST_0.1.4.md`** → финальная приёмка Epic 8 фаза 5d / опц. финальный dmg; R7 acceptance — ручной; in-app Assistant — отдельным решением (NG12); P5-1/P5-2/P5-4 — owner acceptance; очистка кандидатов R — только по решению владельца |
+| Follow-up'ы (не блокеры) | 5 миноров дельта-ревью reopen-fix #2; реальное прослушивание/GUI-волны headless не проверялись; `concert-19-12-2026-full/studio/notes.json` — возможно `pair_aux.leadRole="aux_r"` (косметика); ранее N1–N6 5c |
+| Детали | `HANDOFF_MIX_MASTERING.md` §7.43/§1/§11; `CHANGELOG.md` `[Unreleased]`; `docs/README.md` |
+
+**Стартовый промпт (reopen-fix / сборка + восстановление, 2026-12-26):**
+
+```text
+Repo: raw-radio-studio, main HEAD 7577cca (merge: recording-session reopen fix — clip offsets,
+stale input model, legacy rails (reconcile/remap); branch fix/recording-session-reopen from main
+3409c12: 0a4f7cc + 259d1fa + e348ba7; 8 files, +2541/-146; src/studio/InputTrackModel.{h,cpp},
+Session.{h,cpp}, src/main.cpp, tests/test_integration.cpp, tests/test_studio.cpp,
+tests/check_rebuild.py) + current docs commit (local, not pushed). Review code-reviewer: round 1
+changes requested (M1 + minors) -> 259d1fa -> delta changes (M1 residual) -> e348ba7 -> delta #2
+APPROVE (5 non-blocking minors). Gate 2 ASan on e348ba7 (105): build rc=0, full ctest 12/12,
+612.22 s, integration 492, targeted 15 passed; Mac fast-set 3/3 (10.23 s), unit --count 316,
+check_ui_ascii.py src --i18n OK, add_test=12. Installed 0.1.4 (aed06c0; binary b90c55e0...,
+dmg c42ec699...) CONTAINS THE BUG: concert-19-12-2026 (13 channels, emergency recording,
+channel lengths differ in journal, take.trimmed up to 294478672 frames = 6134.972 s) "sound
+only on tom2" — remapConcertClipsToCanonical trimmed via Clip::setEnd(..., preserveSync=false)
+-> Tracktion shifted offset by oldLen-newLen (9 channels oldLen 572487504 -> canonical
+294478672, offset ~5791.85 s; tom2 203.669; mic 1.301; bass 2.261; git 0), clip read tail/EOF;
+defect since R2-A3d 66ea413 (not a 0.1.4 regression); concert-19-12-2026-full (10 channels:
+bd, dro, tom1-3, aux_l, aux_r, hat_l, hat_r, efir_mic; hw 1..5,9..12,14; 3:18:44 = 11923.943 s)
+— mic_1/Track 10 appeared, mic_1 plays hat, Track 10 = efir_mic, dro/efir_mic lost, clips
+doubled shifted by 1 due to positional mapping channels[i]->audioTracks[i] with 8 playback + 2
+stale inputs from stale 2-input inputTrackModel. Fix: remap owner by rrsStudioChannel +
+exact/name/stem/role priority, misplaced removed, geometry clamped preserveSync=true, looped
+untouched, idempotent; reconcileConcertTracks converts legacy input rails to playback, removes
+only stale inputs, inserts missing playback tracks in channel order with backup
+session.tracktionedit.bak-<UTC> first (fail-closed); model adopt/repair/replace preserving user
+input tracks (incl. Track N); restoreLinkGroups by channel identity/role; leadRole as channel
+role; persist=false mutates nothing; rebuildFromRecordingJson backups+rollback; CLI
+--rebuild-from-record <concert-root>; GUI Rebuild. Needs: new build with fix (7577cca+) ->
+reinstall -> owner recovery/verify of concerts (see HANDOFF_MIX_MASTERING.md 7.43: no .bak*
+backups; studio/ overwritten by 0.1.4 26.12 11:02-11:08; cp -R studio studio.before-fix;
+open both sessions = repairs in place; optional Rebuild; verify ok:true tracks:10/13) ->
+MANUAL_TEST_0.1.4.md acceptance (pending owner) -> Epic 8 phase 5d final acceptance.
+Details: HANDOFF_MIX_MASTERING.md 7.43/1/11, HANDOFF_NEXT_SESSION.md, CHANGELOG.md
+[Unreleased], docs/README.md.
+```
+
+## 0-пред-reopen-fix 2026-12-26 — Epic 8 фаза 5c (punch-in/out) — delivered (`e7781fd`); 5d (docs/manual `[5]`/финальная приёмка) next (история)
 
 | Что | Значение |
 |---|---|
