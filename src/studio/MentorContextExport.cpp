@@ -13,7 +13,7 @@
 #include "studio/StudioProject.h"
 
 #ifndef RAW_RADIO_STUDIO_VERSION
- #define RAW_RADIO_STUDIO_VERSION "0.1.4-dev"
+ #define RAW_RADIO_STUDIO_VERSION "0.1.5-dev"
 #endif
 
 // R7-1: SHA-256 of docs/MIXING_GUIDE.md, computed by CMake at configure time

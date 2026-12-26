@@ -11,7 +11,12 @@ reconstructed from the corresponding GitHub Releases; the product roadmap and
 the "what is delivered / still open" status live in
 [`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md) and the `docs/EPIC*_GAPS.md` files.
 
-## [Unreleased]
+## [0.1.5-alpha] - 2026-12-26
+
+Sixth alpha — fixes the recording-session reopen corruption shipped in 0.1.4 (`aed06c0`):
+a recorded concert session now opens with its clips on the right tracks, without a shifted
+clip offset, lost channels or a stale input model. `docs/STUDIO_SPEC.md` is **1.44.0**;
+live status per epic stays in `docs/EPIC8_GAPS.md` / `docs/EPIC9_GAPS.md`.
 
 ### Fixed
 
@@ -429,7 +434,8 @@ for macOS 12+ and Ubuntu 24.04+, built on Tracktion Engine + JUCE (C++20).
 - **Build/CI** (Epic 0): C++20 + pinned JUCE/Tracktion submodules; macOS +
   Ubuntu CI producing unsigned `.dmg` / `.deb` / `AppImage`.
 
-[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.4-alpha...HEAD
+[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.5-alpha...HEAD
+[0.1.5-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.4-alpha...v0.1.5-alpha
 [0.1.4-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.4-alpha
 [0.1.3-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.3-alpha
 [0.1.2-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.2-alpha
