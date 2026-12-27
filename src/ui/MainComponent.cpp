@@ -33,7 +33,7 @@
 #include <iostream>
 
 #ifndef RAW_RADIO_STUDIO_VERSION
- #define RAW_RADIO_STUDIO_VERSION "0.1.5-dev"
+ #define RAW_RADIO_STUDIO_VERSION "0.1.6-dev"
 #endif
 
 #ifndef RAW_RADIO_STUDIO_TRACKTION_VERSION

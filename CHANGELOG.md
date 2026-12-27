@@ -11,6 +11,57 @@ reconstructed from the corresponding GitHub Releases; the product roadmap and
 the "what is delivered / still open" status live in
 [`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md) and the `docs/EPIC*_GAPS.md` files.
 
+## [0.1.6-alpha] - 2026-12-27
+
+Seventh alpha — fixes the automation-lane UX bugs reported on 0.1.5 (`c0e30bd`) and lets a
+linked-pair member's fader/pan/fader wheel trim the pair automation curve (FR-MX-4 partial).
+`docs/STUDIO_SPEC.md` is **1.45.0**; live status per epic stays in
+`docs/EPIC8_GAPS.md` / `docs/EPIC9_GAPS.md`.
+
+### Fixed
+
+- **Automation lane UX (`53f274e`, merge `8b836d4`, FR-AUT-6)** — an empty lane showed no
+  curve/level, value placement was too coarse, and the Bézier handle could not be grabbed:
+  - an empty track/master/pair/plugin lane now draws a **dashed baseline of the current static
+    level + value pill** (cached via `refreshAutomationLaneCaches`, invalidated by change
+    messages; hidden while busy or when the target is missing; `Auto_EmptyLane` kept);
+  - **value snap**: volume 0.5 dB (`Shift` 0.1 dB), pan 0.05 (`Shift` 0.01), normalised plugin
+    value 0.01 (`Shift` 0.001); magnet to the baseline within ±2 px; `Alt` disables grid and
+    magnet; `Shift` drag scales the pointer delta ×0.1 (was ×0.25); a purely horizontal drag
+    keeps the value; cached hover-readout `time  value` (re-evaluated on `Shift`/`Alt`,
+    clamped to the band, cleared on `mouseExit`); no new i18n keys (49 `Auto_*`);
+  - the **Bézier handle** works again: `selectTrack` runs only on an actual track change and
+    the hit test uses the selection captured before the click; shared
+    `hitTestCurveBand`/`automationCurveHitAt` (point → handle → band) and pure
+    `decideCurveBandMouseDown`; handle drag moves `curve` (−1…+1), one undo `Curve shape`,
+    double-click = Linear, `Esc` cancels; a single point has no handle.
+- **Linked-pair automation trim (FR-MX-4 partial, `0dce37b`, merge `8b836d4`)** — dragging a
+  pair member's fader during Read+playback reported `Track belongs to a linked pair; use the
+  pair automation API.` The mixer now sends a member's fader/pan/fader wheel with a pair curve
+  into the pair offset gesture (`beginPairAutomationOffsetGesture`/`offsetPairAutomation`/
+  `endPairAutomationOffsetGesture`): in-place `setPointValue` from the base curve, one undo
+  `Offset pair volume|pan automation`, one save on release, an empty gesture writes nothing;
+  without a curve the static path is unchanged; refusals recording/rendering/open write
+  pass/no group/no curve; the generic track API still refuses a member and write-on-move for a
+  pair member stays refused.
+- Review fixes (`44ef266`): pair gesture in-place from the base (`pairBasePoints` +
+  `pairRequestedDelta`, clear+add fallback only on mismatched point counts),
+  `refreshEditButtons` on lane click, hover-readout cache/repaint cleanup, shared hit test for
+  double-click/cursor/tooltip, baseline `haveBase` only for an existing target and not busy,
+  `formatPluginParameterValue` not called during offline render/recording.
+
+### Notes
+
+- Review `code-reviewer`: round 1 `changes requested` (M1 pair gesture clear+add per move →
+  in-place; minors) → `44ef266` → delta `approve`; ASan gate on `44ef266`: `ctest` 12/12
+  (`612.06 s`), unit 318 / 278 962, `automation:*` 44/44 (2423 assertions); Mac fast-set 3/3.
+- Known limitations: pair write-on-move/mode and the single pair strip remain follow-ups
+  (FR-MX-4); lane cursors from `UX_AUTOMATION.md` §3.3 are still not implemented; one
+  `automation:*` run gave 43/44 before three clean 44/44 runs (not reproduced), and
+  `playback_selftest` is a known flake.
+- **The installed 0.1.5 build does not contain these fixes — a 0.1.6 build and reinstall are
+  required.** Manual checks: `docs/MANUAL_TEST_P2.md` §3d `[2-1d]`.
+
 ## [0.1.5-alpha] - 2026-12-26
 
 Sixth alpha — fixes the recording-session reopen corruption shipped in 0.1.4 (`aed06c0`):
@@ -434,7 +485,8 @@ for macOS 12+ and Ubuntu 24.04+, built on Tracktion Engine + JUCE (C++20).
 - **Build/CI** (Epic 0): C++20 + pinned JUCE/Tracktion submodules; macOS +
   Ubuntu CI producing unsigned `.dmg` / `.deb` / `AppImage`.
 
-[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.5-alpha...HEAD
+[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.6-alpha...HEAD
+[0.1.6-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.5-alpha...v0.1.6-alpha
 [0.1.5-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.4-alpha...v0.1.5-alpha
 [0.1.4-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.4-alpha
 [0.1.3-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.3-alpha
