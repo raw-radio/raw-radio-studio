@@ -128,13 +128,23 @@ licensing/corresponding-source section).
   `338ca03`** (R7-1 `context.json` export, R7-2 `mentor/opencode/` skill + read-only agent, R7-3
   verifier `scripts/check-mentor-context.py` + 5 acceptance cases; FR-MM-16 partial; manual run
   with a real model pending — `MANUAL_TEST_AGENT.md`; in-app Assistant — separate owner decision,
-  NG12; §5.7); **new dmg install 2026-12-27 (0.1.6, build `a9415cd`/tag `v0.1.6-alpha`; dmg
-  `5a59c327…` 15 423 291 B, mtime 2026-12-27 18:41:47 MSK, `hdiutil verify` VALID; binary
-  `83e48d44…` 33 406 096 B, `--version` 0.1.6; automation lane UX fix + linked-pair
-  fader/pan/wheel trim `8b836d4`; built from a clean `git archive` snapshot because a parallel
-  session held the main tree on `feat/mp3-export` WIP; atomic swap, quarantine removed, GUI
-  not launched; rollback `…20261227T154212Z/` = 0.1.5 `17c660aa…`)** — installed, awaiting
-  owner acceptance; previous install 2026-12-26 (0.1.5, build `c0e30bd`/tag `v0.1.5-alpha`;
+  NG12; §5.7); **new dmg install 2026-12-27 (0.1.7, build `bdafaf5`/tag `v0.1.7-alpha`; MP3 export merge
+  `fe4632f` — LAME 3.100 shared lib `libmp3lame.0.dylib` in `Contents/Frameworks`, ID3v2.3,
+  320 kbps CBR; dmg `dist/raw-radio-studio-0.1.7-macos-arm64.dmg` — 15 641 339 B, mtime
+  2026-12-27 21:08:14 MSK, sha256 `d56a348a817b3b02e1db8373667e07c6e88dbd4fe96ccaeec70ce7c0cdf15b25`,
+  `hdiutil verify` VALID, guard `check-lame-bundle.sh` OK, `LICENSES/` (LAME-LGPL-2.0/LGPL-2.1/
+  LAME-LICENSE-NOTE) + `REBUILD_WITH_LAME.md`; binary `cc27772a…` 33 559 104 B, `--version`
+  0.1.7; clean `git archive` snapshot, fast-set 3/3, build 2417 s, ccache 36.18 %; atomic swap,
+  quarantine removed (`xattr -lr` empty), GUI not launched; rollback `…20261227T180830Z/` =
+  0.1.6 `83e48d44…`; headless MP3 smoke on the installed binary: `mix.mp3` 9 257 445 B, mp3
+  48 kHz stereo 320 kbps 231.432 s, ID3v2.3 tags, LUFS −14.1 / TP −1.0 dBFS)** — installed,
+  awaiting owner acceptance; **AppImage 0.1.7 (105)** —
+  `raw-radio-studio-0.1.7-x86_64.AppImage` 17 418 744 B sha256 `dc71aee7…`, `--version` 0.1.7,
+  `usr/lib/libmp3lame.so.0` + `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` inside, built with
+  guard; `.deb` 14 023 146 B sha256 `52660c9a…` (both in `~/projects/raw-radio/artifacts/`);
+  previous install 2026-12-27 (0.1.6, build `a9415cd`/tag `v0.1.6-alpha`; dmg `5a59c327…`
+  15 423 291 B, binary `83e48d44…`; automation lane UX fix + linked-pair fader/pan/wheel trim
+  `8b836d4`) — history; earlier install 2026-12-26 (0.1.5, build `c0e30bd`/tag `v0.1.5-alpha`;
   dmg `3ee00f4b…`, binary `17c660aa…`, recording-session reopen fix `7577cca`; owner concerts
   `concert-19-12-2026` and `concert-19-12-2026-full` recovered headless, verify `ok:true`
   tracks 13/10, clips 13/13 and 10/10) — history; earlier 2026-12-25 (0.1.4, build
@@ -163,9 +173,9 @@ licensing/corresponding-source section).
   partial) delivered (merge `8b836d4`, 2026-12-27; review delta `approve`; ASan gate `ctest`
   12/12 `612.06 s`, unit 318 / 278 962, `automation:*` 44/44; §5.4z12)** — owner bugs on
   0.1.5: empty-lane dashed baseline + value pill, value snap/magnet/hover readout, Bézier
-  handle drag, pair member fader/pan/wheel trim of the pair curve; installed **0.1.6**
-  (`a9415cd`/`v0.1.6-alpha`, 2026-12-27) contains the fix — awaiting owner acceptance; manual
-  check `MANUAL_TEST_P2.md` §3d `[2-1d]` (pending).
+  handle drag, pair member fader/pan/wheel trim of the pair curve; installed **0.1.7**
+  (`bdafaf5`/`v0.1.7-alpha`, 2026-12-27) contains the fix + MP3 export — awaiting owner
+  acceptance; manual check `MANUAL_TEST_P2.md` §3d `[2-1d]` (pending).
 - [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — Epic 9 task decomposition
   (stages R1…R7 + R2b/R4b, acceptance checklists, gates G0–G14 (+ G11a/G11b), risks).
 - [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) — **the next stage's plan (not started)**:
@@ -328,14 +338,15 @@ licensing/corresponding-source section).
 - [`MANUAL_TEST_0.1.4.md`](MANUAL_TEST_0.1.4.md) — **полный приёмочный гайд по всем функциям
   0.1.4** (все функции 0.1.4 vs 0.1.3 + E8-3/4/5a/5b/5c + R7 + регрессия; **397 тест-кейсов**,
   ID без дублей; консолидирует `MANUAL_TEST_*`); статус — **pending у владельца**. **Внимание:**
-  баг recording-session reopen был только в 0.1.4 (`aed06c0`); установленная **0.1.6** (`a9415cd`/`v0.1.6-alpha`,
-  ранее 0.1.5 `c0e30bd`/`v0.1.5-alpha`) содержит фикс `7577cca` и фикс auto-lane/pair (`8b836d4`), концерты
+  баг recording-session reopen был только в 0.1.4 (`aed06c0`); установленная **0.1.7** (`bdafaf5`/`v0.1.7-alpha`,
+  ранее 0.1.6 `a9415cd`/`v0.1.6-alpha`, 0.1.5 `c0e30bd`/`v0.1.5-alpha`) содержит фикс `7577cca`, фикс auto-lane/pair (`8b836d4`) и MP3-экспорт (`fe4632f`), концерты
   владельца восстановлены и проверены `--verify` (`ok:true`; см. `HANDOFF_MIX_MASTERING.md` §7.44).
 - [`MANUAL_TEST_MP3.md`](MANUAL_TEST_MP3.md) — **MP3 export manual acceptance checklist**
   (`fe4632f`, 0.1.7): `Export settings…` dialog, GUI/CLI renders (regions 1 and №2+, `TRCK NN/Total`),
   MP3 320 kbps CBR 48k stereo, ID3v2.3 (Cyrillic, ≥128-byte tags), duration +1..2 frames,
   true-peak warning, `--no-mp3`/`--mp3-tags`, broken-tags warning, cancel/overwrite, stems WAV
-  only, `libmp3lame` + `LICENSES/` in dmg/deb/AppImage.
+  only, `libmp3lame` + `LICENSES/` in dmg/deb/AppImage. **Приёмка на установленной 0.1.7**
+  (`bdafaf5`/`v0.1.7-alpha`, 2026-12-27; AppImage 0.1.7 на 105 пересобран с guard) — pending у владельца.
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
   `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
   `Ab_*` EN/RU keys with layout budgets, manual checks (§9).
