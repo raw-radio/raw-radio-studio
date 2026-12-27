@@ -1078,6 +1078,39 @@ namespace rrs::autolane
         return dx * dx + dy * dy <= hitRadius * hitRadius;
     }
 
+    /** P2-1d fix: one curve-band hit-test with the documented priority
+        (point -> Bézier handle -> empty band), shared by hover, mouse-down and
+        double-click so they can never disagree. The handle belongs to the
+        `selectedPointIndex` that is effective at the START of the gesture (a
+        mouse-down must not clear the selection before testing the handle). */
+    struct CurveBandHit
+    {
+        int pointIndex = -1;     ///< point under the mouse (priority 1)
+        int shapeHandle = -1;    ///< selected point whose handle was hit (priority 2)
+    };
+
+    inline CurveBandHit hitTestCurveBand (
+        const std::vector<automation::Point>& points, ValueAxis axis, int selectedPointIndex,
+        juce::Point<int> mouse, timeline_view::Window window,
+        juce::Rectangle<int> trackLaneArea, juce::Rectangle<int> curveBand,
+        float pointRadius = (float) pointHitRadius,
+        float handleRadius = (float) shapeHandleHitRadius) noexcept
+    {
+        CurveBandHit hit;
+        hit.pointIndex = pointIndexAtAxis (points, axis, mouse, window, trackLaneArea,
+                                           curveBand, pointRadius);
+
+        if (hit.pointIndex >= 0)
+            return hit;
+
+        if (selectedPointIndex >= 0
+            && shapeHandleHitAxis (points, axis, selectedPointIndex, mouse, window,
+                                   trackLaneArea, curveBand, handleRadius))
+            hit.shapeHandle = selectedPointIndex;
+
+        return hit;
+    }
+
     /** True when `mouse` is within `hitRadius` screen px of the selected point's
         Bézier handle (only a selected point with a right neighbour has one). */
     inline bool shapeHandleHit (const std::vector<automation::Point>& points,

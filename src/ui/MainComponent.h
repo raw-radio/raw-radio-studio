@@ -335,6 +335,13 @@ namespace rrs
             bool fxActive = false;
             bool fxConfigured = false;    ///< raw setting is fx (even on fallback)
             bool fxMasterPlugin = false;  ///< master + fxActive (mode disabled/WR none)
+            /** P2-1d UX fix: current/static parameter level shown as the baseline
+                of an EMPTY lane (the fader level / pan / plugin value) and used as
+                the value magnet. Cached off the paint path. */
+            float baseValue = 0.0f;
+            bool hasBaseValue = false;
+            juce::String baseReadout;
+            int baseReadoutWidth = 0;
         };
 
         autolane::StackParams automationStackParams() const;
@@ -390,13 +397,13 @@ namespace rrs
         bool commitAutomationShapeDrag();
         bool deleteSelectedAutomationPoint();
         void addAutomationPointAt (bool master, double rawTimeSeconds, float value,
-                                   bool snapBypass = false);
+                                   bool snapBypass = false, bool fine = false);
         void clearAutomationCurveFor (bool master);
         void setAutomationPointCurveLinear (bool master, int pointIndex);
         void showAutomationRecordingLockStatus();
         void clearAutomationSelection();
         void preserveTrackSelectionForAutomationLaneAfterUndo();
-        void updateAutomationHover (juce::Point<int> position);
+        void updateAutomationHover (juce::Point<int> position, bool altDown, bool shiftDown);
         void syncMixerAutomationLaneState();
         void paintAutomationLane (juce::Graphics&, const AutomationLaneCache&,
                                   const rrs::timeline_view::Window& window);
@@ -955,6 +962,12 @@ namespace rrs
         autolane::HeaderPart automationHoverHeader = autolane::HeaderPart::none;
         int automationHoverPoint = -1;
         bool automationHoverShape = false;
+        /** P2-1d UX fix: cached value/time readout under the cursor in the curve
+            band (formatted on the message thread, painted as cached text). */
+        bool automationHoverReadout = false;
+        juce::String automationHoverReadoutText;
+        int automationHoverReadoutWidth = 0;
+        juce::Point<int> automationHoverReadoutAnchor;
 
         /** JIT: the take-frozen timeline window (see `ui/TimelineWindowTracker.h`) and
             the ONE value this frame draws and hits with. */

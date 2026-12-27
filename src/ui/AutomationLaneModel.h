@@ -406,6 +406,76 @@ namespace rrs::autolane
         return juce::jlimit (0.0f, 1.0f, value);
     }
 
+    //==========================================================================
+    // P2-1d UX fix: value placement snap + base-level magnet (owner bug report).
+    //
+    // The lane band is only 38 px over the whole volume travel (~1.2 dB per
+    // pixel), so a click could never land on the displayed fader value (e.g.
+    // `-5.0 dB`): the mouse only addresses ~1.2 dB steps. Placement and drags
+    // therefore snap the VALUE to a readable step (default 0.5 dB; Shift fine =
+    // 0.1 dB) and magnetically latch to the current/static level shown by the
+    // empty-lane baseline (within a couple of screen pixels). Alt bypasses both
+    // (same rule as the time snap). Time snapping is untouched (AutomationSnap).
+
+    inline constexpr float baseSnapTolerancePx = 2.0f;
+
+    /** Value grid step for mouse placement/drag: volume 0.5 dB (fine 0.1 dB),
+        pan 0.05 (fine 0.01), normalized plugin axis 0.01 (fine 0.001). */
+    inline float valueSnapStep (ValueAxis axis, bool fine) noexcept
+    {
+        if (axis == ValueAxis::volume)
+            return fine ? 0.1f : 0.5f;
+
+        if (axis == ValueAxis::pan)
+            return fine ? 0.01f : 0.05f;
+
+        return fine ? 0.001f : 0.01f;
+    }
+
+    /** Rounds `value` to the nearest value-grid step (multiples from 0, like the
+        time grid) and clamps to the lane edit range. */
+    inline float snapValueToGrid (ValueAxis axis, float value, bool fine) noexcept
+    {
+        if (! std::isfinite (value))
+            return 0.0f;
+
+        const auto step = valueSnapStep (axis, fine);
+
+        if (step <= 0.0f)
+            return clampEditValue (axis, value);
+
+        return clampEditValue (axis, std::round (value / step) * step);
+    }
+
+    /** Value for a mouse y: grid snap (bypassed by `altDown`), then magnetic
+        snap to the current/static parameter level when it is within
+        `baseTolerancePx` screen pixels (bypassed by Alt; not applied in the
+        Shift fine mode so the fine drag stays free around the baseline). */
+    inline float resolveLaneValue (ValueAxis axis, float rawValue, float baseValue,
+                                   bool hasBaseValue, bool altDown, bool fine,
+                                   juce::Rectangle<int> band,
+                                   float baseTolerancePx = baseSnapTolerancePx) noexcept
+    {
+        const auto value = clampEditValue (axis, rawValue);
+
+        if (altDown)
+            return value;
+
+        // The magnet tests the RAW pointer value against the drawn baseline y
+        // (before the grid can move the value out of the zone).
+        if (! fine && hasBaseValue && std::isfinite (baseValue))
+        {
+            const auto base = clampEditValue (axis, baseValue);
+            const auto yValue = yForValue (axis, value, band);
+            const auto yBase = yForValue (axis, base, band);
+
+            if (std::abs (yValue - yBase) <= baseTolerancePx)
+                return base;
+        }
+
+        return snapValueToGrid (axis, value, fine);
+    }
+
     inline automation::Point sanitizePoint (ValueAxis axis, double timeSeconds, float value,
                                             float curve, double maxTimeSeconds) noexcept
     {

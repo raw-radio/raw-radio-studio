@@ -4862,6 +4862,38 @@ namespace rrs
             }
         }
 
+        // P2-1d UX fix (owner bug report): an empty editable lane shows the
+        // current/static parameter level (track fader / pan / master / plugin
+        // value) as a dashed horizontal baseline + its readout, so the target
+        // level (e.g. `-5.0 dB` shown on the fader) is visible and reachable.
+        const bool showBaseLine = pointCount == 0 && autolane::laneCurveEditable (state)
+                                  && lane.hasBaseValue;
+
+        if (showBaseLine)
+        {
+            const auto baseY = autolane::yForValue (axis, lane.baseValue, band);
+            const float baseDashes[2] { 4.0f, 3.0f };
+            g.setColour (brand::textPrimary.withAlpha (0.55f));
+            g.drawDashedLine (juce::Line<float> ((float) band.getX(), baseY,
+                                                 (float) band.getRight(), baseY),
+                              baseDashes, 2, 1.0f);
+
+            if (lane.baseReadoutWidth > 0 && lane.baseReadout.isNotEmpty())
+            {
+                const int w = lane.baseReadoutWidth;
+                const int pillY = juce::jlimit (band.getY() + 2, band.getBottom() - 18,
+                                                (int) std::lround (baseY) - 8);
+                const juce::Rectangle<int> pill (band.getRight() - w - 4, pillY, w, 16);
+                g.setColour (brand::bgPanel.withAlpha (0.9f));
+                g.fillRoundedRectangle (pill.toFloat(), 3.0f);
+                g.setColour (brand::border);
+                g.drawRoundedRectangle (pill.toFloat().reduced (0.5f), 3.0f, 1.0f);
+                g.setColour (brand::textSecondary);
+                g.setFont (brand::uiMedium (9.5f));
+                g.drawText (lane.baseReadout, pill, juce::Justification::centred, false);
+            }
+        }
+
         // Live pass area (record @18%) from the pass start to the playhead.
         const bool livePass = state.recording && state.passStartSeconds >= 0.0
                               && state.playheadSeconds >= state.passStartSeconds;
@@ -5082,6 +5114,37 @@ namespace rrs
                 g.setColour (brand::textPrimary.withAlpha (0.6f));
                 g.drawEllipse (x - 2.5f, y - 2.5f, 5.0f, 5.0f, 1.0f);
             }
+        }
+
+        // P2-1d UX fix: cached hover readout (value/time under the cursor in the
+        // curve band; formatted off the paint path in updateAutomationHover).
+        if (automationHoverReadout && automationHoverReadoutText.isNotEmpty()
+            && automationHoverMaster == state.isMaster
+            && automationDragKind == AutomationDragKind::none)
+        {
+            const int w = automationHoverReadoutWidth;
+            const int h = 16;
+            const auto anchor = automationHoverReadoutAnchor;
+            const int x = juce::jlimit (band.getX() + 2,
+                                        juce::jmax (band.getX() + 2,
+                                                    band.getRight() - w - 2),
+                                        anchor.x - w / 2);
+            int y = anchor.y - h - 8;
+
+            if (y < band.getY() + 2)
+                y = anchor.y + 10;
+
+            y = juce::jlimit (band.getY() + 2,
+                              juce::jmax (band.getY() + 2, band.getBottom() - h - 2), y);
+
+            const juce::Rectangle<int> tip (x, y, w, h);
+            g.setColour (brand::bgWindow.withAlpha (0.95f));
+            g.fillRoundedRectangle (tip.toFloat(), 3.0f);
+            g.setColour (brand::borderHover);
+            g.drawRoundedRectangle (tip.toFloat().reduced (0.5f), 3.0f, 1.0f);
+            g.setColour (brand::textPrimary);
+            g.setFont (brand::uiMedium (10.0f));
+            g.drawText (automationHoverReadoutText, tip, juce::Justification::centred, false);
         }
 
         g.restoreState();
@@ -6188,6 +6251,10 @@ namespace rrs
             cache.fxActive = false;
             cache.fxConfigured = false;
             cache.fxMasterPlugin = false;
+            cache.baseValue = 0.0f;
+            cache.hasBaseValue = false;
+            cache.baseReadout = {};
+            cache.baseReadoutWidth = 0;
 
             cache.state.isMaster = isMaster;
             cache.state.busy = busy;
@@ -6291,6 +6358,56 @@ namespace rrs
             {
                 cache.points = session.getAutomationPoints (target);
                 cache.state.hasPoints = ! cache.points.empty();
+
+                // P2-1d UX fix: current/static level for the empty-lane baseline
+                // and the value magnet (never read from paint).
+                float base = 0.0f;
+                bool haveBase = true;
+
+                if (cache.fxActive)
+                {
+                    base = session.getPluginParameterAutomationValue (cache.fxTarget);
+                }
+                else if (isMaster)
+                {
+                    base = cache.state.parameter == automation::Parameter::Volume
+                               ? session.getMasterGainDb()
+                               : session.getMasterPan();
+                }
+                else if (cache.state.isPair)
+                {
+                    base = cache.state.parameter == automation::Parameter::Volume
+                               ? session.getLinkGroupGainDb (cache.state.groupIndex)
+                               : session.getLinkGroupPan (cache.state.groupIndex);
+                }
+                else
+                {
+                    base = cache.state.parameter == automation::Parameter::Volume
+                               ? session.getTrackGainDb (cache.state.trackIndex)
+                               : session.getTrackPan (cache.state.trackIndex);
+                }
+
+                if (haveBase && cache.fxActive)
+                {
+                    base = juce::jlimit (0.0f, 1.0f, std::isfinite (base) ? base : 0.0f);
+                    cache.baseReadout = session.formatPluginParameterValue (cache.fxTarget,
+                                                                            base);
+                }
+                else if (haveBase)
+                {
+                    base = autolane::clampEditValue (autolane::laneValueAxis (cache.state),
+                                                     base);
+                    cache.baseReadout = autolane::formatPointValue (cache.state.parameter,
+                                                                    base);
+                }
+
+                cache.baseValue = base;
+                cache.hasBaseValue = haveBase;
+                cache.baseReadoutWidth = cache.baseReadout.isNotEmpty()
+                                             ? juce::GlyphArrangement::getStringWidthInt (
+                                                   brand::uiMedium (9.5f), cache.baseReadout)
+                                                   + 10
+                                             : 0;
             }
 
             // Chip widths are measured off the paint path (paint only lays out the
@@ -6475,7 +6592,8 @@ namespace rrs
         cancelAutomationDrag();
     }
 
-    void MainComponent::updateAutomationHover (juce::Point<int> position)
+    void MainComponent::updateAutomationHover (juce::Point<int> position, bool altDown,
+                                                bool shiftDown)
     {
         if (trackLaneCache.rect.isEmpty() && masterLaneCache.rect.isEmpty()
             && ! automationHoverActive)
@@ -6489,6 +6607,10 @@ namespace rrs
         int newPoint = -1;
         bool newShape = false;
         bool master = false;
+        bool newReadout = false;
+        juce::String newReadoutText;
+        juce::Point<int> newReadoutAnchor;
+        auto newReadoutWidth = 0;
 
         if (automationLaneHitTest (position, master) && ! anyExportBusy())
         {
@@ -6507,24 +6629,58 @@ namespace rrs
                 {
                     const auto window = currentTimelineWindow();
                     const auto axis = autolane::laneValueAxis (lane.state);
-                    newPoint = autolane::pointIndexAtAxis (lane.points, axis, position, window,
-                                                           trackLaneArea, lane.curveBand);
+                    const bool selectedHere = automationSelectionLane
+                                                  == (master ? AutomationSelectionLane::master
+                                                             : AutomationSelectionLane::track);
+                    const int selectedIndex = selectedHere ? automationSelectedPoint : -1;
+                    const auto bandHit = autolane::hitTestCurveBand (
+                        lane.points, axis, selectedIndex, position, window, trackLaneArea,
+                        lane.curveBand);
+                    newPoint = bandHit.pointIndex;
+                    newShape = bandHit.shapeHandle >= 0;
 
-                    if (newPoint < 0
-                        && automationSelectedPoint >= 0
-                        && automationSelectionLane
-                               == (master ? AutomationSelectionLane::master
-                                          : AutomationSelectionLane::track))
-                        newShape = autolane::shapeHandleHitAxis (
-                            lane.points, axis, automationSelectedPoint, position, window,
-                            trackLaneArea, lane.curveBand);
+                    // P2-1d UX fix: readout of the point / target value under the
+                    // cursor (same snapping as the click that would add/move it).
+                    if (newPoint >= 0 && newPoint < (int) lane.points.size())
+                    {
+                        const auto& point = lane.points[(size_t) newPoint];
+                        newReadoutText = tr (TextKey::Auto_PointReadout,
+                                             { { "time", autolane::formatPointTime (point.timeSeconds) },
+                                               { "value", formatAutomationReadout (master, point.value) } });
+                        newReadout = true;
+                    }
+                    else if (! newShape)
+                    {
+                        const auto rawTime = autolane::timeForX (position.x, window,
+                                                                 trackLaneArea);
+                        const auto time = autosnap::snapTime (rawTime, automationSnap, altDown);
+                        const auto rawValue = autolane::valueForY (axis, (float) position.y,
+                                                                   lane.curveBand);
+                        const auto value = autolane::resolveLaneValue (
+                            axis, rawValue, lane.baseValue, lane.hasBaseValue, altDown,
+                            shiftDown, lane.curveBand);
+                        newReadoutText = tr (TextKey::Auto_PointReadout,
+                                             { { "time", autolane::formatPointTime (time) },
+                                               { "value", formatAutomationReadout (master, value) } });
+                        newReadout = true;
+                    }
+
+                    if (newReadout)
+                    {
+                        newReadoutAnchor = position;
+                        newReadoutWidth = juce::GlyphArrangement::getStringWidthInt (
+                                              brand::uiMedium (10.0f), newReadoutText)
+                                          + 12;
+                    }
                 }
             }
         }
 
         if (newActive == automationHoverActive && newMaster == automationHoverMaster
             && newHeader == automationHoverHeader && newPoint == automationHoverPoint
-            && newShape == automationHoverShape)
+            && newShape == automationHoverShape && newReadout == automationHoverReadout
+            && newReadoutText == automationHoverReadoutText
+            && newReadoutAnchor == automationHoverReadoutAnchor)
             return;
 
         const auto oldRect = automationHoverActive
@@ -6536,6 +6692,10 @@ namespace rrs
         automationHoverHeader = newHeader;
         automationHoverPoint = newPoint;
         automationHoverShape = newShape;
+        automationHoverReadout = newReadout;
+        automationHoverReadoutText = newReadoutText;
+        automationHoverReadoutWidth = newReadoutWidth;
+        automationHoverReadoutAnchor = newReadoutAnchor;
 
         if (! oldRect.isEmpty())
             repaint (oldRect);
@@ -7314,13 +7474,30 @@ namespace rrs
         const auto position = e.getPosition();
 
         // Clicking a lane never leaves a clip selected (UX §2.5): Delete then deletes
-        // the selected POINT, not the clip.
+        // the selected POINT, not the clip. The lane's track is already the selected
+        // track; calling selectTrack() for it would clear the point selection and
+        // cancel the handle drag (owner bug: hover worked, grabbing the Bézier
+        // handle did nothing). Only a real track change goes through selectTrack().
         if (! master)
-            selectTrack (lane.state.trackIndex);
+        {
+            if (selectedTrackIndex != lane.state.trackIndex)
+                selectTrack (lane.state.trackIndex);
+            else
+                selectedClipIndex = -1;
+        }
         else
+        {
             selectedClipIndex = -1;
+        }
 
-        clearAutomationSelection();
+        // P2-1d fix (owner bug: the Bézier handle hovered but could not be
+        // grabbed): the selection is tested BEFORE any click clears it — a
+        // mouse-down on the handle used to clear the selection first, so
+        // `shapeHit` was always false and the drag never started.
+        const bool selectionLaneMatches = automationSelectionLane
+                                              == (master ? AutomationSelectionLane::master
+                                                         : AutomationSelectionLane::track);
+        const int selectedBefore = selectionLaneMatches ? automationSelectedPoint : -1;
 
         if (lane.rect.isEmpty())
             return;
@@ -7330,6 +7507,7 @@ namespace rrs
 
         if (part != autolane::HeaderPart::none)
         {
+            clearAutomationSelection();
             if (part == autolane::HeaderPart::close)
             {
                 if (autolane::laneCloseEnabled (lane.state))
@@ -7384,16 +7562,12 @@ namespace rrs
 
         const auto window = currentTimelineWindow();
         const auto axis = autolane::laneValueAxis (lane.state);
-        const int hitIndex = autolane::pointIndexAtAxis (lane.points, axis, position, window,
-                                                         trackLaneArea, lane.curveBand);
-        const bool selectedHere = automationSelectionLane
-                                      == (master ? AutomationSelectionLane::master
-                                                 : AutomationSelectionLane::track)
-                                  && automationSelectedPoint >= 0;
-        const bool shapeHit = selectedHere
-                              && autolane::shapeHandleHitAxis (
-                                  lane.points, axis, automationSelectedPoint, position, window,
-                                  trackLaneArea, lane.curveBand);
+        // Priority: point -> Bézier handle -> empty band (shared with hover).
+        const auto bandHit = autolane::hitTestCurveBand (lane.points, axis, selectedBefore,
+                                                         position, window, trackLaneArea,
+                                                         lane.curveBand);
+        const int hitIndex = bandHit.pointIndex;
+        const bool shapeHit = bandHit.shapeHandle >= 0;
 
         if (e.mods.isPopupMenu())
         {
@@ -7402,6 +7576,10 @@ namespace rrs
                 automationSelectionLane = master ? AutomationSelectionLane::master
                                                  : AutomationSelectionLane::track;
                 automationSelectedPoint = hitIndex;
+            }
+            else if (! shapeHit)
+            {
+                clearAutomationSelection();
             }
 
             showAutomationContextMenu (master, position, hitIndex,
@@ -7455,7 +7633,8 @@ namespace rrs
             return;
         }
 
-        repaint (lane.rect);   // empty band click: selection already cleared
+        clearAutomationSelection();
+        repaint (lane.rect);   // empty band click: clear the selection
     }
 
     void MainComponent::handleAutomationLaneMouseDrag (const juce::MouseEvent& e)
@@ -7498,9 +7677,16 @@ namespace rrs
             float value = autolane::valueForY (axis, (float) e.getPosition().y,
                                                lane.curveBand);
 
+            // Shift = fine value: 0.1 of the pointer travel + 0.1 dB grid (the
+            // spacing of pixels is ~1.2 dB, so this is the fine control). The
+            // value then snaps to the grid / base-level magnet (Alt bypasses).
             if (e.mods.isShiftDown())
                 value = automationDragStartValue
-                        + (value - automationDragStartValue) * 0.25f;
+                        + (value - automationDragStartValue) * 0.1f;
+
+            value = autolane::resolveLaneValue (axis, value, lane.baseValue,
+                                                lane.hasBaseValue, e.mods.isAltDown(),
+                                                e.mods.isShiftDown(), lane.curveBand);
 
             std::vector<Session::AutomationPoint> preview = lane.points;
 
@@ -7664,11 +7850,11 @@ namespace rrs
         addAutomationPointAt (master, autolane::timeForX (position.x, window, trackLaneArea),
                               autolane::valueForY (axis, (float) position.y,
                                                    lane.curveBand),
-                              e.mods.isAltDown());
+                              e.mods.isAltDown(), e.mods.isShiftDown());
     }
 
     void MainComponent::addAutomationPointAt (bool master, double rawTimeSeconds, float value,
-                                              bool snapBypass)
+                                              bool snapBypass, bool fine)
     {
         auto& lane = automationLaneForMouse (master);
 
@@ -7691,9 +7877,14 @@ namespace rrs
         double time = autosnap::snapTime (rawTimeSeconds, automationSnap, snapBypass);
         time = juce::jlimit (0.0, juce::jmax (0.0, maxTime), time);
 
+        const auto axis = autolane::laneValueAxis (lane.state);
+        const auto snappedValue = autolane::resolveLaneValue (axis, value, lane.baseValue,
+                                                              lane.hasBaseValue, snapBypass,
+                                                              fine, lane.curveBand);
+
         std::vector<Session::AutomationPoint> preview = lane.points;
-        const auto result = autolane::addPoint (autolane::laneValueAxis (lane.state), preview,
-                                                time, value, maxTime, minGap);
+        const auto result = autolane::addPoint (axis, preview, time, snappedValue, maxTime,
+                                                minGap);
 
         if (! result.added)
         {
@@ -9183,7 +9374,7 @@ namespace rrs
     {
         // P2-1d: hover state of the painted automation-lane controls / points /
         // shape handle (checked before the track-lane gutter hover below).
-        updateAutomationHover (e.getPosition());
+        updateAutomationHover (e.getPosition(), e.mods.isAltDown(), e.mods.isShiftDown());
 
         // JUCE sends no mouseEnter for painted sub-rectangles, so the hover state
         // for the lane controls is tracked here (spec §9.2).
@@ -9229,6 +9420,9 @@ namespace rrs
             automationHoverHeader = autolane::HeaderPart::none;
             automationHoverPoint = -1;
             automationHoverShape = false;
+            automationHoverReadout = false;
+            automationHoverReadoutText = {};
+            automationHoverReadoutWidth = 0;
 
             if (! oldRect.isEmpty())
                 repaint (oldRect);

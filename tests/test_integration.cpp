@@ -34710,6 +34710,129 @@ TEST_CASE ("automation: lane point edits are one undo step each through the lane
     dir.deleteRecursively();
 }
 
+// P2-1d UX fix (owner bug report): headless lane mouse flow — the empty lane
+// exposes the current static level as a baseline, a click one pixel off the
+// baseline lands EXACTLY on it (grid + magnet), the selected point's Bézier
+// handle is hittable (drag starts), dragging changes `curve`, one undo reverts.
+TEST_CASE ("automation: lane mouse flow baseline, value snap and handle drag (P2-1d UX fix)")
+{
+    auto dir = scratchDirectory ("automation-lane-mouse-flow");
+    const auto editFile = dir.getChildFile ("LaneMouseFlow.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+
+    Session::AutomationCurveTarget target;
+    target.kind = Session::AutomationTargetKind::track;
+    target.index = audioTrack;
+    target.parameter = Session::AutomationParameter::Volume;
+    REQUIRE (session.hasAutomationTarget (target));
+
+    // The fader shows -5.0 dB; the lane is empty -> baseline at that level.
+    REQUIRE (session.setTrackGainDb (audioTrack, -5.0f));
+    const float baseDb = session.getTrackGainDb (audioTrack);
+    REQUIRE (baseDb == doctest::Approx (-5.0f).epsilon (0.001f));
+
+    const juce::Rectangle<int> area { 0, 0, 800, 400 };
+    const juce::Rectangle<int> laneRect { 8, 20, 784, 64 };
+    const auto band = autolane::curveBandFor (laneRect);
+    const auto window = rrs::timeline_view::fromLength (
+        juce::jmax (2.0, session.getTimelineLengthSeconds()));
+    const auto axis = autolane::ValueAxis::volume;
+
+    const auto baseY = autolane::yForValue (axis, baseDb, band);
+    CHECK (baseY > (float) band.getY());
+    CHECK (baseY < (float) band.getBottom());
+    CHECK (autolane::formatPointValue (Session::AutomationParameter::Volume, baseDb)
+           == "-5.0 dB");
+
+    // Double-click one pixel off the baseline: raw y maps ~1.2 dB off, the lane
+    // snaps the value to the grid/magnet -> exactly -5.0 dB (not -6.0 dB).
+    const auto rawValue = autolane::valueForY (axis, baseY + 1.0f, band);
+    CHECK (std::abs (rawValue - baseDb) > 0.5f);
+    const auto placedValue = autolane::resolveLaneValue (axis, rawValue, baseDb, true,
+                                                         false, false, band);
+    CHECK (placedValue == doctest::Approx (baseDb).epsilon (0.0001f));
+
+    const double maxTime = session.getTimelineLengthSeconds();
+    const double minGap = autolane::minGapSeconds (window, area);
+    std::vector<Session::AutomationPoint> points;
+
+    const auto firstAdd = autolane::addPoint (axis, points, 0.5, placedValue, maxTime,
+                                              minGap);
+    REQUIRE (firstAdd.added);
+    int newIndex = -1;
+    {
+        const auto& p = points[(size_t) firstAdd.index];
+        REQUIRE (session.addAutomationPoint (target, p.timeSeconds, p.value, p.curve,
+                                             newIndex, error));
+        INFO (error.toStdString());
+        CHECK (newIndex == 0);
+        CHECK (session.getUndoDescription() == "Add automation point");
+    }
+
+    // Second point -> a segment with a Bézier handle on the selected point 0.
+    points = session.getAutomationPoints (target);
+    const auto secondAdd = autolane::addPoint (axis, points, 1.5, 0.0f, maxTime, minGap);
+    REQUIRE (secondAdd.added);
+    {
+        const auto& p = points[(size_t) secondAdd.index];
+        REQUIRE (session.addAutomationPoint (target, p.timeSeconds, p.value, p.curve,
+                                             newIndex, error));
+    }
+
+    points = session.getAutomationPoints (target);
+    REQUIRE (points.size() == 2);
+    CHECK (points[0].timeSeconds == doctest::Approx (0.5));
+    CHECK (points[0].value == doctest::Approx (baseDb).epsilon (0.001f));
+    CHECK (points[1].value == doctest::Approx (0.0f).epsilon (0.001f));
+
+    // The selected point's handle is hit where it is DRAWN (the old mouse-down
+    // cleared the selection before testing -> shapeHit was always false).
+    const auto handlePx = autolane::shapeHandlePixel (points, axis, 0, window, area, band);
+    const juce::Point<int> handleMouse ((int) std::lround (handlePx.x),
+                                        (int) std::lround (handlePx.y));
+    auto hit = autolane::hitTestCurveBand (points, axis, 0, handleMouse, window, area, band);
+    CHECK (hit.pointIndex == -1);
+    CHECK (hit.shapeHandle == 0);
+
+    // Drag the handle up 10 px -> curve changes; commit = one `Curve shape` undo.
+    const auto draggedCurve = autolane::curveForHandleDrag (axis, points, 0, 0.0f, 10.0, band);
+    CHECK (draggedCurve < 0.0f);
+    CHECK (std::abs (draggedCurve) <= 1.0f);
+
+    const auto saveBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setAutomationPointCurve (target, 0, draggedCurve, error));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == saveBefore + 1);
+    CHECK (session.getUndoDescription() == "Curve shape");
+    CHECK (session.getAutomationPoints (target)[0].curve
+           == doctest::Approx (draggedCurve).epsilon (0.0001f));
+
+    // The curve is now non-linear (evaluated in the engine curve domain).
+    CHECK (autocurve::valueAt (session.getAutomationPoints (target),
+                               Session::AutomationParameter::Volume, 1.0, 0.0f)
+           != doctest::Approx (autocurve::valueAt (points,
+                                                  Session::AutomationParameter::Volume, 1.0,
+                                                  0.0f)).epsilon (0.001));
+
+    REQUIRE (session.undo());
+    CHECK (session.getAutomationPoints (target)[0].curve == doctest::Approx (0.0f));
+    REQUIRE (session.redo());
+    CHECK (session.getAutomationPoints (target)[0].curve
+           == doctest::Approx (draggedCurve).epsilon (0.0001f));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
 TEST_CASE ("automation: lane point edits on a linked pair stay one curve (P2-1d)")
 {
     auto dir = scratchDirectory ("automation-lane-pair");
