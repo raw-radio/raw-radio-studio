@@ -1,0 +1,135 @@
+{
+  "preset": "rap-vocal-v2",
+  "version": 1,
+  "status": "shipped 2026-12-27: rap-061226-* — 21 sessions / 25 regions (Quality V2 + fade-out)",
+  "appliesTo": "rap-061226-* (mic = track 1; room_l/room_r = tracks 2/3 = stereo beat, NOT room mics)",
+  "targetLufs": -14.0,
+  "truePeakDbtp": -1.0,
+  "bitLufs": -23.0,
+  "vocalRmsDbfs": -22.5,
+  "gainStaging": {
+    "micGainDb": "-22.5 - mic.rms_active_dbfs (per region)",
+    "beatGainDb": "-23.0 - room.lufs_stereo (same for room_l and room_r)",
+    "beatPan": { "room_l": -1.0, "room_r": 1.0 },
+    "beatChain": [
+      { "stage": "hp", "plugin": "AUHipass", "params": { "cutoffHz": 30, "resonance": 0 } }
+    ],
+    "beatNotes": "Лимитер/компрессор на бите не ставятся (бит уже сведён). Sidechain-дакинга в студии нет."
+  },
+  "chain": [
+    {
+      "stage": "hp",
+      "plugin": "AUHipass",
+      "external": "Apple",
+      "params": { "cutoffHz": [90, 115], "resonance": 0 },
+      "rule": "115 для bleed-регионов lisa-1-2/2/3/3-1/5; 90 для f0<160; 95 для f0<200; 100 иначе"
+    },
+    {
+      "stage": "eq",
+      "plugin": "builtin eq",
+      "params": {
+        "Low-pass freq": 90.0, "Low-pass gain": 0.0, "Low-pass Q": 0.7,
+        "Mid freq 1": 325.0, "Mid gain 1": -2.0, "Mid Q 1": 1.0,
+        "Mid freq 2": 3750.0, "Mid gain 2": "presence (1.0..1.5; 0 у lisa-2/3/3-1)", "Mid Q 2": 0.8,
+        "High-pass freq": 7000.0, "High-pass gain": 0.0, "High-pass Q": 0.7
+      },
+      "note": "Mid gain 2: 1.5 если pres_2_4k < -21.0 дБ, иначе 1.0; у BRIGHT {lisa-2, lisa-3, lisa-3-1} — 0.0"
+    },
+    {
+      "stage": "comp",
+      "plugin": "builtin compressor",
+      "params": {
+        "threshold": 0.158,
+        "ratio": 0.333,
+        "attack": 10.0,
+        "release": 90.0,
+        "output gain": 2.5,
+        "input gain": 0.0
+      },
+      "note": "ratio raw 0.333 = 3:1; threshold -16 dBFS; один компрессор (GR ~3–5 дБ)"
+    },
+    {
+      "stage": "air",
+      "plugin": "AUHighShelfFilter",
+      "external": "Apple",
+      "optional": true,
+      "params": { "cutoffHz": 10000, "gainDb": 1.0 },
+      "rule": "только мужские регионы f0 < 200 Гц (air=false у lisa-1-2/2/3/3-1/5, 2-2)"
+    },
+    {
+      "stage": "deess",
+      "plugin": "AUParametricEQ",
+      "external": "Apple",
+      "params": { "centerHz": 6500, "Q": 3.0, "gainDb": [-3.0, -2.0] },
+      "rule": "-3.0 для наиболее шипящих (nik-1/2, nik-6-1 R2/R3/R4, nik-3-2-2, nik-6-2); -2.0 для lisa-2/3/3-1, leha-2; -2.5 иначе"
+    },
+    {
+      "stage": "reverb",
+      "plugin": "builtin reverb",
+      "params": { "room size": 0.32, "damping": 0.55, "wet level": 0.03, "dry level": 0.5, "width": 0.9, "mode": 0 },
+      "note": "короткий room, wet ~9 % от dry; суше — 0.02, просторнее — 0.04–0.05"
+    }
+  ],
+  "chainNotes": [
+    "Порядок цепочки: AUHipass -> eq -> compressor -> AUHighShelf (air) -> AUParamEQ (де-эсс) -> reverb.",
+    "В 0.1.5 свежий `--apply-mix` ставит builtin раньше external => порядок задаётся staged apply (`pluginsExact` снапшотами, scripts/ops-audio/stage_apply.py); финальный рецепт применяется потом.",
+    "Все Apple AU помечаются optional: true (на не-macOS пропуск с warning).",
+    "Пресеты A/B/C (v1: AUDistortion, delay/slap, chorus) в V2 убраны — один пресет на все 25 регионов."
+  ],
+  "mastering": {
+    "masterPlugins": [
+      { "vendor": "Apple", "name": "AUPeakLimiter", "params": { "Attack Time": 0.001, "Release Time": 0.04 }, "preGainDb": [2.0, 5.5] }
+    ],
+    "masterGainDb": -1.0,
+    "r6": { "normaliseLufs": -14.0, "truePeak": -1.0, "dither": false },
+    "preGainCalibration": {
+      "method": "probe-рендер 25 регионов; ffmpeg ebur128=peak=true; при LUFS < цели (hold-back из-за TP-потолка) поднять Pre-Gain на (C - 12.3)/0.5 дБ с шагом 0.25; приоритет TP <= -1.0 dBTP (лучше -1.2..-1.5)",
+      "crestTargetDb": [12.1, 12.3],
+      "v2PgaRange": [2.0, 4.0],
+      "afterFadeRange": [2.0, 5.5],
+      "afterFadeChanged": { "rap-061226-1-2": 5.5, "rap-061226-lisa-1-2": 4.5, "rap-061226-lisa-5": 3.5, "rap-061226-leha-1": 2.5 }
+    }
+  },
+  "fade": {
+    "model": "automation[] на mic (trackIndex 1) + pairAutomation[] pair_room (room_l+room_r)",
+    "twoPoints": true,
+    "curve": 0,
+    "shape": "линейно от (regionEnd - 4.0 s, уровень фейда сцены) до (regionEnd, -60.0 dB)",
+    "addedTo": "18 сессий / 22 региона (lisa-2 — оба региона, nik-6-1 — все 4)",
+    "ownerAuthored": ["rap-061226-1-2", "rap-061226-2-2", "rap-061226-leha-2"],
+    "example": {
+      "automation": [{ "trackIndex": 1, "points": [{ "time": "regionEnd-4.0", "db": "mic gainDb", "curve": 0.0 }, { "time": "regionEnd", "db": -60.0, "curve": 0.0 }] }],
+      "pairAutomation": [{ "pairId": "pair_room", "optional": true, "volume": { "points": [{ "time": "regionEnd-4.0", "db": "beat gainDb", "curve": 0.0 }, { "time": "regionEnd", "db": -60.0, "curve": 0.0 }] } }]
+    },
+    "note": "Порядок ключей сцены для v5: version, pluginsExact, masterGainDb, tracks, plugins, automation, pairAutomation, masterPlugins."
+  },
+  "tags": {
+    "title": "Песня N (N = номер региона в сессии)",
+    "artist": "<slug> (напр. rap-061226-nik-7)",
+    "album": "Rap 061226",
+    "track": "N/total",
+    "disc": "1/1",
+    "date": "2026-12-06",
+    "comment": "Modern Mix · RAW Radio"
+  },
+  "delivery": {
+    "format": "MP3 320 kbps CBR, 48 kHz, stereo, ID3v2.3 (теги через студию 0.1.7 или ffmpeg libmp3lame -id3v2_version 3)",
+    "wavMaster": "24/48 stereo — temp (в delivery не обязателен)",
+    "dir": "~/concerts/rap-061226-delivery/ (mp3/, tracklist.md/.txt, report.md, checksums.sha256)",
+    "checks": [
+      "WAV/MP3 LUFS-I -14.0 ± 0.3",
+      "TP (studio + ffmpeg precise) <= -1.0 dBTP; у MP3 TP может подняться (warning не ошибка)",
+      "bitrate 320, длительность MP3 = WAV + 1..2 кадра"
+    ]
+  },
+  "files": {
+    "analysis": "$TMPDIR/opencode/rap-061226-analysis/ (report.md, report-v2.md, report-fade.md, design-proposal.md, v2-region-params.json)",
+    "scripts": "scripts/ops-audio/ (analyze_rap.py, analyze_room.py, make_rap_recipes_v2.py, stage_apply.py, apply_all.py, add_fade_rap.py, apply_fade_rap.py, finalize_v2.py, finalize_fade.py, fix_pg_fade.py, rap_release_docs.py, probe_all_v2.py)",
+    "playbook": "docs/AUDIO_PLAYBOOK.md"
+  },
+  "knownLimitations": [
+    "Клиппинг сырья mic не лечится (20/25 регионов; внешний деклип не делался).",
+    "Гейт/экспандер не применён: шумные регионы nik-5, leha-1, leha-3, lisa-5, nik-1 слышны.",
+    "Моно-биты (leha-3, nik-6-1 R3, lisa-5) шире не сделать; НЧ-линии 50/60/49.8 Гц на битах не notch-ились без прослушивания."
+  ]
+}

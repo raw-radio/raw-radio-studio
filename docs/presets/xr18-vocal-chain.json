@@ -1,0 +1,108 @@
+{
+  "device": "XR18",
+  "version": 1,
+  "status": "owner-approved chain for recording via console (path A); on-site pilot/pass pending",
+  "access": {
+    "host": "192.168.2.70",
+    "oscPort": 10024,
+    "protocol": "OSC/UDP",
+    "firmware": "1.26",
+    "usb": "18x18 @ 48 kHz / 24 bit"
+  },
+  "channelStrip": {
+    "hpfHz": 95,
+    "hpfHzRange": [90, 100],
+    "gate": {
+      "type": "EXP2",
+      "thresholdDb": [-50, -45],
+      "rangeDb": [-15, -10],
+      "keyHpfHz": 150
+    },
+    "peq": [
+      { "kind": "pmeq", "freqHz": 110, "gainDb": 0.0, "note": "HPF-сосед, без буста" },
+      { "kind": "pmeq", "freqHz": 300, "gainDb": -2.5, "note": "муть" },
+      { "kind": "pmeq", "freqHz": 4000, "gainDb": 2.5, "note": "presence" },
+      { "kind": "highShelf", "freqHz": 9500, "freqHzRange": [9000, 10000], "gainDb": [1.5, 2.0], "note": "air" }
+    ],
+    "comp": {
+      "ratio": 3.0,
+      "attackMs": [10, 15],
+      "releaseMs": [80, 120],
+      "grDb": [3, 5],
+      "makeupDb": [2, 4]
+    }
+  },
+  "fx": [
+    {
+      "slot": 1,
+      "type": "Tube Stage",
+      "params": {
+        "DRIVE": [18, 22],
+        "EVEN": 20,
+        "ODD": 25,
+        "GAIN": -2,
+        "LO CUT": 90,
+        "HI CUT": 13000,
+        "BASS": 0,
+        "TREBLE": 0
+      }
+    },
+    {
+      "slot": 2,
+      "type": "DeEsser",
+      "params": {
+        "MODE": "Male",
+        "LO-BAND": 2,
+        "HI-BAND": 4
+      }
+    },
+    {
+      "slot": 3,
+      "type": "Fair Compressor",
+      "params": {
+        "INPUT": 10,
+        "THRESH": [3, 4],
+        "TIME": 3,
+        "OUTPUT": [4, 6],
+        "BIAS": "center",
+        "BALANCE": "center"
+      }
+    },
+    {
+      "slot": 4,
+      "type": "Plate Reverb",
+      "params": {
+        "LEVEL": [-12, -9],
+        "PRE DELAY": 25,
+        "DECAY": 1.1,
+        "SIZE": 40,
+        "DAMP": 6000,
+        "DIFF": 65,
+        "LO CUT": 200,
+        "HI CUT": 7500,
+        "BASS MULT": 1.0,
+        "XOVER": 250,
+        "MOD DEP": 10,
+        "MOD SPD": 25
+      }
+    }
+  ],
+  "route": {
+    "tap": "POST",
+    "tapDetail": "USB Sends pos=10 (POST); for raw dry archive also record a parallel tap PRE-EQ (pos: 6 POSTEQ / 2 IN)",
+    "target": "USB Sends",
+    "fader": "0 dB",
+    "headroomPeaks": "-6..-3 dBFS",
+    "dryDup": "Input / Pre EQ tap as safety archive"
+  },
+  "notes": [
+    "Порядок FX важен: де-эсс — после сатурации/компрессора, реверб — последним (slot 4).",
+    "Лимитер на канал не ставить — лимитирование только на этапе мастеринга (R6 / студия).",
+    "Pre-Gain/headroom: пики по входу/выходу USB-отправки -3..-6 dBFS, не в 0.",
+    "Запись через USB: PreEQ = сухой (processing пульта на записанный файл не влияет); wet-pass — офлайн (USB return -> канал -> FX -> USB send POST -> запись -> выравнивание -> verify), пилот/скрипт отдельно.",
+    "XR18 студией не управляется: изменения только через X AIR Edit или OSC-инструменты из ~/concerts/_acceptance/loopback/ (osc_probe.py read-only, osc_set.py --apply со снимком/откатом).",
+    "Перед первой записью — снимок (osc_set.py снимает сам) и план отката; tap/routing см. ~/concerts/_acceptance/ROUTING_XR18.md.",
+    "Решение владельца 2026-12-27: FR-RTM-15 отменяется (пультом пользуемся; главное не сломать — снимок/откат).",
+    "Источники: сессия 2026-12-27 (задача владельца), ~/concerts/_acceptance/ROUTING_XR18.md, $TMPDIR/opencode/xr18-fx-equivalents.md (аналоги FX в студии — кандидаты, pending)."
+  ]
+}

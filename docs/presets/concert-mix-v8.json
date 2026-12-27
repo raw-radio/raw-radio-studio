@@ -1,0 +1,98 @@
+{
+  "preset": "concert-mix-v8",
+  "version": 1,
+  "status": "v8 = v7 + правки блока БИ (сцены 15–29); применено `--apply-mix` (apply8.log), `--verify` ok:true; финальный рендер v8 — только БИ (regions 15–29, 15 треков)",
+  "session": {
+    "slug": "concert-19-12-2026-full",
+    "path": "~/concerts/concert-19-12-2026-full",
+    "channels": 10,
+    "note": "9 рабочих каналов + efir_mic (mute); 48 kHz / 24 bit; длительность 3:18:44 (11 923.943 с)",
+    "regions": 29,
+    "regionMap": "1–14 Бандана+ (B1) · 15–29 Бесполезные Ископаемые (B2/БИ); разрыв 4204–6403 с не размечен"
+  },
+  "targets": { "lufs": -13.5, "truePeakDbtp": -1.0, "sampleRate": 48000, "bitDepth": 24 },
+  "gainStaging": {
+    "rule": "per-track trim = -12.0 dBFS - max(peak_dbfs по всем регионам) (MIXING_GUIDE §3.2: -18..-10)",
+    "finalTrimsDb": {
+      "bd": -9.0,
+      "dro": "B1 №1–5 -11.0; №6–14 -10.0; B2 (15–29) -8.0",
+      "tom1": -18.0,
+      "tom2": -10.0,
+      "tom3": -10.0,
+      "aux_l": "B1 -13.5; B2 -11.5",
+      "aux_r": "-13.5 + balance(L-R) per-region; B2 = per-region + 2.0 dB",
+      "hat_l": "B1 -15.0; B2 -21.0",
+      "hat_r": -12.0,
+      "efir_mic": 0.0
+    },
+    "ownerAdjustments": [
+      "bd -12 -> -9 (+3 дБ, v3)",
+      "hat_l -12 -> -15 (-3 дБ, v3)",
+      "v6: dro per-block, tom1/tom2/tom3, aux -1.5",
+      "v7: tom1 -15 -> -18 + снятие volume-автоматизации tom1",
+      "v8 (B2): hat_l -15 -> -21, aux_l -13.5 -> -11.5, aux_r +2.0 от per-region"
+    ]
+  },
+  "tracks": {
+    "1": { "role": "bd", "hpfHz": 30, "eq": { "lowShelf80": "B2 +1.5", "mid350": -2.5, "highShelf5k": -2.0 }, "comp": { "ratio": 3.0, "rawRatio": 0.333, "threshold": 0.1123, "attackMs": 25, "releaseMs": 70 } },
+    "2": { "role": "dro", "hpfHz": 80, "eq": { "mid350": -2.0, "mid3k": "B2 +1.5", "highShelf6k": "B1 -2.0; B2 0.0" }, "comp": { "ratio": 2.5, "rawRatio": 0.4, "threshold": 0.089, "attackMs": 20, "releaseMs": 120 } },
+    "3": { "role": "tom1", "hpfHz": 100, "eq": { "mid300": -3.0, "highShelf6k": -6.0 }, "extra": ["builtin lowpass 8000 Hz"], "note": "снята volume-автоматизация (automation: [{trackIndex:3, points: []}])" },
+    "4": { "role": "tom2", "hpfHz": 80, "eq": { "mid300": -3.0, "highShelf6k": -3.0 }, "mute": "B2 (15–29) — канал мёртв в B2 (цифровой ноль)" },
+    "5": { "role": "tom3", "hpfHz": 80, "eq": { "mid300": -3.0, "highShelf6k": 0.0 } },
+    "6": { "role": "aux_l", "hpfHz": 35, "eq": { "mid300": -1.5 }, "comp": { "ratio": 2.0, "rawRatio": 0.5, "threshold": 0.1413, "attackMs": 20, "releaseMs": 150 } },
+    "7": { "role": "aux_r", "hpfHz": 35, "eq": { "mid300": -1.5 }, "comp": { "ratio": 2.0, "rawRatio": 0.5, "threshold": 0.1413, "attackMs": 20, "releaseMs": 150 } },
+    "8": { "role": "hat_l", "hpfHz": 250, "eq": { "mid3k": -2.0, "highShelf8k": -2.0 } },
+    "9": { "role": "hat_r", "hpfHz": 250, "eq": { "mid3k": -2.0, "highShelf6k": -3.0 }, "mute": "везде (мёртв/щёлкает; выброс 20:08–25:15 в №3–4)" },
+    "10": { "role": "efir_mic", "mute": "везде" }
+  },
+  "pan": {
+    "baseAndB1": { "bd": 0.0, "dro": 0.0, "tom1": -0.45, "tom2": 0.0, "tom3": 0.45, "aux_l": -1.0, "aux_r": 1.0, "hat_l": -0.35, "hat_r": 0.35, "efir_mic": 0.0 },
+    "B2": "все треки = pan трека 1 (0.0, центр) — блок БИ в моно",
+    "note": "в сцене 7 сессии — правка владельца tom1 pan -0.4230769 (сохранена); сцена 18 aux_r -11.5 — правка владельца"
+  },
+  "master": {
+    "glue": { "plugin": "builtin compressor", "rawRatio": 0.5, "ratio": 2.0, "threshold": 0.2398, "attackMs": 20, "releaseMs": 180 },
+    "limiter": { "plugin": "AUPeakLimiter", "attackMs": 1.0, "releaseMs": 40.0, "preGain": "per-scene state AUPeakLimiter-pg<N>.json (карта pg-map-*.json)" },
+    "masterGainDb": -1.0,
+    "r6": "--normalise-lufs -13.5 --true-peak -1.0 (dither off)",
+    "preGainMaps": {
+      "v2": "pg-map-final.json (блок 1 7.25..12.0; блок 2 11.0..14.75)",
+      "v7": "pg-map-v7.json (9.0..17.0)",
+      "v8bi": { "15": 13.0, "16": 10.5, "17": 12.0, "18": 13.0, "19": 13.5, "20": 14.0, "21": 14.25, "22": 12.5, "23": 12.75, "24": 12.0, "25": 10.0, "26": 11.75, "27": 12.0, "28": 12.75, "29": 10.25 }
+    }
+  },
+  "recipeShape": {
+    "version": 5,
+    "keys": "version, masterGainDb, tracks, plugins, masterPlugins, automation, scenes[{region, scene}] (сцена: + pluginsExact: true)",
+    "note": "Pre-Gain меняется только через base64-state AUPeakLimiter-pg<N>.json (per-scene); внешние AU-состояния генерируются au-state-tool; регенераторы и сцены — scripts/ops-audio/make_plan_v2.py, make_v8bi_recipe.py"
+  },
+  "measurementsV8bi": {
+    "tracks": 15,
+    "wavLufs": -13.50,
+    "wavTruePeakRange": [-1.71, -1.20],
+    "wavTpPreciseRange": [-1.713, -1.34],
+    "wavSamplePeakMax": -1.91,
+    "lraRange": [3.5, 10.4],
+    "mp3Lufs": -13.5,
+    "mp3TpPreciseRange": [-1.863, -1.351],
+    "monoDeltaLu": 0.0,
+    "bitrateKbps": "320.0–320.1",
+    "note": "замеры v8-bi-final-measure.json; при v8 сделана перекалибровка Pre-Gain (3 круга, старт v7 pg)"
+  },
+  "deliveryV8bi": {
+    "dir": "~/concerts/concert-19-12-2026-full/delivery/",
+    "files": "mp3/ (15 файлов), tracklist.md/.txt, report.md, checksums.sha256 (mp3+docs)",
+    "tags": { "title": "Песня N (Doob Live 191226)", "artist": "Бесполезные Ископаемые", "album": "Concert 19 12 2026 full", "track": "N/15", "disc": "2/2", "album_artist": "RAW Radio", "date": "2026-12-19", "comment": "Modern Mix · RAW Radio" },
+    "note": "v7 доставка (29 треков, суффикс (Doob Live 191226)) лежит у release-v7.md; v8 пересобрал только БИ"
+  },
+  "knownLimitations": [
+    "Клиппинг сырья (tom1 14 183 сэмпла/29 рег., tom3 6 103/29, bd 21 рег., hat_r 199 450) не лечится тримом.",
+    "glue/лимитер — per-scene работа, per-region Pre-Gain требует перекалибровки после любой правки гейнов/баланса.",
+    "Гарантия цели — только при TP ≤ -1.0 dBTP: лучше -15 LUFS и TP -1.0, чем -13.5 и перегруз."
+  ],
+  "files": {
+    "analysis": "$TMPDIR/opencode/concert-19-12-2026-full-analysis/ (plan-draft.json, drums-report.md, regions-report.md, release-v7.md, plan-v2-changes.md)",
+    "scripts": "scripts/ops-audio/ (analyze.py, analyze_drums2.py, make_plan_v2.py, make_v8bi_recipe.py, validate_recipe.py, measure_final.py, measure_v8bi.py, finalize_v8bi.py, release_v7_docs.py, retag_release_suffix.py)",
+    "playbook": "docs/AUDIO_PLAYBOOK.md"
+  }
+}
