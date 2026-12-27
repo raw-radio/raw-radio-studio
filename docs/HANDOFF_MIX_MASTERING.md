@@ -634,7 +634,8 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | **`main` HEAD `7577cca`** (`merge: recording-session reopen fix — clip offsets, stale input model, legacy rails (reconcile/remap)`; ветка `fix/recording-session-reopen` от `main` `3409c12`: `0a4f7cc` + `259d1fa` + `e348ba7`; **8 файлов, +2541/−146**) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `e7781fd`** (`merge: Epic 8 phase 5c — punch-in/out (plan, Session API, recording, auto-stop, loop-band UI)`; `--no-ff --signoff`; ветка `feat/e8-5c-punch` от `main` `415d04f`: `b02a3f0` (probe E8-5c.0) + `9cf3210` + `6a4c58e` + `cf3b768` + `6b0f693`; **10 файлов, +4401/−17**; новый `src/studio/PunchPlan.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`cc9cc0c`** (`merge: Epic 8 phase 5b — loop band gestures/UI and record-while-looping guard (E8-5b)`; `--no-ff --signoff`; ветка `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`; **11 файлов, +2038/−54**; новый `src/ui/TimelineLoopBand.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`116a4dd`** (5a; `feat/e8-5a-loop-core` от `main` `7b58035`: `0bdd55c` + фикс `6d69c9c`; **8 файлов, +1825/−8**; `src/studio/LoopRangeMath.h`), merge **`e82514c`** (4; `feat/e8-4-timeline` от `main` `7cc1c11`: `0c521f6`; **12 файлов, +1272/−46**; `src/ui/TimeGridSnap.h`, `src/ui/TimelineRulerControls.h`), далее merge **`6a80bec`** (3b; ветка `feat/e8-3b-input-meters` от `678374a`: `9949f5e`; **4 файла, +648/−51**; `src/ui/InputMeterPairs.h`), merge **`678374a`** (3a; `feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; **11 файлов, +1463/−8**; `src/ui/RuntimeDiagnostics.h`), docs `e319528`, merge R7 `338ca03`. Ранее в строке: `main` HEAD `338ca03` (R7 mentor v1; ветка `feat/r7-mentor` от `2a525b6`: `5d190fd` + фикс `130db15`; 17 файлов, +3 445/−4); ранее: docs `a1dbdf4` (`9dc75ca` + docs Epic 8), код `a922bbe` (P0.5b-3), `bcf2837` (P0.5b-1), `5c937d1` (P0.5b-2), `3f0acce` (P5-3.1), `45054a5` (P5-0 docs), `fdf16e6` (P2-1e), `804fac8` (P4-4), `f52f156` (P2-1d), `1fdc21e` (P2-1b), `08f37c4` (P2-1c), `f95bbd2` (P2-1a), `76cbf02` (P3), `4f71621` (concert-prep), `061a89e` (retake/collapse), `5bec73a` (recorder hotfix) — **P4 (P4-1..P4-4), P2-1 (1a–1e), P2-2 (2a–2e), P0.5b (1/2/3), P5-3.1, R7 — доставлены в коде; Epic 8 фазы 1a/1b/2/input/3a/3b/4/5a/5b/5c — доставлены в коде** [git] |
+| Ветка / HEAD кода | **`main` HEAD `8b836d4`** (`merge: automation lane UX fix (baseline/readout, value snap, Bezier handle drag, linked-pair fader trim)`; ветка `fix/automation-lane-ux` от `main` `bf29413`: `53f274e` (lane UX) + `0dce37b` (pair fader trim, FR-MX-4) + `44ef266` (review fix); **10 файлов, +1480/−165**; ревью раунд 1 `changes requested` → дельта `approve`; ASan на `44ef266` `ctest` 12/12 `612.06 s`, unit 318 / 278 962, `automation:*` 44/44) + текущий docs-коммит (локально, не запушен); далее release-bump 0.1.6 (отдельным коммитом); ранее **`main` HEAD `c0e30bd`** (`chore(release): bump version to 0.1.5 and add changelog entry`, тег `v0.1.5-alpha`), ранее **`main` HEAD `7577cca`** (`merge: recording-session reopen fix — clip offsets, stale input model, legacy rails (reconcile/remap)`; ветка `fix/recording-session-reopen` от `main` `3409c12`: `0a4f7cc` + `259d1fa` + `e348ba7`; **8 файлов, +2541/−146**) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `e7781fd`** (`merge: Epic 8 phase 5c — punch-in/out (plan, Session API, recording, auto-stop, loop-band UI)`; `--no-ff --signoff`; ветка `feat/e8-5c-punch` от `main` `415d04f`: `b02a3f0` (probe E8-5c.0) + `9cf3210` + `6a4c58e` + `cf3b768` + `6b0f693`; **10 файлов, +4401/−17**; новый `src/studio/PunchPlan.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`cc9cc0c`** (`merge: Epic 8 phase 5b — loop band gestures/UI and record-while-looping guard (E8-5b)`; `--no-ff --signoff`; ветка `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`; **11 файлов, +2038/−54**; новый `src/ui/TimelineLoopBand.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`116a4dd`** (5a; `feat/e8-5a-loop-core` от `main` `7b58035`: `0bdd55c` + фикс `6d69c9c`; **8 файлов, +1825/−8**; `src/studio/LoopRangeMath.h`), merge **`e82514c`** (4; `feat/e8-4-timeline` от `main` `7cc1c11`: `0c521f6`; **12 файлов, +1272/−46**; `src/ui/TimeGridSnap.h`, `src/ui/TimelineRulerControls.h`), далее merge **`6a80bec`** (3b; ветка `feat/e8-3b-input-meters` от `678374a`: `9949f5e`; **4 файла, +648/−51**; `src/ui/InputMeterPairs.h`), merge **`678374a`** (3a; `feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; **11 файлов, +1463/−8**; `src/ui/RuntimeDiagnostics.h`), docs `e319528`, merge R7 `338ca03`. Ранее в строке: `main` HEAD `338ca03` (R7 mentor v1; ветка `feat/r7-mentor` от `2a525b6`: `5d190fd` + фикс `130db15`; 17 файлов, +3 445/−4); ранее: docs `a1dbdf4` (`9dc75ca` + docs Epic 8), код `a922bbe` (P0.5b-3), `bcf2837` (P0.5b-1), `5c937d1` (P0.5b-2), `3f0acce` (P5-3.1), `45054a5` (P5-0 docs), `fdf16e6` (P2-1e), `804fac8` (P4-4), `f52f156` (P2-1d), `1fdc21e` (P2-1b), `08f37c4` (P2-1c), `f95bbd2` (P2-1a), `76cbf02` (P3), `4f71621` (concert-prep), `061a89e` (retake/collapse), `5bec73a` (recorder hotfix) — **P4 (P4-1..P4-4), P2-1 (1a–1e), P2-2 (2a–2e), P0.5b (1/2/3), P5-3.1, R7 — доставлены в коде; Epic 8 фазы 1a/1b/2/input/3a/3b/4/5a/5b/5c — доставлены в коде** [git] |
+| Automation lane UX fix + pair fader trim (delivered) | **Merge `8b836d4`** (`fix/automation-lane-ux` от `main` `bf29413`: `53f274e` `fix(ui): automation lane baseline, value snap/readout and Bezier handle drag` + `0dce37b` `fix(mixer): trim linked-pair curve from member fader/pan/wheel (FR-MX-4)` + `44ef266` `fix(review): pair gesture in-place from base, lane hover/readout and hit-test cleanups`; `--no-ff --signoff`; **10 files, +1480/−165**). Owner bugs on 0.1.5: (1) empty lane → dashed baseline of the current static level + value pill (track/master/pair/plugin, cached, hidden while busy/target missing, `Auto_EmptyLane` kept); (2) value snap volume 0.5 dB / `Shift` 0.1 dB, pan 0.05 / 0.01, normalized 0.01 / 0.001, baseline magnet ±2 px, `Alt` disables grid+snap+magnet, `Shift` drag ×0.1, horizontal-only drag keeps value; cached hover-readout `time  value`; (3) Bézier handle drag fixed (`selectTrack` only on track change, hit test against the selection before the click, shared `hitTestCurveBand`/`automationCurveHitAt`, pure `decideCurveBandMouseDown`; handle drag `c` −1…+1 one undo `Curve shape`, double-click Linear, `Esc` cancels; one point — no handle); (4) pair fader/pan/wheel in Read+play trims the pair curve (`beginPairAutomationOffsetGesture`/`offsetPairAutomation`/`endPairAutomationOffsetGesture`, in-place `setPointValue` from `pairBasePoints` + `pairRequestedDelta`, one undo `Offset pair volume|pan automation`, one save, empty gesture no-op; refusals recording/rendering/open pass/no group/no curve; without a curve static path stays; generic track API still refuses; write-on-move for a pair member still refused; FR-MX-4 partial). Review round 1 `changes requested` (M1 clear+add per move → in-place; minors) → `44ef266` → delta `approve` (residual nits: double `getPairAutomation`, readout cache key identity, double hit-test, clamped-pan fallback, docs). Gates on `44ef266`: Mac fast-set 3/3 (build 569 s); `check_ui_ascii.py src --i18n` OK; `add_test=12`; ASan 105 full `ctest` **12/12** `612.06 s`; unit **318 / 278 962**; `automation:*` **44/44 (2423)** ×3; unit `automation*` 13/13; pair gesture 118/118, lane mouse flow 33/33. Flake: one `automation:*` run 43/44 (case name not recovered, log truncated) → 3×44/44 after; `playback_selftest` known flake. **Installed 0.1.5 lacks the fix — build 0.1.6 + reinstall required.** §7.45 |
 | P0.5b engine error localisation (delivered) | Ветка `feat/p0-5b-engine-i18n` от `main` `1dc1682`: `17c2f65` → **merge `bcf2837`** (P0.5b-1: `src/ui/EngineStatusText.{h,cpp}` — `localizeEngineMessage`/`localizeEngineMessages`/`sessionStatusText(String)`; inline `sessionStatusText(Session)` в `SessionStatusText.h`, алиас `sessionRefusalText`, `isConcertChannelLockRefusal` по EN, `Concert_ChannelLockedStatus` сохранён; `RRS_ENGINE_TEXT_KEYS` первым в `RRS_UI_TEXT_KEYS`; 13 пилотных `Engine_*`; `applyPlaceholders` single-pass; `check_ui_ascii.py` раскрывает вложенные key-макросы; `EngineStatusText.cpp` в CMake app/unit/integration; 7 unit-тестов; ревью `approve with comments` (m1–m5); ASan на `17c2f65`: сборка 1 394 s, `ctest` 12/12, `526.00 s`). Ветка `feat/p0-5b-engine-coverage` от `bcf2837`: `8434a64` → **merge `5c937d1`** (P0.5b-2; 17 файлов, +1 202/−85; +177 `Engine_*` = 190; Session guards/inputs/MIDI/clips/submix/cue/insert/presets/warnings, A/B, mastering, automation, export/render (`Cancelled` → «Отменено» классификацией по EN), plugins/FX; проводка `MainComponent`/`FxPanel`/`MarkerListPanel`/`MixerPanel`/`InputsTracksPanel`/`PluginBrowser`/`RoutingPanel`/`AbReferenceUiModel`/`MasteringSettingsDialog`/`MixFileModel.h`/`PluginTransferUiModel.h`; classifiers до локализации; `lastError`/out-`error`/JSON/CLI/логи EN; unit 281 / 228 727 (`ui engine text:*` 8/8), integration `engine status i18n` (57); ревью `approve with comments`; ASan на `8434a64`: сборка 1 386 s, `ctest` 12/12, `526.64 s`, targeted `ui engine text*,ui text*` 16/98 062, `engine status i18n*,automation:*` 43/2 329). Ветка `feat/p0-5b-engine-rest` от `5c937d1`: `e78bde0` + фикс `2af7021` → **merge `a922bbe`** (P0.5b-3; 14 файлов, +1 354/−29; +205 `Engine_*` = 395, всего `RRS_UI_TEXT_KEYS` 1 347; trim-шаблоны, `No mix scene for this region.`, `No input assigned…`/`No input device is open…`/`Arm a track before recording.`, `RenderReport`/`WavExport`/`Stems` (`Could not remove the new destination file: {path}`/`Backup is missing: {path}`/…), `\n`-шаблоны, `Engine_CouldNotStartOfflineRender`, Device (`AudioEngine`/`DeviceError.h` + `DevicePanel`), `ConcertRecordDialog`, `MixRecipe` ~55 частых причин + where-путь verbatim, `PluginSettingsTransfer`, `StudioProject` (ошибки + 15 warnings), `AudioImport`, `ConcertRecordSetup`, `ConcertRecording` UI-warnings, `InputTrackModel`/`InputGrouping`, A/B measure, WAV export; RU-словарь аргументов `localizeEngineArgument`/`russianEngineArgument` (`{parameter}`/`{label}` volume/pan, `{action}` 23/23, `{owner}`, `{inputs}`, `{limit}` вкл. 1..9 мин, `{scope}`), where-гард идемпотентности, `Engine_NotEnoughDiskForTake` «({n} кан.)»; ревью `approve with comments` (m1–m6) → `2af7021` закрыл m1/m2/m4/m6; m3/m5 — follow-up; числа: unit **282 / 272 100**, `engine status i18n` 1/1 (98), targeted 63/63 (2 543), Mac fast-set 3/3, `--i18n` OK, `add_test=12`; ASan на `2af7021`: сборка 1 403 s, `ctest` 12/12, `531.32 s` (integration 476.40 s), targeted ASan `ui engine text*,ui text*` 17/17 (141 422), integration `engine status i18n*` 1/1 (98)). **Ручная приёмка `MANUAL_TEST_I18N.md` §8 — pending у владельца** (нужна сборка из `main` `a922bbe`+). §7.34 |
 | R7 mentor v1 (out-of-app) (delivered) | **Доставлено merge `338ca03`** (`feat/r7-mentor` от `main` `2a525b6`: `5d190fd` `feat(studio): R7-1/R7-2/R7-3 mentor v1 — context.json export, opencode skill/agent, verifier` + фикс `130db15` → merge `338ca03`; `--no-ff --signoff`; **17 файлов, +3 445/−4**; новые `src/studio/MentorContext.h`, `MentorContextExport.{h,cpp}`, `src/studio/ExportCli.h`, `mentor/opencode/{skills/studio-mentor/SKILL.md,agents/studio-mentor.md,README.md}`, `scripts/check-mentor-context.py`, `mentor/acceptance/{README.md,sample-context.json,test_verifier.py}`; `.gitignore` + `.opencode/`/`__pycache__/`/`*.pyc`). Ревью `code-reviewer`: 1-й раунд `changes requested` (M1 canonical ordering `compareNatural`+ignore-case vs Python code-point — `Bus 2/Bus 10`, `Song 2/Song 10`, mixed-case warnings; M2 verifier `-60..12` vs движок `-100`; M3 `guide.sha256` пуст у установленной сборки/абс. путь docs в бинаре; миноры: конфликты с headless-флагами, скраб всех абс. путей, verifier-паттерны, тесты buses/sends/return/warnings, deny `execute`/`.env*` + `.opencode/` в `.gitignore`, README v2-пути, CLI-ошибки) → `130db15` → дельта **`approve with comments`** (блокеров/мажоров нет). **ASan на `130db15` (105, инкрементально):** сборка **1 637 s**, `ctest` **12/12**, **539.44 s** (unit 11.49 s, integration 477.93 s); targeted ASan `mentor context*,concert session:*` **12/12 (310)**. **Числа:** Mac fast-set **3/3**; unit Mac **285 / 272 291**, 105 **285 / 272 304**; targeted `mentor context*,export CLI*` **4/235**; integration 105 `mentor context*,concert session:*` **12/12 (310)**; `mentor/acceptance/test_verifier.py` **21 tests OK**; CLI `check_mentor_context` Mac+105 **rc 0** (fresh/repeat/custom/write-fail exit 1/raw-guard exit 2/early-flag exit 2/buses+sends+verifier/compiled guide hash); `--i18n` OK; `add_test=12`. **Что вошло:** R7-1 `context.json` схема v1 (`session`/`tracks[]` `gainDb` −100..12, плагины без `state`/base64, return-треки исключены/`buses[]`/`sends[]`/`master{gainDb,plugins[],masteringTargets}` `dither=false`/`regions[]`+`hasScene`/`markers[]`/`metrics[]` только `measured` из `studio/Renders/**/*.report.json`, без LRA/`warnings[]` со скрабом абс. путей/`guide{path,sha256}`; plain code-point порядок; повтор байт-в-байт кроме `generatedAt`; read-only `persist=false`; атомарная запись), `--open-project <dir> --export-context [<file>]` (конфликты → exit 2 до `--version`; guard `raw/`/`audiofiles/`/`record.json`/`journal.jsonl`/`report/` → exit 2; ошибка записи → exit 1, старый файл цел), compile-time `RAW_RADIO_STUDIO_GUIDE_SHA256` (`file(SHA256 docs/MIXING_GUIDE.md)`); R7-2 `mentor/opencode/` (skill `SKILL.md`, read-only агент v2 permissions deny `edit`/`shell`/`execute`/`subagent`/`webfetch`/`websearch`/read `.env*`/`*.env*`, README v2-пути/placeholder/`ollama list|pull`); R7-3 `scripts/check-mentor-context.py` (stdlib, без сети; схема/типы/диапазоны/порядок/дубли/запрещённые ключи и значения; `guide.sha256`; **21 unittest**), `mentor/acceptance/` (5 кейсов A1–A5 — pending, `sample-context.json` sha `840f92b4…bc0c9` = реальный SHA256 `docs/MIXING_GUIDE.md`), `tests/check_open_project_verify.py` → `check_mentor_context`. **Решения:** v1 = R7 out-of-app; in-app Assistant/`--agent` — отдельным решением (NG12); `JUCE_USE_CURL=0`; на 105 `qwen2.5vl:7b` без tool-calling — модель/адрес вне репо, выбирает владелец. **Ручной прогон 5 acceptance с реальной моделью — pending у владельца** (`MANUAL_TEST_AGENT.md`). Follow-up'ы — §7.37. §7.37 |
 | Epic 8 фаза 3 (3a/3b) (delivered) | **3a — merge `678374a`** (`feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; **11 файлов, +1463/−8**; новый `src/ui/RuntimeDiagnostics.h`): триада LAT/XRUN/CPU + статус-строка **28 px** + компактный вход-метр; `AudioEngine::getCpuUsagePercent()` и **`getXRunCount()`** (JUCE `getCurrentAudioDevice()->getXRunCount()`, CoreAudio/ALSA, без патча Tracktion; `<0`/нет устройства → `-1` → `--`); CPU пороги на квантованном int `<70 ok / 70–90 warn / >90 overload`; XRUN окно **2 с** (0 / 1–9 / ≥10, re-baseline, cap 9999); offline ≠ 0; blink 1 Гц; 9 ключей `Diag_*`; ревью 1-й раунд `changes requested` (M1 CPU/`diagState`, M2 XRUN не подключён, m1–m10) → `05aaa7b` → дельта `approve with comments`; **ASan на `05aaa7b`: сборка 1477 s, `ctest` 12/12, 538.47 s**; unit Mac 293 / 273 037, 105 293 / 273 050; `runtime diagnostics*` 8/8 (384); 105 targeted 1/15 и `compact meters*,master meter*,runtime diagnostics*` 3/3 (88); Mac fast-set 3/3, `--i18n` OK, `add_test=12`. **3b — merge `6a80bec`** (`feat/e8-3b-input-meters` от `678374a`: `9949f5e`; **4 файла, +648/−51**; новый `src/ui/InputMeterPairs.h`): `MeterPanel` IN на фиксированных аппаратных парах (активные = `enabled + (track-bound || armed)` в пределах `activeChannelCount`, fallback на `enabledInputs()`, оба активны → stereo L/R, один → mono, неактивные скрыты, стабильные id `(h-1)/2`); XR18 14/15/16 → mono `14` + stereo `15/16`; ревью `approve with comments` (блокеров/мажоров нет); **ASan на `9949f5e`: сборка 1473 s, `ctest` 12/12, 533.89 s** (unit 7.53 s, integration 476.21 s); unit **296 / 273 162** (`input meters*` 3/112); 105 targeted integration 4/4 (95) + 5/5 (107); targeted ASan unit 11/496, integration 4/95. **Статус:** код доставлен; ручная приёмка `MANUAL_TEST_EPIC8.md` `[3]` — pending у владельца; живой XRUN под нагрузкой headless не проверялся; per-phase dmg нет. §7.38 |
@@ -3958,6 +3959,76 @@ apply-предупреждений в статус; reorder треков/clip dr
 - **Логи/выводы:** `$TMPDIR/opencode/concert-recover-015/` (`build.log`, `pre-state.txt`,
   `post-state.txt`, `open-*.log`, `verify-*.json`).
 
+### 7.45 2026-12-27 Automation lane UX fix + linked-pair fader/pan/wheel trim (FR-MX-4 partial) — **delivered (merge `8b836d4`); review delta `approve`; build 0.1.6 required**
+
+- **Что и зачем:** два баг-репорта владельца на 0.1.5 (`c0e30bd`) — пустая lane
+  volume-автоматизации не показывала кривую/уровень, грубый шаг/невозможно попасть в −5 дБ,
+  «ус» (Bézier-ручка) не брался мышью; фейдер участника linked-pair с кривой в Read+play
+  падал ошибкой `Track belongs to a linked pair; use the pair automation API.`
+- **Ветка/коммиты:** `fix/automation-lane-ux` от `main` `bf29413`: `53f274e`
+  `fix(ui): automation lane baseline, value snap/readout and Bezier handle drag` + `0dce37b`
+  `fix(mixer): trim linked-pair curve from member fader/pan/wheel (FR-MX-4)` + `44ef266`
+  `fix(review): pair gesture in-place from base, lane hover/readout and hit-test cleanups` →
+  **merge `8b836d4`** (`merge: automation lane UX fix (baseline/readout, value snap, Bezier
+  handle drag, linked-pair fader trim)`; `--no-ff --signoff`; **10 files, +1480/−165**:
+  `src/studio/Session.{h,cpp}`, `src/ui/AutomationLaneLayout.h`, `src/ui/AutomationLaneModel.h`,
+  `src/ui/MainComponent.{h,cpp}`, `src/ui/MixerPanel.{h,cpp}`, `tests/test_integration.cpp`,
+  `tests/test_studio.cpp`).
+- **Root cause / фикс:**
+  1. **Пустая lane:** нет точек → нет кривой. Теперь пунктирная baseline текущего
+     (статического) уровня + pill-значение (track/master/pair/plugin); значение из кэша
+     `refreshAutomationLaneCaches`, кэш инвалидируется change-сообщениями; при `busy`/render
+     lock или отсутствующей цели baseline не показывается; `Auto_EmptyLane` сохранён.
+  2. **Снап значения:** volume 0.5 дБ (`Shift` — 0.1 дБ), pan 0.05 (`Shift` 0.01), normalized
+     0.01 (`Shift` 0.001); магнит к baseline ±2 px; `Alt` отключает сетку, снап и магнит;
+     `Shift`-драг — смещение указателя ×0.1 (было ×0.25); чисто горизонтальный драг значение
+     не меняет (снап только при смене Y); hover-readout `время  значение` (кэш; тултип;
+     пересчёт при смене `Shift`/`Alt` без движения мыши; кламп по ширине band; `mouseExit`
+     чистит); новых i18n-ключей нет (49 `Auto_*`).
+  3. **Bézier-ручка:** `handleAutomationLaneMouseDown` вызывал `selectTrack` (внутри
+     `clearAutomationSelection`) и безусловный `clearAutomationSelection` до hit-теста →
+     `shapeHandleHitAxis` всегда false (hover работал, т.к. не сбрасывал выбор). Фикс:
+     `selectTrack` только при смене трека; hit-тест по `selectedBefore`; единый
+     `autolane::hitTestCurveBand`/`automationCurveHitAt` (приоритет точка → ручка → полоса)
+     для hover/mousedown/double-click/cursor/tooltip; чистый `decideCurveBandMouseDown` в
+     `AutomationLaneLayout.h`; drag ручки двигает `c` (−1…+1), одна undo `Curve shape`,
+     double-click по ручке = Linear, `Esc` отменяет; при одной точке ручка не рисуется
+     (правило движка, ровная линия).
+  4. **Pair trim (FR-MX-4 partial):** `Session` pair-offset жест
+     `beginPairAutomationOffsetGesture`/`offsetPairAutomation`/
+     `endPairAutomationOffsetGesture`/`isPairOffsetGestureActiveFor` (+`getLinkGroupIndexForTrack`);
+     `AutomationOffsetGesture` с `pairBasePoints`+`pairRequestedDelta` — in-place
+     `setPointValue` от базы (без clear+add на каждый move, без clamp-drift; fallback
+     clear+add только при разном числе точек); одна undo `Offset pair volume|pan automation`,
+     один save на end, пустой жест без undo/save; отказы: recording/rendering/активный
+     write-pass/нет группы/нет кривой; `MixerPanel` `hasStripAutomationCurve` смотрит
+     pair-кривую: fader/pan/wheel участника пары с кривой → pair-жест, без кривой — прежний
+     static-путь; generic track API участнику пары по-прежнему отказывает; write-on-move
+     (Touch/Latch/Write) для участника пары по-прежнему запрещён (P2-1b); recording/render
+     guards только у нового pair API (track/master offset не менялись — задокументировано в
+     `Session.h`).
+  5. **Прочее:** `refreshEditButtons()` при снятии выбора клипа кликом по лейну;
+     `haveBase` только для существующей цели и не в `busy`; `formatPluginParameterValue` не
+     зовётся при offline render/записи.
+- **Ревью/гейты:** раунд 1 `changes requested` (M1: pair-жест clear+add на каждый move →
+  in-place; миноры) → `44ef266` → дельта **`approve`** (остаточные ниты: двойной
+  `getPairAutomation` в begin; ключ кэша readout без identity lane/параметра; двойной
+  hit-test за клик; fallback-крайность при клампнутом pan; доки — этот docs-коммит). **Гейты
+  на `44ef266`:** Mac fast-set **3/3** (build 569 s); `python3 tools/check_ui_ascii.py src
+  --i18n` → OK; `add_test=12`; ASan 105: полный `ctest` **12/12** (**612.06 s**); unit **318 /
+  278 962**; `automation:*` **44/44 (2423 assertions)** ×3; unit `automation*` 13/13; новые:
+  pair gesture 118/118, lane mouse flow 33/33.
+- **Флейк:** один прогон `automation:*` дал 43/44 (имя кейса не восстановлено, лог обрезан);
+  после — 3×44/44 и полные прогоны зелёные; `playback_selftest` — известный флейк (11/12 →
+  повтор 12/12). Невоспроизведён, записан.
+- **Состояние/очередь:** установленная 0.1.5 (`c0e30bd`) фикса **не содержит** — нужна сборка
+  **0.1.6** (release-bump коммит следом) + переустановка + выдача владельцу; ручные проверки —
+  `MANUAL_TEST_P2.md` §3d `[2-1d]` (pending). Follow-up'ы (не блокеры): pair write-on-move/
+  mode/pair strip (FR-MX-4); ниты ревью; курсоры из `UX_AUTOMATION.md` §3.3 не реализованы.
+- **Доки:** `USAGE.md`/`USAGE_RU.md` §13, `UX_AUTOMATION.md` §3/§4.4/§8.2, `MANUAL_TEST_P2.md`
+  §3d, `EPIC9_GAPS.md` §5.4z12, `STUDIO_SPEC.md` 1.45.0, `PLAN_STUDIO_LEVEL.md`,
+  `HANDOFF_NEXT_SESSION.md` §0, `docs/README.md`, `CHANGELOG.md` `[0.1.6-alpha]`.
+
 ## 8. Сборка, гейты, установка
 
 > **Решение владельца 2026-12-22 (процесс, ускорение без ущерба качеству).** Release-сборки и
@@ -4131,6 +4202,63 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
   счётчики кейсов после C8–C12 (`grep -c add_test` = 12, бинари не пересобирались).
 
 ## 11. Стартовый промпт для следующей сессии (сведение/мастеринг)
+
+```text
+Repo: raw-radio-studio, main HEAD 8b836d4 (merge: automation lane UX fix (baseline/readout,
+value snap, Bezier handle drag, linked-pair fader trim); branch fix/automation-lane-ux from
+main bf29413: 53f274e fix(ui): automation lane baseline, value snap/readout and Bezier handle
+drag + 0dce37b fix(mixer): trim linked-pair curve from member fader/pan/wheel (FR-MX-4) +
+44ef266 fix(review): pair gesture in-place from base, lane hover/readout and hit-test cleanups;
+10 files, +1480/-165) + docs commit + release-bump 0.1.6 (local, not pushed). Owner bugs on
+0.1.5 (c0e30bd): (1) an empty volume-automation lane showed no curve/level -> dashed baseline
+of the current static level + value pill (track/master/pair/plugin; cache
+refreshAutomationLaneCaches, invalidated by change messages; hidden while busy/target missing;
+Auto_EmptyLane kept); (2) coarse placement -> value snap volume 0.5 dB (Shift 0.1 dB), pan
+0.05 (Shift 0.01), normalized 0.01 (Shift 0.001), magnet to baseline +-2 px, Alt disables
+grid+snap+magnet, Shift drag x0.1, horizontal-only drag keeps value; cached hover-readout
+"time  value" (re-evaluated on Shift/Alt, clamped to band, mouseExit clears); no new i18n keys
+(49 Auto_*); (3) Bezier handle not draggable — handleAutomationLaneMouseDown called selectTrack
+(clearAutomationSelection) and unconditional clearAutomationSelection before hit test ->
+shapeHandleHitAxis always false; fix: selectTrack only on a real track change, hit test against
+selectedBefore, shared autolane::hitTestCurveBand/automationCurveHitAt (point -> handle ->
+band), pure decideCurveBandMouseDown; handle drag moves c (-1..+1) one undo "Curve shape",
+double-click = Linear, Esc cancels; one point — no handle; (4) "Track belongs to a linked pair;
+use the pair automation API." on a pair member fader in Read+play -> pair trim by fader/pan/
+wheel (FR-MX-4 partial): Session getLinkGroupIndexForTrack, beginPairAutomationOffsetGesture/
+offsetPairAutomation/endPairAutomationOffsetGesture/isPairOffsetGestureActiveFor,
+AutomationOffsetGesture with pairBasePoints + pairRequestedDelta — in-place setPointValue from
+base (no clear+add per move, no clamp drift; clear+add fallback only on mismatched point
+counts), one undo "Offset pair volume|pan automation", one save on end, empty gesture no
+undo/save; refusals recording/rendering/open write pass/no group/no curve; MixerPanel
+hasStripAutomationCurve inspects the pair curve (without a curve the static path stays);
+generic track API still refuses a member; write-on-move for a pair member still refused
+(P2-1b); recording/render guards pair-API-only (track/master offset unchanged, Session.h).
+Minor: refreshEditButtons on lane click; haveBase only for an existing target and not busy;
+formatPluginParameterValue not called during offline render/recording. Review round 1 changes
+requested (M1 clear+add per move -> in-place; minors) -> 44ef266 -> delta APPROVE (residual
+nits: double getPairAutomation in begin; readout cache key without lane/parameter identity;
+double hit-test per click; fallback edge at clamped pan; docs). Gates on 44ef266: Mac fast-set
+3/3 (build 569 s); check_ui_ascii.py src --i18n OK; add_test=12; ASan 105 full ctest 12/12
+612.06 s; unit 318 / 278 962; automation:* 44/44 (2423) x3; unit automation* 13/13; new pair
+gesture 118/118, lane mouse flow 33/33. Flake record: one automation:* run 43/44 (case name
+not recovered, log truncated), three reruns 44/44 and full runs green; playback_selftest known
+flake (11/12 -> rerun 12/12). Installed 0.1.5 (c0e30bd) does NOT contain the fix. NEEDED NOW:
+(1) build 0.1.6 (scripts/local-macos-build.sh --jobs 4 --test is compile/test only; full dmg
+via packaging/macos/make-dmg.sh, version 0.1.6 from CMakeLists);
+(2) install/dmg swap + sandbox/quarantine, verify installed binary + sha256 + --version 0.1.6;
+(3) hand the 0.1.6 build to the owner: manual checks MANUAL_TEST_P2.md §3d [2-1d] (empty-lane
+baseline/pill, value snap/magnet/Alt/Shift, horizontal drag, hover-readout, Bezier handle drag/
+Linear/Esc, pair fader/pan/wheel with curve = no error + one undo, pair without curve = static,
+write-on-move pair still refused), regression [1d]; UX deviations UX_AUTOMATION.md §8.2.
+Queue after 0.1.6: owner manual acceptance of P2 on installed 0.1.6; pair write-on-move/mode/
+pair strip (FR-MX-4 follow-ups, review nits §7.45); cursor deviations UX §3.3; other queues
+unchanged (owner acceptance of earlier manuals MANUAL_TEST_0.1.4.md, Epic 8 manual [3]/[4]/[5];
+R7 manual; P5-1/P5-2/P5-4 owner acceptance; cleanup candidates only by owner decision).
+Details: HANDOFF_MIX_MASTERING.md 7.45/1/11, HANDOFF_NEXT_SESSION.md §0, EPIC9_GAPS.md
+§5.4z12, STUDIO_SPEC.md 1.45.0, CHANGELOG.md [0.1.6-alpha], docs/README.md.
+```
+
+Earlier prompt (reopen-fix / сборка + восстановление, 2026-12-26 — history):
 
 ```text
 Repo: raw-radio-studio, main HEAD 7577cca (merge: recording-session reopen fix — clip offsets,

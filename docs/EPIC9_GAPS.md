@@ -766,7 +766,7 @@ a real scroll are unmeasured.
 | Task | Requirement | Status |
 |------|-------------|--------|
 | R4-1 — per-track stereo meters | FR-MM-7, **FR-MET-1…3** | **delivered** (`a0e89e8`) — `MixerPanel` draws **two bars per strip** (L and R, per-channel peak hold and clip); the old single `max(L,R)` bar is gone. A mono track simply reads one channel. Not recorded: a measurement on a real stereo session |
-| R4-2 — link-pair UI | FR-MM-5, FR-MM-6 (model), **FR-MX-4** | open — model only (§4.1 п. 3) |
+| R4-2 — link-pair UI | FR-MM-5, FR-MM-6 (model), **FR-MX-4** | **partial** — model only (§4.1 п. 3) + **pair automation trim delivered (2026-12-27, merge `8b836d4`):** a pair member's fader/pan/fader wheel in Read+play trims the pair curve via `beginPairAutomationOffsetGesture`/`offsetPairAutomation`/`endPairAutomationOffsetGesture` (one undo `Offset pair volume|pan automation`, one save; no error), see §5.4z12. **Open:** single pair strip (one fader/pan/mute/solo + two meters, create/break), pair write-on-move/mode |
 | R4-3 — master plugin chain API + UI | FR-MM-8, **FR-MX-5** | **open** — the master-chain UI/API for **user** plugins is absent: `Session::insertPlugin` takes a `trackIndex` only (`Session.h`), `PluginBrowser` targets audio tracks and has no «Master» entry, and there are no master slots / order / bypass UI. The built-in limiter in the Edit master list belongs to **R4-8 / FR-LIM-1 / FR-CAP-27**, not to this task |
 | R4-4 — per-track chain ordering, bypass, failed-plugin indication | FR-MM-2 | open |
 | R4-5 — region as scope: focus, solo, next/prev marker, zoom-to-region | FR-MM-4, FR-CM-2 (UI half), **FR-MX-7** | open — markers/regions are **drawn** since `87aa730` and **authored** since the markup stage (FR-CM-8, §5.4h), region-as-scope is not; `TimelineViewState::zoomToRange` exists, no action |
@@ -2792,7 +2792,10 @@ duplicated logic in `planPlugin`; all documented here.
   static setter (+ hint `Auto_NotPlayingHint`).
 - **Linked pair:** write-on-move / offset for a member is refused (`Track belongs to a linked
   pair; use the pair automation API.`); legacy `offsetTrackVolumeAutomation` untouched
-  (1a-compatibility); pair strip/pair mode — follow-up **FR-MX-4** (1d/later).
+  (1a-compatibility); pair strip/pair mode — follow-up **FR-MX-4** (1d/later). **Update
+  2026-12-27 (merge `8b836d4`, §5.4z12):** Read+play fader/pan/fader-wheel trim of a pair member
+  now trims the pair curve via the pair offset gesture (FR-MX-4 partial); write-on-move for a
+  pair member is still refused.
 - **MixerPanel:** fader/pan of a track and of the master (drag + wheel with 400 ms debounce):
   `isPlaying && mode != read` → write gesture (touch/latch/write); `read + curve` → volume track
   trim / pan-master offset gesture; no playback / `isRecording` → static setter (+
@@ -2910,7 +2913,8 @@ duplicated logic in `planPlugin`; all documented here.
   change with automation only — low risk; status/hover cosmetics; `curveValueAt` wrapper unused in
   `src`; pair lane — mode selector disabled / no live pair write (FR-MX-4 / pair strip); `paint`
   still builds `juce::Path` (like the existing one); GUI visuals/status after drag/undo — manual
-  check; pair write/offset/pair strip — FR-MX-4; offset gesture pan/master relative from the press
+  check; pair write-on-move/mode/pair strip — FR-MX-4 (pair fader/pan/wheel offset trim delivered
+  2026-12-27, §5.4z12); offset gesture pan/master relative from the press
   point; playback bypassing `Session::play()`; open follow-ups 1a/1c/1b.
 - **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md) §8 (1d delivered; all 39 keys in
   code); [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) `[1d]` / §3c (manual acceptance after the new
@@ -3352,6 +3356,78 @@ duplicated logic in `planPlugin`; all documented here.
 > 1.37.0, `USAGE_RU.md`/`USAGE.md` §16, `PLAN_STUDIO_LEVEL.md` §1.5b,
 > `HANDOFF_MIX_MASTERING.md` §7.34, `HANDOFF_NEXT_SESSION.md`, `docs/README.md`.
 
+### 5.4z12 Automation lane UX fix + linked-pair fader/pan/wheel trim (FR-AUT-6, FR-MX-4 partial) — **delivered (merge `8b836d4`, 2026-12-27)**
+
+> **Status (2026-12-27): delivered in `main`.** Branch `fix/automation-lane-ux` from `main`
+> `bf29413`: `53f274e` (`fix(ui): automation lane baseline, value snap/readout and Bezier
+> handle drag`) + `0dce37b` (`fix(mixer): trim linked-pair curve from member fader/pan/wheel
+> (FR-MX-4)`) + `44ef266` (`fix(review): pair gesture in-place from base, lane hover/readout and
+> hit-test cleanups`) → **merged `8b836d4`** (`merge: automation lane UX fix (baseline/readout,
+> value snap, Bezier handle drag, linked-pair fader trim)`; `--no-ff --signoff`; **10 files,
+> +1480/−165**). **Review (`code-reviewer`):** round 1 `changes requested` (M1: pair gesture did
+> clear+add on every move → in-place; minors) → `44ef266` → delta **`approve`** (residual nits:
+> double `getPairAutomation` in begin; readout cache key without lane/parameter identity; double
+> hit-test per click; fallback edge at clamped pan; docs — this commit). **Gate 2 ASan on
+> `44ef266` (105):** build rc=0; full `ctest` **12/12**, **612.06 s**; unit **318 / 278 962**;
+> `automation:*` **44/44 (2423 assertions)** ×3; unit `automation*` **13/13**; new pair gesture
+> **118/118**, lane mouse flow **33/33**; Mac fast-set **3/3** (build 569 s); `python3
+> tools/check_ui_ascii.py src --i18n` → OK; `add_test=12`. **Flake record:** one `automation:*`
+> run gave **43/44** (case name not recovered, log truncated); three subsequent reruns 44/44 and
+> full runs green — non-reproduced, recorded; known `playback_selftest` flake (11/12 → rerun
+> 12/12). **Installed 0.1.5 (`c0e30bd`) does not contain the fix — a 0.1.6 build/reinstall is
+> required.** Manual checks — `MANUAL_TEST_P2.md` §3d `[2-1d]` (pending); UX deviations —
+> `UX_AUTOMATION.md` §8.2.
+
+- **Owner bug reports (0.1.5, P2-1d lane UI):**
+  1. **Empty volume-automation lane showed no curve/level** → dashed baseline of the current
+     static level + value pill (track/master/pair/plugin; value from the cache
+     `refreshAutomationLaneCaches`, cache invalidated by change messages; baseline hidden while
+     `busy` or when the target is missing; `Auto_EmptyLane` kept).
+  2. **Coarse value placement** → value snap volume 0.5 dB (`Shift` 0.1 dB), pan 0.05 (`Shift`
+     0.01), normalised plugin axis 0.01 (`Shift` 0.001); baseline magnet ±2 px; `Alt` disables
+     grid, value snap and magnet; `Shift` drag scales the pointer delta ×0.1 (was ×0.25); a
+     purely horizontal drag keeps the point's value (snap only when Y changes); cached
+     hover-readout `time  value` (tooltip; re-evaluated on `Shift`/`Alt` without mouse movement;
+     clamped to the band; `mouseExit` clears); no new i18n keys (49 `Auto_*`).
+  3. **Bézier handle not draggable** — `handleAutomationLaneMouseDown` called `selectTrack`
+     (inside `clearAutomationSelection`) and an unconditional `clearAutomationSelection` before
+     the hit test → `shapeHandleHitAxis` always false (hover worked because it did not reset
+     the selection). Fix: `selectTrack` only on a real track change; hit test against
+     `selectedBefore`; shared `autolane::hitTestCurveBand`/`automationCurveHitAt` (priority point
+     → handle → band) for hover/mousedown/double-click/cursor/tooltip; pure
+     `decideCurveBandMouseDown` (`AutomationLaneLayout.h`); handle drag moves `c` (−1…+1), one
+     undo `Curve shape`; double-click = Linear; `Esc` cancels; one point — no handle (engine
+     rule, straight line).
+  4. **`Track belongs to a linked pair; use the pair automation API.`** on a pair member's
+     fader with a curve → **linked-pair trim by fader/pan/wheel (FR-MX-4 partial):** `Session`
+     `getLinkGroupIndexForTrack`, `beginPairAutomationOffsetGesture`/
+     `offsetPairAutomation`/`endPairAutomationOffsetGesture`/`isPairOffsetGestureActiveFor`,
+     `AutomationOffsetGesture` + `pairBasePoints` + `pairRequestedDelta` — in-place
+     `setPointValue` from the base (no clear+add per move, no clamp drift; clear+add fallback
+     only on mismatched point counts); one undo `Offset pair volume|pan automation`, one save
+     on end, empty gesture no undo/save; refusals recording/rendering/open write pass/no
+     group/no curve; `MixerPanel` `hasStripAutomationCurve` inspects the pair curve (member
+     fader/pan/wheel → pair gesture; without a curve the static path is unchanged); generic
+     track API still refuses a member; **write-on-move for a pair member is still refused**
+     (P2-1b); recording/render guards only in the pair API (track/master offset unchanged,
+     documented in `Session.h`).
+  5. **Minors:** `refreshEditButtons()` when clicking an automation lane clears the clip
+     selection on the already-selected track/master lane; `haveBase` only for an existing target
+     and not `busy`; `formatPluginParameterValue` not called during offline render/recording.
+- **Code/facts:** `src/ui/AutomationLaneModel.h` (`valueSnapStep`/`yForValue` snap + magnet,
+  hover readout), `src/ui/AutomationLaneLayout.h` (`hitTestCurveBand`,
+  `decideCurveBandMouseDown`), `src/ui/MainComponent.{h,cpp}` (cache refresh, baseline/pill,
+  hover tooltip, shared hit test, Bézier handle drag, `refreshEditButtons`),
+  `src/studio/Session.{h,cpp}` (pair offset gesture, `getLinkGroupIndexForTrack`),
+  `src/ui/MixerPanel.{h,cpp}` (`hasStripAutomationCurve`, pair gesture wiring for fader/pan/
+  wheel), `tests/test_integration.cpp` (+351), `tests/test_studio.cpp` (+190).
+- **Tests:** pair offset gesture integration (volume/pan, one undo, one save, in-place action
+  sanity, clamp round-trip, no-curve/group/recording/render refusals — 118 assertions); lane
+  mouse flow (baseline/magnet/snap/hover/handle drag/Linear/Esc — 33 assertions).
+- **Docs:** `USAGE.md`/`USAGE_RU.md` §13, `UX_AUTOMATION.md` §3.2–§3.5/§4.4/§8.2,
+  `MANUAL_TEST_P2.md` §3d `[2-1d]`, `STUDIO_SPEC.md` 1.45.0 (FR-AUT-6, FR-MX-4 status),
+  `HANDOFF_MIX_MASTERING.md` §7.45/§1/§11, `HANDOFF_NEXT_SESSION.md` §0.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -3402,6 +3478,11 @@ duplicated logic in `planPlugin`; all documented here.
 > Decomposition: **1a** core API/model (delivered) → **1c** recipe v4 (delivered) → **1b**
 > modes/write-on-move (delivered) → **1d** lane UI + `Auto_*` keys (delivered) → **1e**
 > verification (delivered, tests); **P2-2** plugin parameters — phase 2 (2a–2d delivered, 2e docs).
+> **Update (2026-12-27, merge `8b836d4`, §5.4z12):** owner-reported 0.1.5 lane UX bugs fixed
+> (empty-lane baseline + pill, value snap/magnet/hover readout, Bézier handle drag) and the
+> linked-pair fader/pan/wheel automation trim delivered (FR-MX-4 partial — pair write-on-move/
+> mode/pair strip still open); review delta `approve`; ASan gate `ctest` 12/12 `612.06 s`, unit
+> 318 / 278 962, `automation:*` 44/44 (2423); install 0.1.6 pending.
 >
 > **Partial delivery (2026-12-14, §5.4j C11):** **track volume** automation exists as a `Session` API
 > and a recipe field — `setTrackVolumeAutomation` / `clearTrackVolumeAutomation` /

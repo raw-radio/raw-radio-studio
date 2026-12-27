@@ -1,6 +1,12 @@
 # План: расширение студии до студийного уровня (P0, P0.5, P1–P5, включая новые требования владельца)
 
-> **Статус (2026-12-25, обновлено):** **Epic 8 фаза 5c (punch-in/out) — delivered in code**
+> **Статус (2026-12-27, обновлено):** **P2-1d lane UX fix + linked-pair fader/pan/wheel trim
+> (FR-MX-4 partial) — delivered (merge `8b836d4`)** (ветка `fix/automation-lane-ux` от `main`
+> `bf29413`: `53f274e` + `0dce37b` + `44ef266`; 10 файлов, +1480/−165; ревью раунд 1
+> `changes requested` → дельта `approve`; ASan на `44ef266`: `ctest` 12/12 `612.06 s`, unit
+> 318 / 278 962, `automation:*` 44/44 (2423)); §3; установленная 0.1.5 фикса не содержит —
+> нужна сборка **0.1.6** + переустановка; `STUDIO_SPEC.md` **1.45.0**; §7.45.
+> **Ранее (2026-12-25):** **Epic 8 фаза 5c (punch-in/out) — delivered in code**
 > (merge **`e7781fd`**: `feat/e8-5c-punch` от `main` `415d04f`: `b02a3f0` + `9cf3210` +
 > `6a4c58e` + `cf3b768` + `6b0f693`, 10 файлов, +4401/−17; новый `src/studio/PunchPlan.h`;
 > ревью 1-й раунд `changes requested` → `cf3b768` → дельта #1 `changes requested` → `6b0f693`
@@ -1057,6 +1063,18 @@ verbatim-аргументами; EN-регресс; CLI/JSON/логи EN; изв
 > owner acceptance**; новая dmg — после 2d / по решению. Факты/ревью/тесты/follow-up'ы — `EPIC9_GAPS.md` §5.4z–§5.4z4, `STUDIO_SPEC.md`
 > §3.9/§3.12.
 
+> **Обновление 2026-12-27 — P2-1d UX fix + pair-трим (merge `8b836d4`, FR-AUT-6 / FR-MX-4
+> partial):** исправлены баги владельца на 0.1.5 — пустая lane показывает пунктирную baseline
+> текущего уровня + pill; снап значения (volume 0.5/0.1 дБ, pan 0.05/0.01, normalized
+> 0.01/0.001), магнит к baseline ±2 px, `Alt` отключает, `Shift`-драг ×0.1, hover-readout;
+> ручка Безье снова берётся мышью (`hitTestCurveBand`, `decideCurveBandMouseDown`, приоритет
+> точка → ручка → полоса; 1 точка — без ручки); Read+play фейдер/pan/колесо участника
+> linked-pair с кривой тримит кривую пары (in-place от базы, одна undo `Offset pair
+> volume|pan automation`, один save); без кривой — static; pair write-on-move/mode/стрип —
+> follow-up FR-MX-4. Ревью дельта `approve`; ASan `ctest` 12/12 `612.06 s`, unit 318 / 278 962,
+> `automation:*` 44/44 (2423); ручная приёмка — `MANUAL_TEST_P2.md` §3d `[2-1d]` (pending);
+> докам: `EPIC9_GAPS.md` §5.4z12, `UX_AUTOMATION.md` §8.2. Нужна сборка 0.1.6.
+>
 - **P2-1 (FR-AUT-1/3/4/5/6/7):** pan-кривая треков, volume/pan мастер-а, linked-pair одна кривая;
   режимы `read/touch/latch/write` (`AutomationMode` движка; **решение 2026-12-21 — per-track**:
   `Track::automationMode`, volume и pan делят один режим, у мастера свой); write-on-move через

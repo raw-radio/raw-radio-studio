@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.44.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.45.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -143,7 +143,13 @@ licensing/corresponding-source section).
   **soak gate not passed**; with the known limitations of every delivered stage
   (§4), the R1 acceptance evidence (§1.6), the R2/R2b test evidence (§2.5/§3.5),
   the monitoring incident (§3.6) and the resolved acceptance-fixture (G0)
-  discrepancy (§6).
+  discrepancy (§6). **Automation lane UX fix + linked-pair fader/pan/wheel trim (FR-MX-4
+  partial) delivered (merge `8b836d4`, 2026-12-27; review delta `approve`; ASan gate `ctest`
+  12/12 `612.06 s`, unit 318 / 278 962, `automation:*` 44/44; §5.4z12)** — owner bugs on
+  0.1.5: empty-lane dashed baseline + value pill, value snap/magnet/hover readout, Bézier
+  handle drag, pair member fader/pan/wheel trim of the pair curve; installed 0.1.5 lacks the
+  fix — build **0.1.6** + reinstall required; manual check `MANUAL_TEST_P2.md` §3d `[2-1d]`
+  (pending).
 - [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — Epic 9 task decomposition
   (stages R1…R7 + R2b/R4b, acceptance checklists, gates G0–G14 (+ G11a/G11b), risks).
 - [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) — **the next stage's plan (not started)**:
@@ -206,17 +212,22 @@ licensing/corresponding-source section).
   `110f773` + fix `5e77759`; review `approve with comments`; gate 2 on `5e77759` 12/12); 4 keys
   `Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` landed in 1b; P2-1d
   lane UI delivered in `main` (merge `f52f156`; `ef80e71` + fix `553e40c`; review `approve with
-  comments` on `553e40c`; gate 2 on `553e40c` 12/12) with all 39 `Auto_*` keys; dmg/install
-  `f52f156` DONE (devops 2026-12-21: dmg `3335bcd6…`, binary `51fd6e04…`) — installed — awaiting
-  owner acceptance; P2-2a plugin parameter automation core delivered in `main` (merge `a666dee`;
-  `0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2
-  on `2b07f75` 12/12) — UI/write/recipe (2b–2d) pending).
+  comments` on `553e40c`; gate 2 on `553e40c` 12/12) with all 39 `Auto_*` keys; P2-2a plugin
+  parameter automation core delivered in `main` (merge `a666dee`; `0ee88b9` + test fixes
+  `dcb3063`/`2b07f75`; gate 2 on `2b07f75` 12/12); 2b/2c/2d delivered (`8ea56b9`/`56ca1ba`/
+  `4735bd4`, 49 `Auto_*` total); **0.1.6 lane UX fix delivered (merge `8b836d4`, §8.2 —
+  baseline + pill in an empty lane, value snap/magnet/hover readout, Bézier handle drag, pair
+  fader/pan/wheel trim; cursors §3.3 still not implemented)**; dmg/install `f52f156` DONE
+  (devops 2026-12-21: dmg `3335bcd6…`, binary `51fd6e04…`) — installed — awaiting owner
+  acceptance; 0.1.6 build pending).
 - [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) — manual acceptance checklist for P2 automation
   (1a core — delivered merge `f95bbd2`; 1c recipe v4 — delivered merge `08f37c4`; 1b
   modes/write-on-move — delivered merge `1fdc21e`; 1d lane UI — delivered merge `f52f156`;
   2a plugin-parameter core — delivered merge `a666dee`; 2b/2c/2d — `8ea56b9`/`56ca1ba`/`4735bd4`;
   **1e verification — delivered in code merge `fdf16e6`** (`e9672f3` + fix `2c9a180`;
-  `automation:*` 42/42; manual acceptance on the installed build pending); dmg/install DONE
+  `automation:*` 42/42; manual acceptance on the installed build pending); **0.1.6 UX fix
+  §3d `[2-1d]` (merge `8b836d4`: baseline/pill, value snap, hover readout, Bézier handle,
+  pair fader/pan/wheel trim) — pending on the 0.1.6 build**; dmg/install DONE
   (devops, 2026-12-21): build `f52f156` (P2 1a–1d installed) — dmg `3335bcd6…` 15 024 934 B,
   binary `51fd6e04…` 32 420 704 B — installed — awaiting owner acceptance).
 - [`MANUAL_TEST_P4.md`](MANUAL_TEST_P4.md) — manual acceptance checklist for P4 (P4-1 master
@@ -339,7 +350,9 @@ licensing/corresponding-source section).
   (planned/in progress: Open without starting the take, faders 0.1 dB wheel/fine drag, mono VU
   bars, stereo-width via an external plugin once P5 lands);
   [`HANDOFF_NEXT_SESSION.md`](HANDOFF_NEXT_SESSION.md) — compact handoff + orchestrator starter
-  prompt for a new session (updated 2026-12-25: Epic 8 phase 5c delivered `e7781fd`
+  prompt for a new session (updated 2026-12-27: automation lane UX fix + pair fader/pan/wheel
+  trim delivered merge `8b836d4`, spec 1.45.0, build 0.1.6 required; earlier 2026-12-25: Epic 8
+  phase 5c delivered `e7781fd`
   (`feat/e8-5c-punch` from `main` `415d04f`: `b02a3f0` + `9cf3210` + `6a4c58e` + `cf3b768` +
   `6b0f693`; `PunchPlan.h`, Session punch API, prep split+mute in one undo, full auto-stop,
   band menu Arm/Disarm + `PUNCH`; delta #2 `approve`); phase 5 code complete; reinstall required

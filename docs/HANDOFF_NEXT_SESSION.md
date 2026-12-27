@@ -1,14 +1,25 @@
-# HANDOFF — новая сессия оркестратора (2026-12-26, обновлён)
+# HANDOFF — новая сессия оркестратора (2026-12-27, обновлён)
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.43, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z11`,
+§7.7–§7.45, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z12`,
 `§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (фаза 5c); план —
 [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5, §5.5, §5.7, §6, §7);
-канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.44.0**; **Epic 8 фаза 5c —
-delivered in code**).
+канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.45.0**; **Epic 8 фаза 5c —
+delivered in code**; автоматизация P2-1/P2-2 доставлена, фикс UX лейна + pair-трим — 0.1.6).
 
-## 0. Снимок 2026-12-26 (новый) — 0.1.5 (`c0e30bd`, тег `v0.1.5-alpha`) собрана, установлена; восстановление/verify обоих концертов выполнено; приёмка — владельцу
+## 0. Снимок 2026-12-27 (новый) — automation lane UX fix + linked-pair fader/pan/wheel trim (merge `8b836d4`); нужна сборка 0.1.6
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `8b836d4`** — `merge: automation lane UX fix (baseline/readout, value snap, Bezier handle drag, linked-pair fader trim)` (`--no-ff --signoff`; ветка `fix/automation-lane-ux` от `main` `bf29413`: `53f274e` `fix(ui): automation lane baseline, value snap/readout and Bezier handle drag` + `0dce37b` `fix(mixer): trim linked-pair curve from member fader/pan/wheel (FR-MX-4)` + `44ef266` `fix(review): pair gesture in-place from base, lane hover/readout and hit-test cleanups`; **10 файлов, +1480/−165**; `src/studio/Session.{h,cpp}`, `src/ui/AutomationLaneLayout.h`, `AutomationLaneModel.h`, `MainComponent.{h,cpp}`, `MixerPanel.{h,cpp}`, `tests/test_integration.cpp`, `tests/test_studio.cpp`) + текущий docs-коммит и release-bump **0.1.6** (локально, не запушены); ранее `c0e30bd` (0.1.5, тег `v0.1.5-alpha`) |
+| Баги владельца 0.1.5 / фикс | (1) пустая volume-lane не показывала кривую/уровень → пунктирная **baseline текущего уровня + pill** (track/master/pair/plugin; кэш `refreshAutomationLaneCaches`, инвалидация change-сообщениями; скрыто при `busy`/нет цели; `Auto_EmptyLane` сохранён); (2) грубый шаг → **снап значения**: volume 0.5 дБ (`Shift` 0.1), pan 0.05 (`Shift` 0.01), normalized 0.01 (`Shift` 0.001); магнит к baseline ±2 px; `Alt` отключает сетку/снап/магнит; `Shift`-драг ×0.1 (было ×0.25); горизонтальный драг значение не меняет; hover-readout `время  значение` (кэш, тултип, пересчёт на `Shift`/`Alt`, кламп, `mouseExit`); новых i18n-ключей нет (49 `Auto_*`); (3) Bézier-ручка не бралась мышью (`selectTrack`/`clearAutomationSelection` до hit-теста) → `selectTrack` только при смене трека, hit-тест по `selectedBefore`, общий `autolane::hitTestCurveBand`/`automationCurveHitAt` (точка → ручка → полоса), `decideCurveBandMouseDown`; drag `c` −1…+1, undo `Curve shape`, double-click=Linear, `Esc`; 1 точка — без ручки; (4) ошибка `Track belongs to a linked pair; use the pair automation API.` → **pair fader/pan/wheel trim (FR-MX-4 partial):** `beginPairAutomationOffsetGesture`/`offsetPairAutomation`/`endPairAutomationOffsetGesture`, in-place `setPointValue` от `pairBasePoints`+`pairRequestedDelta`, одна undo `Offset pair volume|pan automation`, один save, пустой жест no-op; отказы recording/rendering/open pass/нет группы/нет кривой; `MixerPanel` `hasStripAutomationCurve`; без кривой — static; generic track API участнику отказывает; write-on-move пары по-прежнему запрещён (P2-1b) |
+| Ревью / гейты | `code-reviewer`: раунд 1 `changes requested` (M1 clear+add на каждый move → in-place; миноры) → `44ef266` → дельта **`approve`** (ниты: двойной `getPairAutomation` в begin; ключ кэша readout без identity; двойной hit-test за клик; fallback на клампнутом pan; доки). Гейты на `44ef266`: Mac fast-set **3/3** (build 569 s); `python3 tools/check_ui_ascii.py src --i18n` OK; `add_test=12`; **ASan 105: полный `ctest` 12/12 `612.06 s`**, unit **318 / 278 962**, `automation:*` **44/44 (2423)** ×3, unit `automation*` 13/13, pair gesture 118/118, lane mouse flow 33/33. Флейк: один прогон `automation:*` 43/44 (имя кейса не восстановлено, лог обрезан), затем 3×44/44 и полные прогоны зелёные — невоспроизведён; `playback_selftest` известный флейк (11/12 → повтор 12/12) |
+| Установка / статус | **Установленная 0.1.5 (`c0e30bd`, бинарь `17c660aa…`, dmg `3ee00f4b…`) фикса НЕ содержит** — нужна сборка **0.1.6** (release-bump в CMake/строках версии/CHANGELOG — этим пакетом) + dmg/установка + выдача владельцу; ручные проверки `MANUAL_TEST_P2.md` §3d `[2-1d]` — **pending у владельца**; `installed 0.1.5 — awaiting owner acceptance` |
+| Очередь | **сборка 0.1.6 → dmg → установка → выдача владельцу** (проверка `MANUAL_TEST_P2.md` §3d `[2-1d]`: baseline/pill, snap/магнит/Alt/Shift, hover-readout, ручка/Linear/Esc, pair fader/pan/wheel с кривой без ошибки и 1 undo, без кривой static; регрессия `[1d]`) → приёмка P2 на 0.1.6; далее — pair write-on-move/mode/стрип (FR-MX-4 follow-up), курсоры UX §3.3, ниты ревью; остальная очередь без изменений (владелец: `MANUAL_TEST_0.1.4.md`, Epic 8 manual `[3]`/`[4]`/`[5]`, R7 manual; P5-1/P5-2/P5-4 owner acceptance; очистка кандидатов — только по решению владельца) |
+| Детали | `HANDOFF_MIX_MASTERING.md` §7.45/§1/§11; `EPIC9_GAPS.md` §5.4z12; `STUDIO_SPEC.md` 1.45.0; `CHANGELOG.md` `[0.1.6-alpha]`; `MANUAL_TEST_P2.md` §3d; `UX_AUTOMATION.md` §8.2; `USAGE.md`/`USAGE_RU.md` §13; `docs/README.md` |
+
+## 0-pre-0.1.6 2026-12-26 — 0.1.5 (`c0e30bd`, тег `v0.1.5-alpha`) собрана, установлена; восстановление/verify обоих концертов выполнено; приёмка — владельцу (история)
 
 | Что | Значение |
 |---|---|

@@ -890,6 +890,39 @@ are an error; the writer emits version 3 only when v3 data exists):
 >   are in `UiTranslationsRu.cpp`. Manual check — `MANUAL_TEST_P2.md` `[1d]`, UX spec — `UX_AUTOMATION.md`.
 > Details — `STUDIO_SPEC.md` §3.11/§3.12, `EPIC9_GAPS.md` §5.4z4.
 
+> **Automation lane UX fix + linked-pair fader trim (0.1.6, FR-AUT-6 / FR-MX-4 partial) — delivered in
+> `main` (merge `8b836d4`, 2026-12-27; branch `fix/automation-lane-ux` from `main` `bf29413`:
+> `53f274e` + `0dce37b` + `44ef266`; 10 files, +1480/−165; review round 1 `changes requested` →
+> delta `approve`; ASan gate on `44ef266`: `ctest` 12/12 `612.06 s`, unit 318 / 278 962,
+> `automation:*` 44/44 (2423); **not in the installed 0.1.5 — a 0.1.6 build/reinstall is
+> required**).** How to use it:
+> - **Empty lane:** a volume/pan track, master, pair or plugin lane with no points shows a
+>   **dashed baseline of the current (static) level** and a value pill (e.g. `-5.0 dB`); the
+>   hint `No points. Double-click to add one.` (`Auto_EmptyLane`) stays. Hidden while busy
+>   (`Fx_BusyText`/render lock) or when the target is missing; value cached
+>   (`refreshAutomationLaneCaches`, invalidated by change messages).
+> - **Value snap and magnet:** placing/dragging a point snaps the value — volume **0.5 dB**
+>   (`Shift` — 0.1 dB), pan **0.05** (`Shift` — 0.01), plugin normalised **0.01** (`Shift` —
+>   0.001); within **±2 px** of the baseline the value latches to it; `Alt` disables both the
+>   time grid and the value snap/magnet; `Shift` drag scales the pointer delta ×0.1. A purely
+>   horizontal drag leaves the point's value unchanged (snap/magnet only when Y changes).
+> - **Hover readout:** over the curve band a tooltip shows `time  value` (same formatting as
+>   the drag readout; cached; re-evaluated when `Shift`/`Alt` changes without mouse movement;
+>   clamped to the band; cleared on `mouseExit`).
+> - **Bézier handle:** drag the handle of the selected point works again (mouse-down hit test
+>   uses the selection from before the click; priority point → handle → band); drag bends the
+>   right-hand segment (`curve` −1…+1), one undo `Curve shape`; double-click = `Linear`, `Esc`
+>   cancels the drag. One point — no handle (straight line).
+> - **Linked pair in Read + play:** dragging the **fader**, **pan** or the **fader wheel** of a
+>   pair member whose pair has an automation curve trims the **pair curve** (both members
+>   follow; no `Track belongs to a linked pair; use the pair automation API.` error; one undo
+>   `Offset pair volume|pan automation`, one save on release; empty gesture — no undo/save).
+>   Without a curve the static path is unchanged. Refused while recording/rendering or during
+>   an open write pass; the generic track automation API still refuses a member; **write-on-move
+>   for a pair member is still refused** (P2-1b).
+> - Manual check — `MANUAL_TEST_P2.md` §3d `[2-1d]`; UX deviations — `UX_AUTOMATION.md` §8.2;
+>   details — `STUDIO_SPEC.md` §3.11/§3.12, `EPIC9_GAPS.md` §5.4z12.
+
 > **Plugin-parameter automation — P2-2a core delivered in `main` (merge `a666dee`, 2026-12-21;
 > branch `feat/p2-2a-plugin-automation-core` from `main` `becd934`: `0ee88b9` + test fixes
 > `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75`:

@@ -715,6 +715,8 @@ Session — EN-статус. Orphan-кривые (нерезолвящаяся �
 | Маркер текущего значения | кольцо r=2.5 `textPrimary @60%` на кривой в x плейхеда (при play) |
 | Плейхед / маркеры | поверх лейна (существующая отрисовка) |
 | Пустая полоса | по центру `Auto_EmptyLane` (`uiRegular(11)`, `textTertiary`) |
+| Baseline пустого лейна | **реализовано (0.1.6, merge `8b836d4`)**: пунктирная линия текущего (статического) уровня параметра + pill-значение (формат readout); для track/master/pair/plugin; в кэше (`refreshAutomationLaneCaches`, инвалидация change-сообщениями); не рисуется при `busy` и при отсутствии цели |
+| Hover-readout | **реализовано (0.1.6)**: под курсором над `curveBand` — тултип `время  значение` (кэш; пересчёт при смене `Shift`/`Alt` без движения мыши; кламп по ширине band; `mouseExit` чистит) |
 | Orphan | по центру `Auto_OrphanLane` (`uiRegular(11)`, `brand::warning`) |
 | Busy (render) | scrim `bgWindow @60%` + `Fx_BusyText` по центру (`textSecondary`) |
 
@@ -736,7 +738,12 @@ Session — EN-статус. Orphan-кривые (нерезолвящаяся �
 | Вне `trackLaneArea` | — | обычные курсоры аранжировки |
 
 Приоритет hit-теста: точка → ручка Безье → пустая полоса. Во время активного перетаскивания
-hit-тест не меняется до `mouseUp`/`Esc`.
+hit-тест не меняется до `mouseUp`/`Esc`. **Реализовано (0.1.6):** один общий хелпер
+`autolane::hitTestCurveBand` / `MainComponent::automationCurveHitAt` для hover/mousedown/
+double-click/tooltip; на mouse-down hit-тест считается по выбору до клика
+(`selectedBefore`), поэтому ручка выбранной точки берётся мышью; `selectTrack` вызывается
+только при смене трека. **Курсоры из таблицы выше в реализации по-прежнему не задаются**
+(отклонение — §8.2).
 
 ### 3.4 Действия
 
@@ -746,10 +753,10 @@ hit-тест не меняется до `mouseUp`/`Esc`.
 | Снять выбор | клик по пустой полосе | выбранной точки нет | нет | — |
 | Добавить точку | **двойной клик** по пустой полосе | время = x→time (snap), значение = y→value (clamp), `curve = 0`; новая точка выбирается; если в пределах `minGap` по времени уже есть точка — только выбрать её (без добавления) | `Add automation point` | `Auto_PointAdded` |
 | Добавить точку (меню) | правый клик по пустой полосе → `Add point here` | то же, время = позиция курсора (snap) | `Add automation point` | `Auto_PointAdded` |
-| Двигать точку | drag по точке | время (snap, clamp к соседям/сессии) + значение (clamp оси; `Shift` — точность ×0.25); readout в статусе; автоскролла нет | `Move automation point` (весь drag) | `Auto_PointReadout` во время drag |
+| Двигать точку | drag по точке | время (snap, clamp к соседям/сессии) + значение (clamp оси; **снап значения**: volume 0.5 дБ / `Shift` 0.1 дБ, pan 0.05 / 0.01, normalized 0.01 / 0.001; **магнит к baseline ±2 px**; `Alt` отключает сетку и магнит; `Shift`-драг — смещение указателя ×0.1; чисто горизонтальный drag значение не меняет); readout в статусе + **hover-readout** (`время  значение`, кэш, §3.2); автоскролла нет | `Move automation point` (весь drag) | `Auto_PointReadout` во время drag |
 | Отменить drag | `Esc` во время drag | точка возвращается; транзакция не закрывается с изменениями (отмена, как drag маркера); redo-стек не трогается | нет нового шага | — |
 | Удалить точку | `Delete`/`Backspace` при выбранной точке, или меню `Delete point` | точка удалена; выбор снят; если точек не осталось — кривая пуста (пустой лейн-хинт) | `Delete automation point` | `Auto_PointDeleted` |
-| Форма сегмента | drag ручки Безье | `curve` ∈ `[-1, +1]` (50 px по вертикали = 1.0, clamp), сегмент справа от выбранной точки; кривая перерисовывается live | `Curve shape` (весь drag) | — |
+| Форма сегмента | drag ручки Безье | `curve` ∈ `[-1, +1]` (50 px по вертикали = 1.0, clamp), сегмент справа от выбранной точки; кривая перерисовывается live; **0.1.6:** mouse-down больше не сбрасывает выбор (`selectTrack` только при смене трека) — ручка реально берётся мышью; при 1 точке ручка не рисуется (ровная линия) | `Curve shape` (весь drag) | — |
 | Линейный сегмент | двойной клик по ручке, или меню `Linear` | `curve = 0` (если уже 0 — no-op, без транзакции) | `Curve shape` | — |
 | Удалить кривую | правый клик по полосе/точке → `Delete curve` (enabled при ≥1 точке) | все точки удалены, выбор снят | `Clear automation curve` | `Auto_CurveCleared` |
 | Контекстное меню | правый клик по точке: `Delete point` / `Linear` / `Delete curve`; по пустому: `Add point here` / `Delete curve` | пункты disabled по состоянию | — | — |
@@ -777,7 +784,11 @@ plugin-kind. `isRecording()` (концертная запись) точки не
   `curve` — `[-1, +1]`.
 - Snap: `ui.automationSnap` ∈ {off, 0.1, 0.25, 1 s}; сетка — кратные шагу от `0`; применяется к
   **времени** (добавление и движение): `round(t/step)*step`; `Alt` на время удерживания
-  выключает snap (настройка не меняется); значение не снапится. При `off` — без привязки.
+  выключает snap (настройка не меняется). **Значение снапится (0.1.6, `AutomationLaneModel.h`
+  `valueSnapStep`):** volume 0.5 дБ (`Shift` 0.1 дБ), pan 0.05 (`Shift` 0.01), normalized
+  0.01 (`Shift` 0.001); магнит к baseline ±2 px по сырому y до снапа; `Alt` отключает и
+  сетку, и магнит; при чисто горизонтальном драге значение не меняется. При `off` — без
+  привязки по времени.
 - Клик/двойной клик за пределами `curveBand` — не добавляет точек (заголовок/линейка — свои
   жесты).
 
@@ -869,6 +880,16 @@ plugin-kind. `isRecording()` (концертная запись) точки не
   curve`, один save на отпускание. Кривой нет (0 точек) — обычный статический setter.
 - То же для колеса: burst-жест (debounce 400 мс, существующий `PendingWheel::curveGesture`) —
   один save на серию.
+- **Linked pair (0.1.6, merge `8b836d4`, FR-MX-4 partial):** Read+play drag фейдера, пана или
+  колесо фейдера **участника пары**, у которой есть кривая, идут в pair-жест
+  (`beginPairAutomationOffsetGesture` / `offsetPairAutomation` /
+  `endPairAutomationOffsetGesture`, `AutomationOffsetGesture` с `pairBasePoints` +
+  `pairRequestedDelta`: in-place `setPointValue` от базы, без clear+add на каждый move;
+  fallback clear+add только при разном числе точек); одна undo `Offset pair volume|pan
+  automation`, один save на end, пустой жест — без undo/save. Без кривой (или у пары нет
+  группы) — прежний static-путь. Отказы: recording/rendering/открытый write-pass/нет группы/
+  нет кривой. Generic track API участнику пары по-прежнему отказывает; write-on-move для
+  участника пары по-прежнему запрещён (P2-1b).
 
 ### 4.5 Колесо в writing-режимах
 
@@ -1301,3 +1322,36 @@ lane-кэша после сцены; тесты — B1 70 assertions, picker 41)
 двойной toast/status при остановке во время write-жеста; guard `!isRendering()` в begin/update/
 finish; `automationCacheDirty` после смены сцены, меняющей только автоматизацию. Визуальных
 изменений относительно этой спеки нет — только корректность/консистентность.
+
+### 8.2 P2-1d UX fix + linked-pair fader trim (0.1.6, merge `8b836d4`) — отклонения от спеки
+
+**Статус:** доставлено в `main` (merge `8b836d4`, 2026-12-27; ветка `fix/automation-lane-ux` от
+`main` `bf29413`: `53f274e` + `0dce37b` + `44ef266`; 10 файлов, +1480/−165; ревью раунд 1
+`changes requested` → дельта `approve`; гейт ASan на `44ef266`: `ctest` 12/12 `612.06 s`,
+unit 318 / 278 962, `automation:*` 44/44 (2423); в установленной 0.1.5 фикса нет — нужна
+сборка 0.1.6). Ручные проверки — `MANUAL_TEST_P2.md` §3d `[2-1d]`.
+
+**Отклонения/дополнения к спеке (факт по коду, ревью):**
+1. **Baseline + pill в пустом лейне:** спека рисовала только `Auto_EmptyLane`; теперь в пустом
+   лейне (нет точек) рисуется **пунктирная baseline текущего статического уровня** и
+   pill-значение (track/master/pair/plugin); значение — из кэша
+   `refreshAutomationLaneCaches`, кэш инвалидируется change-сообщениями; при `busy`/render
+   lock или отсутствующей цели baseline не показывается; `Auto_EmptyLane` сохранён.
+2. **Hover-readout:** в спеке readout только в статусе при drag/выборе; теперь под курсором
+   над полосой — тултип `время  значение` (кэш, пересчёт при смене `Shift`/`Alt` без движения
+   мыши, кламп по ширине band, `mouseExit` чистит). Новых i18n-ключей нет (49 `Auto_*`).
+3. **Общий hit-test:** единый `autolane::hitTestCurveBand`/`automationCurveHitAt` (приоритет
+   точка → ручка → полоса) для hover/mousedown/double-click/tooltip; на mouse-down выбор
+   фиксируется до клика (`selectedBefore`) — ручка Безье реально берётся мышью; чистый
+   `decideCurveBandMouseDown` в `AutomationLaneLayout.h`. **Курсоры из §3.3 по-прежнему не
+   реализованы** (lane cursor не меняется).
+4. **Value snap (в спеке было «значение не снапится»):** volume 0.5 дБ (`Shift` 0.1 дБ), pan
+   0.05 (`Shift` 0.01), normalized 0.01 (`Shift` 0.001); магнит к baseline ±2 px; `Alt`
+   отключает сетку времени, снап значения и магнит; чисто горизонтальный drag значение не
+   меняет; `Shift`-драг — смещение указателя ×0.1 (в спеке было ×0.25).
+5. **1 точка — без ручки Безье** (по правилу движка: нет правого соседа, линия ровная).
+6. **Pair offset-жест (FR-MX-4 partial):** Read+play drag фейдера/пана/колесо участника пары
+   с кривой тримит кривую пары in-place от базы (`pairBasePoints` + `pairRequestedDelta`),
+   одна undo `Offset pair volume|pan automation`, один save; без кривой — static; отказы
+   recording/rendering/открытый пасс/нет группы/нет кривой; write-on-move пары всё ещё
+   запрещён.
