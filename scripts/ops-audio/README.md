@@ -28,6 +28,7 @@ Moved from temp session dirs 2026-12-26/27 (`$TMPDIR/opencode/concert-19-12-2026
 | `fix_pg_fade.py` | spot Pre-Gain fix for 3 sessions via sparse recipe (keeps automation/curves) |
 | `rap_release_docs.py` | `rap-061226` release docs (tracklist/checksums/report from measurements) |
 | `probe_all_v2.py` | probe render of all 21 rap sessions to temp + `ebur128` measurement |
+| `xr18_wet_pass.py` | **planned / TODO (not built)** — multi-pass / multi-round wet-pass orchestrator: N rounds (file play → OSC reconfigure XR18 FX per round → capture tap POST), snapshot/rollback, per-round align + LUFS/TP measurement |
 
 Assumptions: XR18 is **not** controlled by the studio (OSC tools — `~/concerts/_acceptance/loopback/`, routing — `~/concerts/_acceptance/ROUTING_XR18.md`); `~/concerts` — read-only, writes only with explicit owner permission; `--apply-mix` writes to `<slug>/studio/` — backup `studio.before-*` first, GUI session closed (one writer). Not part of CI/CMake.
 
