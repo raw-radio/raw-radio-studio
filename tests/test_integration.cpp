@@ -34355,6 +34355,173 @@ TEST_CASE ("automation: pair members refuse write-on-move and offset gestures (P
     session.close();
 }
 
+// FR-MX-4 / P2-1d UX fix (owner bug report): a linked-pair member's fader/pan
+// Read-trim gesture must work on the PAIR curve (one gesture/undo, both members)
+// instead of showing "Track belongs to a linked pair; use the pair automation API.".
+TEST_CASE ("automation: linked pair Read offset gesture trims the pair curve in one undo (FR-MX-4)")
+{
+    auto dir = scratchDirectory ("automation-pair-offset-gesture");
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getLinkGroups().size() == 1);
+    CHECK (session.getLinkGroupIndexForTrack (0) == 0);
+    CHECK (session.getLinkGroupIndexForTrack (1) == 0);
+    CHECK (session.getLinkGroupIndexForTrack (99) == -1);
+    CHECK (session.getLinkGroupIndexForTrack (-1) == -1);
+
+    juce::String error;
+    const auto volume = Session::AutomationParameter::Volume;
+    const auto pan = Session::AutomationParameter::Pan;
+
+    REQUIRE (session.setPairAutomation (0, volume,
+                                        { { 0.0, -6.0f, 0.0f }, { 1.0, -3.0f, 0.0f } }, error));
+    REQUIRE (session.setPairAutomation (0, pan,
+                                        { { 0.0, 0.0f, 0.0f }, { 1.0, 0.25f, 0.0f } }, error));
+
+    // The generic track gesture still refuses a pair member (kept for the generic API).
+    CHECK_FALSE (session.beginAutomationOffsetGesture (Session::AutomationScope::track, 0,
+                                                       volume, error));
+    CHECK (error.contains ("linked pair"));
+
+    // --- Volume: begin + two moves join ONE undo; no save until end ----------------
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        REQUIRE (session.beginPairAutomationOffsetGesture (0, volume, error));
+        REQUIRE (session.offsetPairAutomation (0, volume, 1.0f, error, false));
+        REQUIRE (session.offsetPairAutomation (0, volume, 1.5f, error, false));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+        const auto pairVol = session.getPairAutomation (0, volume);
+        REQUIRE (pairVol.size() == 2);
+        CHECK (pairVol[0].value == doctest::Approx (-3.5f).epsilon (0.02f));
+        CHECK (pairVol[1].value == doctest::Approx (-0.5f).epsilon (0.02f));
+
+        // Both members carry the shifted pair curve.
+        const auto member0 = session.getTrackAutomation (0, volume);
+        const auto member1 = session.getTrackAutomation (1, volume);
+        REQUIRE (member0.size() == 2);
+        REQUIRE (member1.size() == 2);
+        CHECK (member0[0].value == doctest::Approx (-3.5f).epsilon (0.02f));
+        CHECK (member1[0].value == doctest::Approx (-3.5f).epsilon (0.02f));
+
+        REQUIRE (session.endPairAutomationOffsetGesture());
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+        CHECK (session.getUndoDescription() == "Offset pair volume automation");
+
+        REQUIRE (session.undo());
+        const auto undone = session.getPairAutomation (0, volume);
+        REQUIRE (undone.size() == 2);
+        CHECK (undone[0].value == doctest::Approx (-6.0f).epsilon (0.02f));
+        CHECK (undone[1].value == doctest::Approx (-3.0f).epsilon (0.02f));
+        REQUIRE (session.redo());
+        CHECK (session.getPairAutomation (0, volume)[1].value
+               == doctest::Approx (-0.5f).epsilon (0.02f));
+
+        // A second begin while no gesture is open resets cleanly; an empty gesture
+        // writes nothing (no save, no undo step).
+        const auto savesEmpty = session.getSaveInvocationCountForTest();
+        const auto undoEmpty = session.getUndoDescription();
+        REQUIRE (session.beginPairAutomationOffsetGesture (0, volume, error));
+        REQUIRE (session.endPairAutomationOffsetGesture());
+        CHECK (session.getSaveInvocationCountForTest() == savesEmpty);
+        CHECK (session.getUndoDescription() == undoEmpty);
+    }
+
+    // --- Pan: the shift lives in pair space (clamped members re-expand) -----------
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto undoBefore = session.getUndoDescription();
+        REQUIRE (session.beginPairAutomationOffsetGesture (0, pan, error));
+        REQUIRE (session.offsetPairAutomation (0, pan, 0.25f, error, false));
+        REQUIRE (session.offsetPairAutomation (0, pan, 0.25f, error, false));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+        const auto pairPan = session.getPairAutomation (0, pan);
+        REQUIRE (pairPan.size() == 2);
+        CHECK (pairPan[0].value == doctest::Approx (0.5f).epsilon (0.02f));
+        CHECK (pairPan[1].value == doctest::Approx (0.75f).epsilon (0.02f));
+        // Member 0 (base -1) got the unclamped shift; member 1 (base +1) clamps at +1.
+        const auto member0 = session.getTrackAutomation (0, pan);
+        const auto member1 = session.getTrackAutomation (1, pan);
+        REQUIRE (member0.size() == 2);
+        REQUIRE (member1.size() == 2);
+        CHECK (member0[0].value == doctest::Approx (-0.5f).epsilon (0.02f));
+        CHECK (member0[1].value == doctest::Approx (-0.25f).epsilon (0.02f));
+        CHECK (member1[0].value == doctest::Approx (1.0f).epsilon (0.01f));
+        CHECK (member1[1].value == doctest::Approx (1.0f).epsilon (0.01f));
+
+        REQUIRE (session.endPairAutomationOffsetGesture());
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+        CHECK (session.getUndoDescription() == "Offset pair pan automation");
+        CHECK (session.getUndoDescription() != undoBefore);
+
+        REQUIRE (session.undo());
+        const auto undone = session.getPairAutomation (0, pan);
+        REQUIRE (undone.size() == 2);
+        CHECK (undone[0].value == doctest::Approx (0.0f).epsilon (0.001f));
+        CHECK (undone[1].value == doctest::Approx (0.25f).epsilon (0.001f));
+        REQUIRE (session.redo());
+        CHECK (session.getPairAutomation (0, pan)[1].value
+               == doctest::Approx (0.75f).epsilon (0.02f));
+    }
+
+    // --- No curve / no group / recording / offline render all refuse cleanly ------
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        CHECK_FALSE (session.beginPairAutomationOffsetGesture (99, volume, error));
+        CHECK (error.contains ("No such link group"));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+        REQUIRE (session.clearPairAutomation (0, volume, error));
+        const auto savesAfterClear = session.getSaveInvocationCountForTest();
+        CHECK (savesAfterClear == savesBefore + 1);
+        CHECK_FALSE (session.beginPairAutomationOffsetGesture (0, volume, error));
+        CHECK (error.contains ("no volume automation to trim"));
+        CHECK_FALSE (session.offsetPairAutomation (0, volume, 1.0f, error, false));
+        CHECK (error.contains ("no volume automation to trim"));
+        CHECK (session.getSaveInvocationCountForTest() == savesAfterClear);
+
+        REQUIRE (session.setPairAutomation (0, volume,
+                                            { { 0.0, -6.0f, 0.0f }, { 1.0, -3.0f, 0.0f } },
+                                            error));
+        const auto savesBeforeRefusals = session.getSaveInvocationCountForTest();
+
+        // Recording (a take rolls): pair offset refuses without touching the curve.
+        auto& transport = session.getEdit()->getTransport();
+        transport.record (false, true);
+        CHECK (session.isRecording());
+        CHECK_FALSE (session.beginPairAutomationOffsetGesture (0, volume, error));
+        CHECK (error.contains ("rolling"));
+        CHECK_FALSE (session.offsetPairAutomation (0, volume, 1.0f, error, false));
+        CHECK (error.contains ("rolling"));
+        CHECK (session.getPairAutomation (0, volume)[0].value
+               == doctest::Approx (-6.0f).epsilon (0.02f));
+        transport.stopRecording (true);
+        transport.stop (true, false, false);
+
+        // Offline render in progress: refused too.
+        {
+            te::Edit::ScopedRenderStatus render (*session.getEdit(), false);
+            CHECK (session.getEdit()->isRendering());
+            CHECK_FALSE (session.beginPairAutomationOffsetGesture (0, volume, error));
+            CHECK (error.contains ("offline render"));
+            CHECK_FALSE (session.offsetPairAutomation (0, volume, 1.0f, error, false));
+            CHECK (error.contains ("offline render"));
+        }
+        CHECK (session.getPairAutomation (0, volume)[0].value
+               == doctest::Approx (-6.0f).epsilon (0.02f));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeRefusals);
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
 TEST_CASE ("automation: offline render during playback resumes inside an automation pass (P2-1b)")
 {
     AutomationPlayRig rig ("automation-offline-pass");

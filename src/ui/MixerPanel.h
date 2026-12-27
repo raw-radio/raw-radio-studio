@@ -196,6 +196,7 @@ namespace rrs
             join its single undo transaction (no save, no change message, no graph
             rebuild per event), ONE save + notify on mouse-up. */
         bool faderDragTrimsCurve = false;
+        int faderDragPairGroup = -1;           ///< >=0: pair curve trim (linked pair)
         float faderDragBaseDb = 0.0f;          ///< fader value when the drag started
         float faderDragAppliedDeltaDb = 0.0f;  ///< curve offset already applied this drag
         bool faderDragErrorReported = false;   ///< an offset failure was shown this drag
@@ -210,6 +211,8 @@ namespace rrs
         AutomationDragMode automationDragMode = AutomationDragMode::none;
         Session::AutomationScope automationDragScope = Session::AutomationScope::track;
         int automationDragTrack = -1;
+        bool automationDragIsPair = false;     ///< offset gesture targets the pair curve
+        int automationDragPairGroup = -1;
         Session::AutomationParameter automationDragParam = Session::AutomationParameter::Volume;
         float automationDragAnchorDb = 0.0f;       ///< fader write: click dB anchor
         juce::Point<int> automationDragAnchor;     ///< press point (offset delta / pan)
@@ -228,6 +231,8 @@ namespace rrs
         PendingWheel pendingWheel = PendingWheel::none;
         juce::int64 pendingWheelDeadlineMs = 0;
         bool wheelCurveGesture = false;        ///< legacy track-volume Read trim burst
+        bool wheelPairGesture = false;         ///< FR-MX-4 linked-pair curve trim burst
+        int wheelPairGroup = -1;
         bool wheelWriteGesture = false;        ///< P2-1b write-on-move wheel burst
         Session::AutomationScope wheelWriteScope = Session::AutomationScope::track;
         int wheelWriteTrack = -1;

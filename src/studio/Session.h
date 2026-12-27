@@ -302,6 +302,10 @@ namespace rrs
         /** Link groups of the open concert session (empty otherwise). */
         std::vector<LinkedTrackGroup> getLinkGroups() const;
 
+        /** Index into `getLinkGroups()` of the group that contains `trackIndex`,
+            or -1 when the track is not a linked-pair member. */
+        int getLinkGroupIndexForTrack (int trackIndex) const;
+
         /** Applies one fader value to every member of the group (dB). The caller
             persists (`save()`), mirroring the per-track mixer setters. */
         bool setLinkGroupGainDb (int groupIndex, float db);
@@ -1638,6 +1642,19 @@ namespace rrs
                                   juce::String& error, bool persist = true);
         bool offsetPairAutomation (int groupIndex, AutomationParameter parameter, float delta,
                                    juce::String& error, bool persist = true);
+
+        /** FR-MX-4 / FR-AUT-4: linked-pair Read offset gesture (fader/pan drag of a
+            member while its pair has a curve). `begin` opens the ONE undo
+            transaction "Offset pair <parameter> automation" (refuses no edit, an
+            active write pass, recording a take, an offline render, a bad group or a
+            pair without a curve); `offsetPairAutomation` inside it joins the
+            gesture (no restart/save/notify per move); `end` seals it (one save +
+            change message; an empty drag writes nothing). The pair curve is still
+            touched only through the pair API. */
+        bool beginPairAutomationOffsetGesture (int groupIndex, AutomationParameter parameter,
+                                               juce::String& error);
+        bool endPairAutomationOffsetGesture();
+
         std::vector<AutomationPoint> getPairAutomation (int groupIndex,
                                                         AutomationParameter parameter) const;
 
@@ -3571,8 +3588,10 @@ namespace rrs
         struct AutomationOffsetGesture
         {
             bool active = false;
+            bool isPair = false;
             AutomationScope scope = AutomationScope::track;
             int trackIndex = -1;
+            int pairGroupIndex = -1;
             AutomationParameter parameter = AutomationParameter::Volume;
             bool changed = false;
         };
@@ -3581,6 +3600,8 @@ namespace rrs
 
         bool isOffsetGestureActiveFor (AutomationScope scope, int trackIndex,
                                        AutomationParameter parameter) const noexcept;
+        bool isPairOffsetGestureActiveFor (int groupIndex,
+                                           AutomationParameter parameter) const noexcept;
 
         /** P2-1b/P2-2b: the open automation write pass (FR-AUT-4/5). One pass = one
             undo transaction ("Automation pass"); `autoPunchIn` = opened at play start

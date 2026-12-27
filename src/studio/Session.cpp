@@ -13158,13 +13158,18 @@ namespace rrs
         }
     }
 
+    int Session::getLinkGroupIndexForTrack (int trackIndex) const
+    {
+        for (int i = 0; i < (int) linkGroups.size(); ++i)
+            if (linkGroups[(size_t) i].trackIndices.contains (trackIndex))
+                return i;
+
+        return -1;
+    }
+
     bool Session::isTrackInLinkGroup (int trackIndex) const
     {
-        for (auto& group : linkGroups)
-            if (group.trackIndices.contains (trackIndex))
-                return true;
-
-        return false;
+        return getLinkGroupIndexForTrack (trackIndex) >= 0;
     }
 
     bool Session::setTrackAutomation (int trackIndex, AutomationParameter parameter,
@@ -13688,6 +13693,73 @@ namespace rrs
         return true;
     }
 
+    bool Session::isPairOffsetGestureActiveFor (int groupIndex,
+                                                AutomationParameter parameter) const noexcept
+    {
+        return offsetGesture.active && offsetGesture.isPair
+               && offsetGesture.pairGroupIndex == groupIndex
+               && offsetGesture.parameter == parameter;
+    }
+
+    bool Session::beginPairAutomationOffsetGesture (int groupIndex, AutomationParameter parameter,
+                                                    juce::String& error)
+    {
+        if (rejectAbMeasurementMutation ("modify the session", &error))
+            return false;
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (isRecording())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded while a take is rolling.");
+
+        if (edit->isRendering())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded during an offline render.");
+
+        if (automationPass.active)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is active; finish it first.");
+
+        std::vector<PairAutomationTarget> targets;
+        int memberCount = 0;
+        const auto resolveError = resolvePairAutomationTargets (*this, groupIndex, parameter,
+                                                                targets, memberCount);
+
+        if (resolveError.isNotEmpty())
+            return setAutomationError (error, lastError, resolveError);
+
+        if (getPairAutomation (groupIndex, parameter).empty())
+            return setAutomationError (error, lastError, "This linked pair has no "
+                                                            + automationParameterLabel (parameter)
+                                                            + " automation to trim.");
+
+        if (offsetGesture.active)
+            endAutomationOffsetGesture();
+
+        offsetGesture = {};
+        offsetGesture.active = true;
+        offsetGesture.isPair = true;
+        offsetGesture.pairGroupIndex = groupIndex;
+        offsetGesture.parameter = parameter;
+
+        edit->getUndoManager().beginNewTransaction (
+            automationTransactionName ("Pair", parameter, "Offset"));
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::endPairAutomationOffsetGesture()
+    {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
+        if (! offsetGesture.active || ! offsetGesture.isPair)
+            return false;
+        return endAutomationOffsetGesture();
+    }
+
     bool Session::offsetPairAutomation (int groupIndex, AutomationParameter parameter,
                                         float delta, juce::String& error, bool persist)
     {
@@ -13697,6 +13769,14 @@ namespace rrs
 
         if (edit == nullptr)
             return setAutomationError (error, lastError, "No open session.");
+
+        if (isRecording())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded while a take is rolling.");
+
+        if (edit->isRendering())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded during an offline render.");
 
         if (! std::isfinite (delta))
             return setAutomationError (error, lastError, "The offset is not a finite number.");
@@ -13740,14 +13820,26 @@ namespace rrs
         }
 
         auto* um = &edit->getUndoManager();
-        um->beginNewTransaction (automationTransactionName ("Pair", parameter, "Offset"));
+        const auto inGesture = isPairOffsetGestureActiveFor (groupIndex, parameter);
+
+        if (! inGesture)
+            um->beginNewTransaction (automationTransactionName ("Pair", parameter, "Offset"));
 
         for (auto& target : targets)
-        {
             writeAutomationCurve (*target.parameter, parameter, shifted, target.memberIndex,
                                   memberCount, parameter == AutomationParameter::Pan, um);
-            target.parameter->updateToFollowCurve (edit->getTransport().getPosition());
+
+        if (inGesture)
+        {
+            // A mouse-move inside the drag: no restart/save/notify per move;
+            // `endPairAutomationOffsetGesture` seals the ONE transaction.
+            offsetGesture.changed = true;
+            lastError.clear();
+            return true;
         }
+
+        for (auto& target : targets)
+            target.parameter->updateToFollowCurve (edit->getTransport().getPosition());
 
         edit->restartPlayback();
 
