@@ -26,6 +26,21 @@ git submodule update --init
 `shallow = true` is set for all of them in `.gitmodules`, so the checkout is
 shallow at the pinned commit.
 
+## Vendored LAME 3.100 (MP3 export)
+
+| Component | Vendored path | Upstream | Version | License |
+|-----------|---------------|----------|---------|---------|
+| **LAME** | `third_party/lame/` | <https://lame.sourceforge.io/> | 3.100 | LGPL-2.0-or-later (`gain_analysis.c/.h`: LGPL-2.1-or-later) |
+
+Vendored files: `libmp3lame/*.c`, `libmp3lame/*.h`, `include/lame.h`, a portable
+`config.h`, `COPYING`, `LICENSE`, `README.md`. Not vendored (deliberately):
+`mpglib/` (GPL decoder), `frontend/`, `i386/`, `vector/*.c`; `HAVE_MPGLIB` is
+not defined (`mpglib_interface.c` compiles to an empty object). Built as the
+separate shared library target `raw_radio_lame` (SONAME 0) and linked
+dynamically by the app and test binaries; see `docs/REBUILD_WITH_LAME.md`.
+License texts: `LICENSES/LAME-LGPL-2.0.txt`, `LICENSES/LGPL-2.1.txt`,
+`LICENSES/LAME-LICENSE-NOTE.txt`.
+
 ## OQ-2 — Time-stretch library licence verdict
 
 **Status: RESOLVED — Signalsmith Stretch (MIT) selected; SoundTouch not needed.**

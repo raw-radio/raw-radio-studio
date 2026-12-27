@@ -68,6 +68,28 @@ Pinned source dependencies (git submodules — exact commits; see DEPENDENCIES.m
     `LICENSES/SignalsmithStretch-dsp.txt` (bundled DSP). Chosen over SoundTouch
     (LGPL-2.1) to avoid any dynamic-linking / relink obligation.
 
+Vendored (encoder) dependency — separate shared library, linked dynamically:
+
+  | Component | Vendored source                           | Version | License (SPDX)             | Role                       |
+  |-----------|-------------------------------------------|---------|----------------------------|----------------------------|
+  | LAME      | `third_party/lame/` (libmp3lame/ + lame.h) | 3.100   | LGPL-2.0-or-later (gain_analysis: LGPL-2.1-or-later) | MP3 320 kbps CBR export |
+
+  * LAME 3.100 — https://lame.sourceforge.io/
+    License: GNU Library General Public License (LGPL) version 2.0 or later,
+    as shipped in `third_party/lame/COPYING` (`LICENSES/LAME-LGPL-2.0.txt`);
+    `libmp3lame/gain_analysis.c` and `gain_analysis.h` are LGPL-2.1-or-later
+    (`LICENSES/LGPL-2.1.txt`); the upstream Q&A note is
+    `LICENSES/LAME-LICENSE-NOTE.txt`. Only the encoder sources are vendored
+    (`libmp3lame/`, `include/lame.h`, portable `config.h`) — no mpglib/ decoder
+    (GPL), no frontend/, no i386/, no vector/*.c; `HAVE_MPGLIB` is not defined.
+    LAME is built as its own shared library (`libmp3lame.0.dylib` in the macOS
+    bundle's Contents/Frameworks; `libmp3lame.so.0` in a private Linux package
+    directory) and linked DYNAMICALLY by the application and test binaries —
+    never statically or through binary-data embedding. This satisfies the LGPL
+    relink obligation: the library can be replaced in the installed artifact
+    (procedure: `docs/REBUILD_WITH_LAME.md`, shipped with every artifact).
+    Source: vendored under `third_party/lame/` plus `docs/REBUILD_WITH_LAME.md`.
+
 Vendored (test-only) dependencies:
 
   | Component | Pinned revision (by content)                         | Version | License (SPDX) | Role                     |
