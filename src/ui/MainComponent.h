@@ -88,6 +88,7 @@ namespace rrs
         void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
         bool keyPressed (const juce::KeyPress&) override;
         bool keyStateChanged (bool isKeyDown) override;
+        void modifierKeysChanged (const juce::ModifierKeys& modifiers) override;
 
         /** Hover cursor feedback over the arrangement: resize cursors on a clip's
             trim edges and corner-resize cursors on its fade handles, so the
@@ -386,6 +387,13 @@ namespace rrs
         autolane::HeaderMetrics automationHeaderMetrics (const AutomationLaneCache& lane) const;
         autolane::HeaderLayout automationHeaderLayout (const AutomationLaneCache& lane) const;
         bool automationLaneHitTest (juce::Point<int> p, bool& master) const;
+        /** Selected point index for the given lane, or -1. */
+        int automationSelectedPointForLane (bool master) const noexcept;
+        /** Shared curve-band hit-test (point -> Bezier handle -> empty) for the
+            lane at `position` (hover, mouse-down, double-click, cursor, tooltip). */
+        autolane::CurveBandHit automationCurveHitAt (const AutomationLaneCache& lane,
+                                                     bool master,
+                                                     juce::Point<int> position) const;
         AutomationLaneCache& automationLaneForMouse (bool master);
         const AutomationLaneCache& automationLaneForMouse (bool master) const;
         void handleAutomationLaneMouseDown (bool master, const juce::MouseEvent&);
@@ -967,7 +975,12 @@ namespace rrs
         bool automationHoverReadout = false;
         juce::String automationHoverReadoutText;
         int automationHoverReadoutWidth = 0;
-        juce::Point<int> automationHoverReadoutAnchor;
+        juce::Rectangle<int> automationHoverReadoutRect;
+        bool automationHoverReadoutHasKey = false;
+        double automationHoverReadoutTime = 0.0;
+        float automationHoverReadoutValue = 0.0f;
+        juce::Point<int> automationHoverLastPosition;
+        bool automationHoverHasLastPosition = false;
 
         /** JIT: the take-frozen timeline window (see `ui/TimelineWindowTracker.h`) and
             the ONE value this frame draws and hits with. */

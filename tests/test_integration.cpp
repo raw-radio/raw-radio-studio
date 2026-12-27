@@ -34432,6 +34432,67 @@ TEST_CASE ("automation: linked pair Read offset gesture trims the pair curve in 
         CHECK (session.getUndoDescription() == undoEmpty);
     }
 
+    // --- M1 review: in-place point updates from the gesture base (no clear/add) ----
+    {
+        REQUIRE (session.setPairAutomation (0, volume,
+                                            { { 0.0, -6.0f, 0.0f }, { 1.0, -3.0f, 0.0f } },
+                                            error));
+        auto& um = session.getEdit()->getUndoManager();
+
+        REQUIRE (session.beginPairAutomationOffsetGesture (0, volume, error));
+        for (int move = 0; move < 6; ++move)
+            REQUIRE (session.offsetPairAutomation (0, volume, 0.1f, error, false));
+
+        // Sanity: bounded by one in-place point change per point per member per
+        // move (the clear + re-add path added far more actions); result = base+0.6.
+        const int actionsAfterMoves = um.getNumActionsInCurrentTransaction();
+        CHECK (actionsAfterMoves > 0);
+        CHECK (actionsAfterMoves <= 6 * 2 * 2);
+
+        const auto shiftedVol = session.getPairAutomation (0, volume);
+        REQUIRE (shiftedVol.size() == 2);
+        CHECK (shiftedVol[0].value == doctest::Approx (-5.4f).epsilon (0.02f));
+        CHECK (shiftedVol[1].value == doctest::Approx (-2.4f).epsilon (0.02f));
+
+        REQUIRE (session.endPairAutomationOffsetGesture());
+        CHECK (session.getUndoDescription() == "Offset pair volume automation");
+        REQUIRE (session.undo());
+        CHECK (session.getPairAutomation (0, volume)[0].value
+               == doctest::Approx (-6.0f).epsilon (0.02f));
+        CHECK (session.getPairAutomation (0, volume)[1].value
+               == doctest::Approx (-3.0f).epsilon (0.02f));
+
+        // Clamped: once every point is at +6 dB further moves add NO actions; and
+        // the delta is computed from the gesture base, so coming back to 0 offset
+        // returns to the exact base (no clamp drift).
+        REQUIRE (session.beginPairAutomationOffsetGesture (0, volume, error));
+        REQUIRE (session.offsetPairAutomation (0, volume, 20.0f, error, false));
+        const int actionsAtClamp = um.getNumActionsInCurrentTransaction();
+        CHECK (actionsAtClamp <= 2 * 2);
+
+        for (int move = 0; move < 5; ++move)
+            REQUIRE (session.offsetPairAutomation (0, volume, 20.0f, error, false));
+
+        CHECK (um.getNumActionsInCurrentTransaction() == actionsAtClamp);
+        // The Session curve range is the legacy recipe range (-60..+12 dB);
+        // the LANE clamps edits to +6 dB, the Session API clamps to +12 dB.
+        CHECK (session.getPairAutomation (0, volume)[0].value
+               == doctest::Approx (12.0f).epsilon (0.02f));
+        CHECK (session.getPairAutomation (0, volume)[1].value
+               == doctest::Approx (12.0f).epsilon (0.02f));
+
+        REQUIRE (session.offsetPairAutomation (0, volume, -120.0f, error, false));
+        CHECK (session.getPairAutomation (0, volume)[0].value
+               == doctest::Approx (-6.0f).epsilon (0.02f));
+        CHECK (session.getPairAutomation (0, volume)[1].value
+               == doctest::Approx (-3.0f).epsilon (0.02f));
+        REQUIRE (session.endPairAutomationOffsetGesture());
+        REQUIRE (session.undo());   // back to the +6 dB clamped state is not needed;
+        CHECK (session.getPairAutomation (0, volume)[0].value
+               == doctest::Approx (-6.0f).epsilon (0.02f));
+        REQUIRE (session.redo());
+    }
+
     // --- Pan: the shift lives in pair space (clamped members re-expand) -----------
     {
         const auto savesBefore = session.getSaveInvocationCountForTest();

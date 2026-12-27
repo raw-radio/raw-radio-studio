@@ -17066,6 +17066,48 @@ TEST_CASE ("automation lane: curve band hit-test returns the selected Bézier ha
     const auto dragged = autolane::curveForHandleDrag (axis, points, 0, 0.0f, 10.0, band);
     CHECK (dragged < 0.0f);
     CHECK (std::abs (dragged) <= 1.0f);
+
+    // M-review: pure mouse-down decision with the selection BEFORE the click —
+    // handle hit -> dragHandle (the bug was clearing the selection first), point
+    // wins over the handle, nothing selected / empty band -> clearSelection.
+    {
+        auto decision = autolane::decideCurveBandMouseDown (points, axis, 0, handleMouse,
+                                                            window, area, band);
+        CHECK (decision.action == autolane::CurveBandMouseDownAction::dragHandle);
+        CHECK (decision.pointIndex == 0);
+
+        decision = autolane::decideCurveBandMouseDown (points, axis, 0, pointMouse, window,
+                                                       area, band);
+        CHECK (decision.action == autolane::CurveBandMouseDownAction::dragPoint);
+        CHECK (decision.pointIndex == 0);
+
+        decision = autolane::decideCurveBandMouseDown (points, axis, -1, handleMouse, window,
+                                                       area, band);
+        CHECK (decision.action == autolane::CurveBandMouseDownAction::clearSelection);
+
+        decision = autolane::decideCurveBandMouseDown (points, axis, 0,
+                                                       { (int) band.getX() + 2,
+                                                         (int) band.getY() + 2 },
+                                                       window, area, band);
+        CHECK (decision.action == autolane::CurveBandMouseDownAction::clearSelection);
+    }
+
+    // Hover-readout tooltip stays inside the band even when the text is wider.
+    {
+        const auto normal = autolane::tooltipRectInBand (band, { band.getCentreX(),
+                                                                 band.getCentreY() }, 120);
+        CHECK (normal.getX() >= band.getX() + 2);
+        CHECK (normal.getRight() <= band.getRight() - 2);
+        CHECK (normal.getY() >= band.getY() + 2);
+        CHECK (normal.getBottom() <= band.getBottom() - 2);
+
+        const auto wide = autolane::tooltipRectInBand (band, { band.getCentreX(),
+                                                               band.getCentreY() },
+                                                       band.getWidth() + 100);
+        CHECK (wide.getWidth() == juce::jmax (1, band.getWidth() - 4));
+        CHECK (wide.getX() == band.getX() + 2);
+        CHECK (wide.getRight() <= band.getRight() - 2);
+    }
 }
 
 // P2-2d: plugin-parameter lane model — persist codec, normalized axis, lane target

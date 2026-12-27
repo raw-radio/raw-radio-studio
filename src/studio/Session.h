@@ -1648,9 +1648,12 @@ namespace rrs
             transaction "Offset pair <parameter> automation" (refuses no edit, an
             active write pass, recording a take, an offline render, a bad group or a
             pair without a curve); `offsetPairAutomation` inside it joins the
-            gesture (no restart/save/notify per move); `end` seals it (one save +
-            change message; an empty drag writes nothing). The pair curve is still
-            touched only through the pair API. */
+            gesture (in-place point value changes from the gesture's base curve,
+            no restart/save/notify per move); `end` seals it (one save + change
+            message; an empty drag writes nothing). The pair curve is still touched
+            only through the pair API. Note: these recording/render guards are on
+            the new pair API only; the legacy track/master offset paths stay as
+            they were. */
         bool beginPairAutomationOffsetGesture (int groupIndex, AutomationParameter parameter,
                                                juce::String& error);
         bool endPairAutomationOffsetGesture();
@@ -3594,6 +3597,11 @@ namespace rrs
             int pairGroupIndex = -1;
             AutomationParameter parameter = AutomationParameter::Volume;
             bool changed = false;
+            /** Pair gesture base (M1): canonical pair curve at begin and the total
+                requested delta (sum of incremental moves). Every move computes the
+                point values from this base so clamping at the edges never drifts. */
+            std::vector<AutomationPoint> pairBasePoints;
+            float pairRequestedDelta = 0.0f;
         };
 
         AutomationOffsetGesture offsetGesture;
