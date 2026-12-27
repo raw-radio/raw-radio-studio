@@ -187,8 +187,12 @@ require `--export-session` or `--export-regions` — without one the CLI exits w
 
 For a whole-session export, press **Export WAV** instead (no selection needed).
 
+**MP3 companion:** next to the WAV (and `report.json`) an MP3 320 kbps CBR is written by default
+(`<name>.mp3`); turn it off in `Export settings...` or with `--no-mp3` (§21). Its progress stage
+is **Encoding MP3...**.
+
 **Progress and Cancel:** a single session export and a region export show a modal progress dialog
-(stages **Rendering WAV...** → **Measuring loudness and true peak...**) with a **Cancel** button;
+(stages **Rendering WAV...** → **Measuring loudness and true peak...** → **Encoding MP3...**) with a **Cancel** button;
 cancelling removes the temporary files, leaves the old file/report untouched and stops a region
 batch. A cancel that arrives after the files were already written finishes as success; a real
 failure is reported as an error, not as a cancel. File and report region/scene labels are
@@ -597,8 +601,11 @@ The concert is recorded and imported **in `concert-master`**; the studio only mi
    with a true-peak ceiling (**−1.0 dBTP**); targets are per-session (`Mastering settings`
    dialog, §19). A/B against the finished `cm` reference master (measured −13.6 LUFS / −1.9
    dBTP on the reference session, §18).
-7. **Deliver.** The studio produces **24-bit WAV at 48 kHz**: session, region, selected-track
-   stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the `cm`/ffmpeg CLI.
+7. **Deliver.** The studio produces **24-bit WAV at 48 kHz** (the canon): session, region,
+   selected-track stems. Since 0.1.7 a mix render (session/region) also writes a verified
+   **320 kbps CBR MP3 with ID3v2.3** next to the WAV **by default** (toggle in `Export settings...`,
+   `--no-mp3`; §21); stems and multitrack stay WAV only. Checksums, packaging and distribution
+   remain **outside** the studio (`cm`/ffmpeg CLI).
 
 > **Stereo spread / width (Haas / doubler / widener) — planned, backlog P5 (owner decision
 > 2026-12-19).** A **universal** tool for **any** source (a single track/instrument, a group/bus, a
@@ -1634,6 +1641,80 @@ embedded in the studio; the 5 acceptance cases A1–A5 are in `mentor/acceptance
 
 ---
 
+## 21. MP3 export (LAME 3.100, ID3v2.3, delivered in code `fe4632f` — 0.1.7)
+
+> Not included in the installed 0.1.6 build; manual acceptance — [`MANUAL_TEST_MP3.md`](MANUAL_TEST_MP3.md)
+> (pending with the owner). Requirements — `STUDIO_SPEC.md` §3.13.1 **FR-MM-13**, **FR-MST-7/8**,
+> **NG11**, **NFR-L-6**; decision **D35**, ADR 0007; licences — [`REBUILD_WITH_LAME.md`](REBUILD_WITH_LAME.md).
+
+**What it is:** every **mix export** (GUI: `Export mix` in `Markup`, `Export WAV`, `Export region`;
+CLI: `--export-session`, `--export-regions`) writes a **320 kbps CBR MP3** with **ID3v2.3** tags
+next to the 24-bit WAV. The WAV remains the reference; the MP3 is encoded from the same **mastered**
+signal (after the master chain and the R6 mastering stage: `normaliseByLUFS` / `limitTruePeak`;
+the monitor limiter is not in the render). **Stems, multitrack and the A/B measurement** never
+write MP3 — WAV only.
+
+**MP3 is on by default.** Turn it off in `Export settings...` or with `--no-mp3`. A session without
+the `rrsExportSettings` property reads `mp3Enabled=true`.
+
+**Dialog `Export settings...`** (`Markup` menu, next to `Mastering settings...`; modal 440×384;
+`Esc` = Cancel, `Enter` = OK; greyed while busy/no Edit):
+- toggle **`Also write MP3 (320 kbps) with mix exports`** (default **ON**);
+- tag fields: **Title** (whole-session mixes only — regions use the region label), **Artist**,
+  **Album artist**, **Album**, **Genre**, **Year** (4 digits, e.g. `2026`), **Comment**;
+- `Reset to defaults` | `Cancel` | `OK`; empty fields are skipped when writing tags;
+- validation: ≤ 255 characters, no control characters, year is 4 digits; errors stay in the dialog,
+  the session/undo are untouched;
+- `OK` → one undo transaction `Export settings` + session save, status `Export settings saved`;
+  stored in `.tracktionedit` (root property `rrsExportSettings`), survives save/open, never in
+  recipe/scenes/`notes.json`.
+
+**CLI** (precedence **CLI > session > default(true)**; flags are not written to the session):
+- `--mp3` force on, `--no-mp3` force off (both → exit 2);
+- `--mp3-tags '<json>'` overrides tags for one render: object with `title`, `artist`,
+  `albumArtist`, `album`, `genre`, `year`, `comment` (strings only; unknown keys/non-object →
+  exit 2 before render). Needs `--export-session` or `--export-regions`; refused with `--verify`;
+  **`title` with `--export-regions` → exit 2** (a region's title is its label);
+- any of the three with `--verify` → exit 2.
+
+**File names:** session `<name>.wav` + `<name>.report.json` + `<name>.mp3`; regions
+`<NN>_<label>.wav/.report.json/.mp3` (NFC label, shared collision pool; a `--export-regions` batch
+writes `TRCK NN/Total`). Existing files are replaced atomically as a trio; on a codec/verify
+failure the old files stay, temps are removed; Cancel removes temps.
+
+**Tags (ID3v2.3, own writer/reader, fixed allowlist/order):** `TIT2`, `TPE1`, `TPE2`, `TALB`,
+`TRCK`, `TYER`, `TCON`, `COMM`. ASCII → Latin-1 (encoding 0), non-ASCII → UTF-16LE with BOM
+(encoding 1). Empty fields skipped; no padding, `TSSE` or timestamps. Tag header is synchsafe,
+**frame sizes are plain uint32 BE (v2.3)**. No covers, no disc number. Title: region → NFC label
+(empty → WAV stem), whole session → tag title or WAV stem; `TRCK`: `1/1` for a session,
+`NN/Total` for regions.
+
+**Format and verification (fail-closed):** 320 kbps CBR, joint stereo (mono source → mono),
+quality 2, no Xing/Info header. Rate follows the WAV at 32/44.1/48 kHz; >48 kHz → 48 kHz; <32 kHz
+refused. After encoding the file is **decoded** and checked: every frame is MPEG-1 Layer III CBR
+320 at the same rate, duration within «WAV + 1..2 frames» (LAME delay 576 + padding), the tag
+reads back identically. Any codec/decode/verify failure → the MP3 is **not installed** (error is
+shown; WAV/report are unaffected).
+
+**Report `<name>.report.json`:** with an MP3 the optional block is
+`mp3 { file, bitrateKbps: 320, cbr: true, sampleRate, channels, tagVersion: "ID3v2.3",
+sizeBytes, durationSeconds, measured: { valid, integratedLufs, truePeakDb, samplePeakDb,
+error }, truePeakOverCeilingDb, warning? }`. Without MP3 the report has no `mp3` key and is
+byte-compatible with the old format.
+
+**True peak:** when the ceiling is active (`normaliseByLUFS && limitTruePeak`) and the measured
+MP3 true peak exceeds it, the report carries `warning` + `truePeakOverCeilingDb` — a **warning,
+not an error** (the WAV is the reference).
+
+**Invalid tags in the GUI:** if the session's saved tags cannot be used, the MP3 is skipped with a
+status warning `MP3 skipped: invalid export tags: ...` — never a silent drop.
+
+**Known limits:** MP3 duration = WAV + 1..2 MPEG frames (≈24..48 ms at 48 kHz); a TP warning is
+not repaired; stems/multitrack are WAV only; checksums/packaging/upload stay outside the studio
+(NG11); the AppImage needs a rebuild before the release.
+
+---
+
 ## Where things live
 
 | Thing | Location |
@@ -1646,7 +1727,7 @@ embedded in the studio; the 5 acceptance cases A1–A5 are in `mentor/acceptance
 | Concert recording session (R2-A) | `<destination>/<slug>/` — `record.json`, `journal.jsonl`, `audiofiles/NN_<role>.wav` |
 | concert-master mix project (R1) | `<cm-project>/studio/session.tracktionedit` |
 | Per-region notes, takes, input model (R1/R2b) | `<cm-project|session>/studio/notes.json` |
-| Studio renders (planned) | `<cm-project>/studio/Renders/` |
+| Studio renders (WAV + `report.json` + MP3 companion since 0.1.7) | `<cm-project>/studio/Renders/` |
 | Mentor context (R7, export) | `<session-dir>/studio/mentor/context.json` |
 | Mentor files (opencode skill/agent, tracked) | `mentor/opencode/` (local copy — `.opencode/`, gitignored) |
 | App settings (including window geometry `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight`, `ui.markupWindowX`/`ui.markupWindowY`/`ui.markupWindowWidth`/`ui.markupWindowHeight`, `ui.scenesFollowRegions` and `ui.language`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |

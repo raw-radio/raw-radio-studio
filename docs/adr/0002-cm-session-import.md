@@ -72,7 +72,8 @@ artefacts are the archive of the performance, `cm` remains the deterministic ref
 
 - The engineer starts a mix with the concert already cut into songs, no re-marking.
 - The recording root and the cm project remain byte-identical artefacts; `cm` can still render its
-  reference master and deliver MP3s from the same tree.
+  reference master and deliver from the same tree (the studio's own MP3 companion, FR-MST-8 / D35,
+  is written next to the studio render — ADR 0007 — and does not change this contract).
 - The contract is debuggable with `cat`, `jq` and a diff — no protocol to version.
 
 **Negative / accepted**

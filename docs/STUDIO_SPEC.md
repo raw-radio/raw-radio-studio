@@ -5,8 +5,62 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.45.0
-> **Last updated:** 2026-12-27 (**delivery note: automation lane UX fix (baseline/readout, value
+> **Document version:** 1.46.0
+> **Last updated:** 2026-12-27 (**delivery note: MP3 export in the studio — LAME 3.100 (LGPL,
+> shared lib), ID3v2.3, verified 320 kbps CBR companion for mix renders; NG11 rewritten, FR-MM-13
+> and FR-MST-7 revised, new FR-MST-8 and D35, NFR-L-6**): merge **`fe4632f`** (`merge: MP3 export
+> in the studio — LAME 3.100 (LGPL, shared lib), ID3v2.3, verified 320 kbps companion for mix
+> renders`; branch `feat/mp3-export` from `a9415cd`: `25f56aa` (build: vendor LAME + licences +
+> packaging + REBUILD guide) + `f13d01a` (feat: ID3v2.3, `LameEncoder`, `Mp3Export`,
+> `ExportSettings`) + `ac9902d` (feat: `RegionExport`/CLI/GUI) + `ef4bff4` (review fix); **90
+> files, +33122/−118**). **(1) LAME 3.100 vendored** in `third_party/lame/` (LGPL-2.0-or-later;
+> encoder only — `libmp3lame/`, `include/lame.h`, portable `config.h`; `mpglib/`/`frontend/`/
+> `i386/`/`vector/*.c` excluded, `HAVE_MPGLIB` undefined) as a separate shared library target
+> `raw_radio_lame` (`libmp3lame.0.dylib` in `.app/Contents/Frameworks` with `@rpath`; `.deb`
+> `/usr/lib/raw-radio-studio/libmp3lame.so.0`; AppImage `usr/lib/`), guard
+> `scripts/check-lame-bundle.sh` in make-dmg/deb/appimage; licence texts `LICENSES/LAME-LGPL-2.0.txt`,
+> `LICENSES/LGPL-2.1.txt` (`gain_analysis`), `LICENSES/LAME-LICENSE-NOTE.txt`; `NOTICE`,
+> `DEPENDENCIES.md`, `docs/REBUILD_WITH_LAME.md`; About EN/RU line; lawyer verdict GO with
+> conditions — all conditions closed. **(2) ID3v2.3** writer/reader (`Id3Tags`): allowlist
+> `TIT2, TPE1, TPE2, TALB, TRCK, TYER, TCON, COMM`, Latin-1 (enc 0) for ASCII, UTF-16LE+BOM (enc 1)
+> otherwise; **tag header synchsafe, frame sizes plain uint32 BE (v2.3)**; no padding/TSSE/time;
+> validation (empty skipped, control chars, ≤255, year 4 digits, track ≤ total). **(3)
+> `LameEncoder`/`Mp3Export`:** 320 kbps CBR (`vbr_off`), joint stereo (mono → mono), quality 2,
+> `bWriteVbrTag=0`, auto-ID3 off; rate follows the WAV for 32/44.1/48 kHz, >48 kHz resampled to
+> 48, <32 kHz refused; encoding from the **mastered temp WAV** (after `masterPlugins[]`/`masterGainDb`,
+> master bus and R6 `normaliseByLUFS`/`limitTruePeak`; monitor limiter not in the render);
+> verification — `juce::MP3AudioFormat` decode, full MPEG-1 Layer III frame scan (CBR 320 / rate /
+> channels), duration window `[WAV, WAV + 2 frames]` + exact LAME formula (576 + endPadding ∈
+> [576,1727] ⇒ excess ∈ [1152,2303]) — and engine-meter measurement for the report; any
+> codec/decode/verify failure → nothing installed. **(4) `ExportSettings` + `Session`:** root
+> property `rrsExportSettings` `{mp3Enabled, tags{title,artist,albumArtist,album,genre,year,comment}}`
+> in `.tracktionedit`; **missing property → `mp3Enabled=true`** (MP3 on by default for mix
+> renders — owner decision); one undo `Export settings` + save; not in recipe/scenes/notes; tags
+> validated only when enabled. **(5) Report/names:** optional `mp3 {file, bitrateKbps:320, cbr:true,
+> sampleRate, channels, tagVersion:"ID3v2.3", sizeBytes, durationSeconds, measured{…},
+> truePeakOverCeilingDb, warning?}`; TP warning only when the ceiling is active
+> (`normaliseByLUFS && limitTruePeak`); WAV-only report byte-compatible; atomic WAV+report+MP3
+> install with rollback; `<name>.wav` + `<name>.mp3`; regions `<NN>_<label>.wav/.mp3` (single GUI
+> region N → `TRCK N/N`). **(6) CLI:** `--mp3`/`--no-mp3`/`--mp3-tags <json>` (`title` forbidden
+> with `--export-regions` → exit 2; not with `--verify`; bad JSON/year → exit 2 before render;
+> conflict → exit 2); precedence CLI > session > default(true); stems/multitrack/`--selftest-midi`
+> and A/B measurement stay WAV only. **(7) GUI:** `Export settings…` dialog (Markup menu; 440×384;
+> toggle `Also write MP3 (320 kbps) with mix exports` default ON + 7 tag fields; Reset/Cancel/OK;
+> validation; disabled while busy/no Edit); `Export mix`/`Export WAV`/`Export region` write
+> WAV+MP3+report; status `Encoding MP3...`; invalid tags → warning `MP3 skipped: invalid export
+> tags: …` (never a silent drop). **Review (`code-reviewer`):** round 1 `changes requested` (B1
+> synchsafe frame size instead of plain v2.3; B2 GUI single region №2+ failed `trackTotal`; M1
+> `--mp3-tags title` ignored with `--export-regions`; minors) → `ef4bff4` → delta **`approve`**
+> (residual minors: USAGE/CHANGELOG — this commit; AppImage rebuild before release). **Gates:**
+> Mac fast-set **3/3** (build 1120 s), dmg smoke OK; `check_ui_ascii.py src --i18n` OK;
+> `add_test=12`; Linux 105 Release full `ctest` **12/12** (529.46 s), unit **322 / 280 794**,
+> integration **500**; ASan full `ctest` **12/12** (637.80 s, 0 ASan/LSan), targeted 6/6+6/6; deb
+> + guard OK; AppImage smoke predates guard wiring (rebuild before release — `devops`). Docs:
+> `USAGE.md`/`USAGE_RU.md` §21, `MANUAL_TEST_MP3.md`, `PLUGIN_SET.md` §6, `EPIC9_GAPS.md` §5.4z13,
+> `HANDOFF_MIX_MASTERING.md` §7.46/§1/§11, `HANDOFF_NEXT_SESSION.md` §0, `docs/README.md`,
+> `adr/0007-mp3-encoding-lame.md`; changelog `[1.46.0]`.
+>
+> **Last updated (previous),** 2026-12-27 (**delivery note: automation lane UX fix (baseline/readout, value
 > snap, Bezier handle drag) and linked-pair fader/pan/wheel automation trim (FR-MX-4 partial);
 > no requirement text amended, no requirement IDs added — FR/NFR unchanged**): merge
 > **`8b836d4`** (`merge: automation lane UX fix (baseline/readout, value snap, Bezier handle
@@ -1278,9 +1332,11 @@ The engineer needs a dependable capture tool, not a beat-making environment.
   (`.tracktionedit` + plugin states + sidecar JSON); sample-identical null-test reproduction across
   plugin versions or CPUs is **not** promised (FR-MM-3). This is a deliberate departure from
   `concert-master`'s strict determinism, which stays there as the reference renderer.
-- **NG11 — No MP3 / ID3 / distribution in-app.** The studio delivers **WAV 24-bit** only. MP3 320
-  with ID3 tags, checksums and any distribution packaging are produced **outside** the application
-  (FR-MM-13).
+- **NG11 — No distribution / upload / checksums / packaging in-app; WAV is the canon, MP3 is a
+  companion.** The studio delivers **24-bit WAV** as the reference and may also write a **320 kbps
+  CBR MP3 with ID3v2.3 tags** next to mix renders (session, region; default on, opt-out; FR-MM-13,
+  FR-MST-8, D35); stems and multitrack export stay **WAV only**. Checksums, packaging, upload and
+  any distribution path are produced **outside** the application (`cm`/ffmpeg, FR-MM-13).
 - **NG12 — No embedded mentor or model.** The step-by-step mixing mentor is an **out-of-app**
   opencode agent + skill that reads project files and reports; no LLM/ML runs inside the
   application (FR-MM-16).
@@ -1530,7 +1586,7 @@ MVP bar.
 
 | Stage | Owner | Notes |
 |-------|-------|-------|
-| Capture (`cm-record`), clip/marker edit, **deterministic reference** mix/master (`cm mix` / `cm master`), delivery packaging (MP3 320 + ID3, checksums) | **concert-master** | **Frozen as the reference.** No new DSP features are added to `cm`; it exists to produce the A/B reference render and the delivery chain. |
+| Capture (`cm-record`), clip/marker edit, **deterministic reference** mix/master (`cm mix` / `cm master`), delivery packaging (checksums, optional external re-encode) | **concert-master** | **Frozen as the reference.** No new DSP features are added to `cm`; it exists to produce the A/B reference render and the delivery chain. The studio writes its own MP3 320 + ID3v2.3 companion for mix renders (FR-MST-8, D35); packaging/checksums/distribution stay here. |
 | Mixing, mastering, region-driven A/B, final WAV delivery | **raw-radio-studio** (this project) | The studio's only mix/master tool. |
 
 #### 3.9.2 concert-master session import (contract)
@@ -1619,7 +1675,7 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-MM-10 | **Mastering render** uses the engine's `Renderer::Parameters`: `shouldNormaliseByLUFS = true`, `normaliseToLevelDb` (default **−13.5**), `limitTruePeak = true`, `truePeakCeilingDb` (default **−1.0 dBTP**); all three overridable per session and per render. | [hard] | **delivered (2026-12-15; per-session targets + UI 2026-12-24, P4-4 `804fac8`)** — `WavExport::Mastering` → `Renderer::Parameters` (`shouldNormaliseByLUFS`, `normaliseToLevelDb` −13.5, `limitTruePeak`, `truePeakCeilingDb` −1.0, `ditheringEnabled`); per-session targets in the Edit property `rrsMasteringTargets` (`MasteringTargets.h`, `getMasteringSettings()`/`setMasteringSettings(settings, error)`, stored targets quantised to 0.1 dB), per-render override via CLI (`--normalise-lufs`, `--true-peak`, `--plain-render`; `--true-peak` enables LUFS normalisation), precedence CLI > session > defaults; `MasteringSettingsDialog` + toolbar button / Markup menu; report `targets.*` = actual render values (EPIC9_GAPS §5.6) |
 | FR-MM-11 | **Reference A/B**: load the finished `cm` master (or any WAV) as a reference track and switch between mix and reference at matched loudness. | [target] | planned M4 |
 | FR-MM-12 | **Export scope** — full session, named region, or **selected tracks only** (stems) via `Renderer::Parameters::tracksToDo`; the export UI shows **progress** (`Handle::getProgress()`) and a working **Cancel** (`Handle::cancel()`). Neither is surfaced today. | [hard] | planned M2 |
-| FR-MM-13 | **Delivery format**: **24-bit WAV at the session rate (48 kHz)** only — session mix, region mix, per-track stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the existing `cm`/ffmpeg CLI; no encoder or distribution path ships in the app (NG11). | [hard] | planned M2 |
+| FR-MM-13 | **Delivery format**: **24-bit WAV at the session rate (48 kHz)** is the canon — session mix, region mix, per-track stems. **Revised 2026-12-27 (owner decision, D35):** a mix render (session or region) may also write a **320 kbps CBR MP3 companion with ID3v2.3** next to the WAV (default on, opt-out via export settings/`--no-mp3`; FR-MST-8); stems and multitrack export stay **WAV only**. Checksums, packaging and distribution stay **outside** the studio (`cm`/ffmpeg; NG11). | [hard] | **delivered in code (2026-12-27, merge `fe4632f`)** — WAV 24/48 + `<name>.report.json` (+ optional `mp3` block) + verified `<name>.mp3` for `Export mix`/`Export WAV`/`Export region`, `--export-session`, `--export-regions`; MP3 on by default (`rrsExportSettings.mp3Enabled=true` when absent); `--mp3`/`--no-mp3`/`--mp3-tags`; GUI `Export settings…`; `Id3Tags`, `LameEncoder`, `Mp3Export` (FR-MST-8); stems/multitrack WAV only; manual acceptance `MANUAL_TEST_MP3.md` pending |
 | FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. | [hard] | **partial (R3, 2026-12-08)** — user zoom/pan/fit and follow are delivered and persisted (`src/ui/TimelineViewState.h`, `zoomToRange` exists); the window is expressed as `originSeconds` + `spanSeconds` rather than pixels-per-second, zoom-to-region is not wired to a UI action; snap/grid (Epic 8 phase 4) — **delivered in code** (`e82514c`: E8-4.2a `TimeGridSnap.h`, E8-4.2b snap chip/grid, E8-4.3 `[-][Fit][+]`; manual `[4]` pending) |
 | FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | **partial (2026-12-24, P4-4/P5-0/P5-1 on-site)** — framework `docs/PLUGIN_SET.md` (goals, admission criteria, verification procedure, install/scan, plugin-free path via `cm`/ffmpeg); **candidates in §4** (research `scout` + **on-site P5-1 2026-12-24** on 105 + macOS scan: x42-dpl v0.7.3 master chain OK, TP ON −0.981 dBTP at −1, state 459/460/455 B, `dpl:mono`, reopen/recipe, `monoSum` delta 0; LSP 1.2.38 `ovs=22` + `boost=0` −1.000 dBTP, state 2183 B; install 1.2.38 instead of apt 1.2.14), **still NOT approved** (pending LV2 editor/GUI, `ffmpeg ebur128`, end-to-end −13.5 LUFS, LSP mac, owner approval); stereo widener/Haas/doubler category — own plugin P5-2 (`raw-radio-studio-stereo`, local repo `543f279`), external candidates not chosen; ADR 0006 Accepted |
 | FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | **partial (2026-12-24, R7-1/R7-2/R7-3 delivered merge `338ca03`)** — v1 = R7 out-of-app: `studio/mentor/context.json` export (schema v1, read-only, `--open-project <dir> --export-context [<file>]`, compile-time guide sha256; `R7-1`), opencode skill + read-only agent in `mentor/opencode/` (`R7-2`), verifier `scripts/check-mentor-context.py` (21 unittests) + 5 acceptance cases prepared (`R7-3`, manual run with a real model pending — `MANUAL_TEST_AGENT.md`); in-app Assistant — separate owner decision (NG12 amendment); `JUCE_USE_CURL=0`; on 105 `qwen2.5vl:7b` lacks tool-calling — owner chooses the model (`EPIC9_GAPS.md` §5.7) |
@@ -1637,7 +1693,9 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
   FR-MM-17) are **separate plugin projects** hosted like third-party plugins and never bundled.
 - **No strict determinism** (FR-MM-3 / NG10) — `concert-master` keeps the frozen reference render;
   the studio's mixes are reproducible "well enough to reopen and continue", not sample-identical.
-- **No MP3 / ID3 / distribution** (FR-MM-13 / NG11).
+- **No distribution / checksums / upload in-app** (FR-MM-13 / NG11) — the studio may write a
+  verified 320 kbps MP3 companion (ID3v2.3) next to a mix render (FR-MST-8, D35); WAV stays the
+  reference, stems/multitrack stay WAV only.
 - **No embedded model** (FR-MM-16 / NG12) and **no plugin bundling** (FR-MM-15 / NFR-L-5).
 - **No external DAW** is part of the workflow (FR-MM-1); the A/B target is the `cm` reference master.
 
@@ -2361,7 +2419,8 @@ curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and th
 ### 3.13 Mastering, delivery and reference A/B (stage R6, planned)
 
 > **Status (2026-12-24): delivered in code — P4-1..P4-4 (FR-MST-1…7) and P4-3a/3b/3c
-> (FR-AB-1…5); manual acceptance open.** The per-requirement delivery columns below are
+> (FR-AB-1…5); manual acceptance open. Added 2026-12-27: FR-MST-8 (MP3 companion, merge
+> `fe4632f`, D35, ADR 0007) — delivered in code; manual acceptance `MANUAL_TEST_MP3.md` pending.** The per-requirement delivery columns below are
 > authoritative; the contract text stays as frozen. **P4 (P4-1..P4-4) fully delivered in code**
 > (P4-4 `804fac8`: per-session mastering targets, dialog, CLI precedence, R6-9 resolved —
 > dither off at 24-bit). Remaining: manual acceptance (`MANUAL_TEST_P4.md`
@@ -2370,13 +2429,16 @@ curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and th
 > ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R6»), implementing **FR-MM-9**,
 > **FR-MM-10**, **FR-MM-11** and the mastering half of **FR-MM-13**; accuracy limits are
 > **NFR-MST-1…2** in [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned).
-> Numbered **FR-MST-1…7** and **FR-AB-1…5**. No existing requirement is renumbered; the cut rule
+> Numbered **FR-MST-1…7** (plus **FR-MST-8** — MP3 companion, added 2026-12-27) and
+> **FR-AB-1…5**. No existing requirement is renumbered; the cut rule
 > still puts R6 first in line if the schedule slips ([§9](#9-roadmap-epics-09)).
 >
 > Requirement → contract map: FR-MM-9 ↔ FR-MST-1, FR-MM-10 ↔ FR-MST-2/3, FR-MM-12 ↔ FR-MX-8/FR-MST-4,
-> FR-MM-11 ↔ FR-AB-1…4, FR-MM-13 ↔ FR-MST-5.
+> FR-MM-11 ↔ FR-AB-1…4, FR-MM-13 ↔ FR-MST-5/7/8. **Status 2026-12-27:** **FR-MST-8** (MP3
+> companion, D35, merge `fe4632f`) **delivered in code** — manual acceptance `MANUAL_TEST_MP3.md`
+> pending; the FR-MST-7 / NG11 wording below is revised accordingly (WAV canon + opt-out MP3).
 
-#### 3.13.1 Loudness metering and the mastering render (FR-MST-1…7)
+#### 3.13.1 Loudness metering and the mastering render (FR-MST-1…8)
 
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
@@ -2386,7 +2448,8 @@ curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and th
 | FR-MST-4 | **Progress and cancel.** The render surfaces `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`, FR-MX-8); cancel takes effect in ≤ 1 s, removes the temporary output and leaves `studio/Renders/` without partial files. The metronome is suppressed for the duration of the render and restored on every exit path (already the delivered `WavExport` behaviour). | [hard] | **delivered (2026-12-23, P4-2; base 2026-12-15, P4-1)** — one render owns the Edit (locks, serialisation), a timed-out region render fails alone, the stems batch reports progress; **P4-1:** measurement + report run on a worker thread (`Handle::getStage()` — `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`), cancel during measuring/rendering removes the temp and leaves the previous destination/report untouched, the metronome is restored on every exit path; **P4-2:** modal progress/Cancel dialog for the single session export (`MainComponent::beginWavExport`: stages `rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel → `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel) and for a region (`MarkerListPanel::exportRegion`); `RegionExport::ExportControl {shouldCancel, onProgress}` cancels the batch and removes temps while leaving the old destination/report; `WavRenderStage.h` decides the post-join cancel race (`failed` wins → real error, `done` → success, else cancelled); `RegionExportOutcomeUi.h` classifies the outcome from the actual result (not the cancel flag); keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`; dialog gated by `getPeer()!=nullptr` (headless); the ≤ 1 s cancel timing is a manual check (`MANUAL_TEST_P4.md` `[4-2]`) (EPIC9_GAPS §5.6) |
 | FR-MST-5 | **Dither — engine only, explicit, recorded.** The delivery target is **24-bit** (`WavExport::bitDepth`), where the quantisation floor is far below the analogue floor, so dithering is **off by default** (`Renderer::Parameters::ditheringEnabled = false`). If it is exposed as an option it is the **engine's** dither (no own noise-shaping code, FR-MM-2), it is **recorded in the report** (the `dither` flag, `on` / `off`) and it never changes silently between two renders of the same settings. *(Owner confirmation of the 24-bit default is an open item — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6.)* | [hard] | **delivered — R6-9 resolved (2026-12-24, owner decision, P4-4 `804fac8`)** — dither is **off at 24-bit**, fixed (no toggle in the dialog, no dither CLI flag in v1); `targets.dither` is reported and always `false`; the dialog shows a static line `Dither: off (24-bit)` |
 | FR-MST-6 | **Render report.** Every mastering render writes a sidecar JSON next to the WAV: measured **integrated LUFS and true peak**, sample peak, duration, the render scope and targets (`shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `ditheringEnabled`), the master chain (plugin names + versions), the studio version and the UTC date, plus — when an A/B was made — the reference's measured values and the deltas (FR-AB-3). The numbers are measured by the same meter the UI shows (FR-MST-1), and must agree with an independent measurement within NFR-MST-1. | [hard] | **partial (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — `<name>.report.json` next to every successful render: `scope`, `region`, `scene`, `measured`, `targets`, `masterChain` (without the monitor-only plugins; **`version`** per entry — external `desc.version`, builtin studio version, fallback `"unknown"`), `studioVersion`, `utcDate`, **`ok`** (additive; `true` on a good measurement), **`selection: { kind: "tracks", trackNumbers }`** only when tracks were selected (P4-2), NFC `region`/`scene` labels (P4-2); **measurement failure is explicit** — the WAV is valid and the report carries `ok:false`, `measured:null`, `measureError:<text>` (never silently skipped); measurement/report run off the message thread and the WAV+report pair is installed transactionally (`installPairAtomically`: preflight, `*.bak-<uuid>` backup, rollback; a crash between the two renames leaves `.bak-*` — known limitation); an **`ab` block is written only when an explicit valid A/B snapshot is passed** (P4-3b: reference measured values and deltas; otherwise the field is absent — never from global state); P4-1 follow-ups m2/m4/m6 closed in P4-2 (crash documented in `RenderReport.h`) (EPIC9_GAPS §5.6) |
-| FR-MST-7 | **Delivery is WAV only** (contract for FR-MM-13 / NG11). The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/` and nothing else. **MP3 320 + ID3, checksums and any packaging stay outside** the application, in the existing `cm`/ffmpeg CLI; no encoder, no ID3 writer, no upload path ships here. | [hard] | **delivered (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23)** — 24-bit WAV at the session rate into `studio/Renders/`, nothing else; the exporter creates the folder; MP3/ID3 stay outside; the WAV replaces the destination atomically only after the report is ready, and a measurement error still delivers the valid WAV with an `ok:false` report; CLI: `--normalise-lufs`/`--true-peak`/`--plain-render` require `--export-session` or `--export-regions` (exit 2 otherwise, checked before `--version`/`--measure`/`--list-plugins`/selftests); `--plain-render` + mastering flags conflict kept (P4-2); `--true-peak` enables LUFS normalisation, precedence CLI > session > defaults, report `targets.*` = actual render values, `dither` always false (P4-4 `804fac8`) |
+| FR-MST-7 | **Delivery is WAV canon (+ optional MP3 companion).** The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/`; **revised 2026-12-27 (D35, ADR 0007):** a mix render (session or region) also writes a verified **320 kbps CBR MP3 with ID3v2.3** next to the WAV by default (opt-out via export settings / `--no-mp3`, FR-MST-8); **stems and multitrack stay WAV only**; **checksums, packaging and any distribution stay outside** the application (`cm`/ffmpeg, NG11); no upload path ships here. | [hard] | **delivered (2026-12-15), extended by P4-1 (2026-12-23) and P4-2 (2026-12-23); revised by MP3 export (2026-12-27, merge `fe4632f`)** — 24-bit WAV at the session rate into `studio/Renders/`; the exporter creates the folder; the WAV+report pair replaces the destination atomically only after the report is ready, and a measurement error still delivers the valid WAV with an `ok:false` report; MP3 companion + atomic WAV+report+MP3 install with rollback — FR-MST-8; CLI: `--normalise-lufs`/`--true-peak`/`--plain-render` require `--export-session` or `--export-regions` (exit 2 otherwise, checked before `--version`/`--measure`/`--list-plugins`/selftests); `--plain-render` + mastering flags conflict kept (P4-2); `--true-peak` enables LUFS normalisation, precedence CLI > session > defaults, report `targets.*` = actual render values, `dither` always false (P4-4 `804fac8`) |
+| FR-MST-8 | **MP3 companion of a mix render** (contract for D35 / ADR 0007). A mix render (whole session or region; GUI `Export mix`/`Export WAV`/`Export region`, CLI `--export-session`/`--export-regions`) writes a **320 kbps CBR MP3** next to the WAV, encoded from the **mastered** signal (after the master chain and the R6 LUFS/true-peak stage; the monitor limiter is never in the render), with a deterministic **ID3v2.3** tag. **Default on**; opt-out via session setting (`Export settings…`, `rrsExportSettings.mp3Enabled`) or `--no-mp3`; CLI precedence `--mp3`/`--no-mp3`/`--mp3-tags <json>` > session > default. **Encoder:** vendored **LAME 3.100** (LGPL-2.0-or-later, encoder only) as a **separate shared library** dynamically linked (NFR-L-6, ADR 0007) — no JUCE-stub/external LAME, no static linking. **Tags:** `TIT2, TPE1, TPE2, TALB, TRCK, TYER, TCON, COMM` (allowlist, fixed order; Latin-1 for ASCII, UTF-16LE+BOM otherwise; empty skipped; ≤255 chars, no control chars, year 4 digits, track ≤ total); title for a region = NFC label, whole session = tag title or WAV stem, track `NN/Total` / `1/1`; `--mp3-tags title` is refused with `--export-regions` (exit 2). **Rate:** follows the WAV at 32/44.1/48 kHz, >48 kHz resampled to 48, <32 kHz refused. **Verification (fail-closed):** the written file is decoded (`juce::MP3AudioFormat`), every frame must be MPEG-1 Layer III CBR 320 at the same rate, duration within the LAME formula (excess 1..2 frames), the tag must parse back — otherwise **no artifact is installed** (WAV+report keep their atomic transaction with the MP3 as the third file, rollback on failure). **Report:** optional `mp3` block (`file`, `bitrateKbps:320`, `cbr:true`, `sampleRate`, `channels`, `tagVersion:"ID3v2.3"`, `sizeBytes`, `durationSeconds`, `measured{…}`, `truePeakOverCeilingDb`, `warning?`); WAV-only report stays byte-compatible. **True-peak warning** (not an error): when the ceiling is active (`normaliseByLUFS && limitTruePeak`) and the measured MP3 TP exceeds it, the report carries `warning` + `truePeakOverCeilingDb` — the WAV stays the reference. **Stems, multitrack and A/B measurement stay WAV only.** | [hard] | **delivered in code (2026-12-27, merge `fe4632f`)** — `third_party/lame` + `raw_radio_lame` shared lib (dmg/deb/AppImage, guard `scripts/check-lame-bundle.sh`), `LICENSES/LAME-LGPL-2.0.txt` + `LGPL-2.1.txt` + `LAME-LICENSE-NOTE.txt`, `NOTICE`, `DEPENDENCIES.md`, `docs/REBUILD_WITH_LAME.md`; `src/studio/Id3Tags.{h,cpp}`, `LameEncoder.{h,cpp}`, `Mp3Export.{h,cpp}`, `ExportSettings.{h,cpp}`, `Session` (`rrsExportSettings`, one undo `Export settings`), `WavExport`, `RegionExport`, `RenderReport` (`mp3` block), `main.cpp` CLI, `ExportSettingsDialog` + Markup `Export settings...`; tests: unit (`Id3Tags`, `ExportSettings`, `ExportCli`, `Mp3Export`, `evaluateMp3TruePeak`) + integration (mastered WAV+MP3, WAV-only report, rollback 3rd file, cancel, collisions, single region №2 `TRCK 2/2`, batch default, `--no-mp3`, `--mp3-tags`, exit 2/`--verify`, GUI dialog/menu/broken tags); review `changes requested` → `ef4bff4` → delta `approve`; Linux Release/ASan `ctest` 12/12, unit 322 / 280 794, integration 500; manual acceptance `MANUAL_TEST_MP3.md` pending; AppImage smoke predates guard wiring (rebuild before release) |
 
 #### 3.13.2 Reference A/B against the `cm` master (FR-AB-1…5)
 
@@ -2420,7 +2483,7 @@ routing.
 | **No punch-in/out and no loop-recording.** | NG14, FR-REC-7 `[target]`, Epic 8 phase 5 | R4–R6 add no recording feature; takes stay straight-line (concert) or cursor-based (R2b). |
 | **A restarted (assembled) take is a plain WAV — no RF64 for merged files > 4 GiB.** | FR-CAP-7 «partial», README «Known limitations» | Mastering reads whatever the session holds; a merged take above ≈ 8.28 h per channel is out of contract and must be reported, not silently resampled or truncated. |
 | **Mix reproducibility is best effort, never bit-exact.** | NG10 / FR-MM-3 | R6 promises target **values** (LUFS/TP within NFR-MST-1/2) and a recorded chain, not a sample-identical re-render. |
-| **No MP3/ID3/checksums/upload in-app; no bundled plugins; no embedded model.** | NG11 / NFR-L-5 / NG12 | Delivery is WAV + report (FR-MST-7); the curated set is documented, never bundled (FR-MM-15, R5); the mentor stays out of the app (R7). |
+| **No distribution/checksums/upload in-app; no bundled plugins; no embedded model.** | NG11 / NFR-L-5 / NG12 | Delivery is WAV + report, plus an opt-out verified 320 kbps MP3 companion + ID3v2.3 on mix renders (FR-MST-7/8, D35, ADR 0007); stems/multitrack WAV only; the curated set is documented, never bundled (FR-MM-15, R5); the mentor stays out of the app (R7). |
 | **Plugin-parameter automation is limited to effects on tracks/bus/master** (FR-AUT-8 phase 2, P2-2a–2d delivered): clip plugins and instruments are out of v1, the master plugin is read/points/recipe only (no write/`WR`), the pair lane has no `FX` chip, and none of the monitoring limiter or monitoring-path controls is automatable. | FR-AUT-8, FR-MM-6, plan §9 п.13 | R5 fader/pan lanes remain volume/pan only (plus plugin-parameter lanes for track/master effects in P2-2); a clip plugin or instrument whose own automation matters is used with its internal presets. |
 
 ### 3.15 Routing matrix — destinations × sources × tap points (stage R4b, planned)
@@ -2638,6 +2701,7 @@ window.
 | NFR-L-3 | Contributions require **DCO sign-off** (no CLA). |
 | NFR-L-4 | Third-party inventory maintained; no GPLv2+-only or commercial-only components pulled in (RubberBand, Elastique, etc. excluded). |
 | NFR-L-5 | Ship the **host only** — do not bundle proprietary or GPL plugins in the installer. |
+| NFR-L-6 | An **LGPL** component (LAME 3.100, LGPL-2.0-or-later / `gain_analysis` LGPL-2.1-or-later) is shipped **only as a separate shared library linked dynamically** (`libmp3lame.0.dylib` / `libmp3lame.so.0`), never statically or embedded; the artifact carries the licence texts + `NOTICE` entry, and the repository ships a **relink/replace guide** (`docs/REBUILD_WITH_LAME.md`) and a bundle check (`scripts/check-lame-bundle.sh`). Verbatim texts: `LICENSES/LAME-LGPL-2.0.txt`, `LICENSES/LGPL-2.1.txt`, `LICENSES/LAME-LICENSE-NOTE.txt`; the decoder (`mpglib/`, GPL) and `frontend/` are **excluded** (`HAVE_MPGLIB` undefined). |
 
 ### 4.8 Mixing & mastering responsiveness (SLA)
 
@@ -3063,6 +3127,7 @@ components; Tracktion Engine supplies no UI.
 | SoundTouch | LGPL-2.1 | Time-stretch alternative | **Not adopted** — LGPL relink obligation avoided; Signalsmith (MIT) selected. |
 | **RubberBand** | GPLv2+ | — | **EXCLUDED** (AGPL compatibility concern). |
 | **Elastique** | Commercial | — | **EXCLUDED** (NG5). |
+| LAME 3.100 | LGPL-2.0-or-later (`libmp3lame/gain_analysis.{c,h}`: LGPL-2.1-or-later) | MP3 320 kbps CBR companion of mix renders (FR-MST-8, D35, ADR 0007) | **Vendored** encoder-only in `third_party/lame/` (`libmp3lame/`, `include/lame.h`, portable `config.h`; `mpglib/`/`frontend/`/`i386/`/`vector/*.c` excluded, `HAVE_MPGLIB` undefined). Built as separate shared lib `raw_radio_lame` (SONAME 0), linked dynamically (NFR-L-6); dmg/deb/AppImage ship the lib + `LICENSES/`; relink guide `docs/REBUILD_WITH_LAME.md`. |
 
 > Inventory is a living list; every dependency addition requires a license review and a NOTICE update.
 
@@ -3486,9 +3551,11 @@ Live status, limitations and the
 open items by stage are tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md). This epic turns the studio
 into the end-to-end host for concert sessions: capture ([§3.10](#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open)) and mixing/mastering
 ([§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host)). It adds **no DSP of its own**
-(NG9), does **not** promise bit-exact mixes (NG10), ships **no MP3 path** (NG11), does **not**
+(NG9), does **not** promise bit-exact mixes (NG10), ships **no distribution/checksums/upload**
+(NG11) — a mix render may carry an opt-out verified 320 kbps MP3 companion with ID3v2.3 next to
+the WAV (FR-MST-8, D35), stems/multitrack stay WAV only — does **not**
 supervise an external recorder (NG13) and does **not** implement `verify`/`repair` (NG15).
-Decisions D26–D31.
+Decisions D26–D31 (plus D34/D35).
 
 **Goal:** a concert can be recorded here into a `cm`-compatible session, and that session — or one
 recorded by `cm-record` — opens with its musical structure, is mixed with third-party plugins, is
@@ -3509,7 +3576,7 @@ recording second.
 | **R4 — Mixer** | strips and their frozen semantics (fader dB law, pan law, mute/solo, monitor mute ≠ mix mute); **per-track/master L/R meters** from one peek source; **master limiter** (−1.0 dBTP, GR, library-only DSP); link-pair strip; master plugin chain UI; region scope (focus/solo/navigation); export of selected tracks with progress + cancel. Contract: [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned). | FR-MM-5, 7, 8, 12; **FR-MX-1…8, FR-MET-1…5, FR-LIM-1…6, NFR-MX-1…3** |
 | **R4b — Routing matrix** | studio-side routing, **lists first**: `IN 1..N` (scaled to the device; XR18 = 18) / `TRK 1..N` → `REC` / `MON` / `MAIN`; rules `IN→REC` (one source per channel, `post-trim`), `IN/TRK→MON` (any combination, per-source level, input `post-trim`/`post-fader`, track `post-fader`), `TRK→MAIN` (all tracks post-fader/pan + limiter); duplicate sends refused by the model; lists in the Inputs rows and track strips, a compact Audacity-like Monitor panel, and a «Routing» tab (three tables, coloured tap dots + legend, default tap, presets `Concert 18ch`/`Overdub 1 mic`/`Board L/R`); `routing.sends[]` in `.tracktionedit` + audit in `studio/notes.json`; fixed level semantics; Monitor never auto-enabled; hard rule «no console writes» (no OSC/MIDI/network). Contract: [§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned). | FR-CAP-25/26; FR-MX-4, FR-MX-6; **FR-RTM-1…17** |
 | **R5 — Automation** | fader/pan automation (track, master, linked pair) with points, read/touch/latch/write, write-on-move and one-pass-one-undo, in `.tracktionedit`; curated free-plugin set + install/scan check. Contract: [§3.12](#312-automation--fader-and-pan-stage-r5-planned). | FR-MM-6, 15; **FR-AUT-1…8** |
-| **R6 — Mastering + A/B** | EBU R128 / true-peak master meter, LUFS + true-peak render (−13.5 LUFS / −1.0 dBTP, overridable), region/selected-track render with progress + cancel, dither policy, sidecar report, reference A/B with matched loudness and ΔLUFS/ΔTP. Contract: [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned). | FR-MM-9, 10, 11, 12, 13; **FR-MST-1…7, FR-AB-1…5, NFR-MST-1…2** |
+| **R6 — Mastering + A/B** | EBU R128 / true-peak master meter, LUFS + true-peak render (−13.5 LUFS / −1.0 dBTP, overridable), region/selected-track render with progress + cancel, dither policy, sidecar report, reference A/B with matched loudness and ΔLUFS/ΔTP; **MP3 companion** (320 kbps CBR + ID3v2.3, default on, verified — FR-MST-8, merge `fe4632f`). Contract: [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned). | FR-MM-9, 10, 11, 12, 13; **FR-MST-1…8, FR-AB-1…5, NFR-MST-1…2** |
 | **R7 — Mentor** | out-of-app opencode agent + skill over `session.json`, notes and metrics. **Mentor v1 delivered (`338ca03`)**: `studio/mentor/context.json` export (schema v1, read-only, `--open-project <dir> --export-context [<file>]`), `mentor/opencode/` skill + read-only agent, `scripts/check-mentor-context.py` + 5 acceptance cases (manual run with a real model pending; `MANUAL_TEST_AGENT.md`). In-app Assistant — separate owner decision (NG12). | FR-MM-16 |
 
 **Cut rule (agreed):** if the schedule slips, **mastering and A/B (R6) are cut first** — then R7;
@@ -3876,7 +3943,8 @@ decision and the rationale.
 | D25 | Windows | **Not a v1 target; possible after v1** | Resolves OQ-5; keep v1 focused on macOS + Ubuntu. |
 | D26 | Mix/master host & determinism | **The studio is the only mix/master tool; no external DAW; third-party plugins only (no own DSP); mixes are best-effort reproducible (no bit-exact contract)** | Owner decision: one tool, one project format, no DSP stack to maintain. Determinism stays in `cm` as the frozen reference (ADR [0001](adr/0001-mixing-mastering-in-studio.md)). |
 | D27 | concert-master session import | **Read-only, file-based import of `record.json` v3; markers → markers/named regions; studio state in `<cm-project>/studio/`** | Musical structure arrives with the session; the recording artefacts stay untouched (ADR [0002](adr/0002-cm-session-import.md)). |
-| D28 | Mix/master delivery format | **24-bit WAV at session rate only** (session / region / stems); MP3 320 + ID3 + checksums outside the app | One honest output from the studio; encoding/distribution stays in the existing `cm`/ffmpeg CLI (NG11). |
+| D28 | Mix/master delivery format | **24-bit WAV at session rate is the canon** (session / region / stems); **revised 2026-12-27 by D35**: a mix render also writes a verified 320 kbps MP3 + ID3v2.3 companion by default (opt-out); stems/multitrack WAV only; checksums/packaging/distribution stay outside the app (`cm`/ffmpeg) | One honest reference output from the studio; distribution stays in the existing `cm`/ffmpeg CLI (NG11). |
+| D35 | MP3 companion in the studio | **Vendored LAME 3.100 (LGPL-2.0-or-later), encoder only, as a separate shared library dynamically linked; 320 kbps CBR joint stereo; deterministic ID3v2.3 writer of our own (`TIT2,TPE1,TPE2,TALB,TRCK,TYER,TCON,COMM`); encoded from the mastered signal; decoded + frame-scanned + duration-verified before install (fail-closed); TP-over-ceiling is a report warning, not an error; default ON for mix renders** (FR-MST-8, ADR [0007](adr/0007-mp3-encoding-lame.md)) | Owner decision 2026-12-27: a 320 kbps MP3 next to every mix export without a second tool, while WAV stays the reference and the LGPL stays a replaceable shared library (NFR-L-6); delivery/distribution unchanged. |
 | D29 | Concert capture | **Native recorder inside the studio** — own writer thread, 18–32 mono channels, per-channel meters/arming, presets; **not** a supervisor over `cm-record` | One application for record → mix → master; no process orchestration, no second UI. Own writer gives journal/durability/device-loss control the engine's take writer does not (ADR [0003](adr/0003-native-recorder.md)). |
 | D30 | Recording format & verify/repair | **cm-compatible session on disk** (`record.json` v3 + `journal.jsonl` + `audiofiles/*.wav`); RF64 via JUCE's writer (no own muxer); `verify`/`repair` delegated to the existing `cm-record` CLI | One format, two writers: a session opens in either product, and the mature Rust verifier/repairer is the judge instead of a second implementation (ADR [0004](adr/0004-cm-compatible-recording-format.md)). |
 | D31 | Recorder switch gate | **Live concerts stay on `cm-record` until soak parity passes**: 2 h × 18 ch and 3 h × 32 ch with 0 xruns, 0 lost frames, equal channel lengths, `verify`/`repair` green, plus a `kill -9` recovery drill | A lost concert is unrecoverable; the gate makes the new path earn the job instead of inheriting it (ADR [0005](adr/0005-recorder-switch-gate.md)). |
@@ -3886,7 +3954,7 @@ decision and the rationale.
 
 ### 12.1 Settled vs derived
 
-- **Settled (owner):** D1–D34 above, the epic order (D18), the MVP (D17), and the non-goals (NG1–NG15).
+- **Settled (owner):** D1–D35 above, the epic order (D18), the MVP (D17), and the non-goals (NG1–NG15).
   D21–D25 resolve OQ-1/4/5/6/8 (see [§10.9.1](#1091-resolved-decisions-owner)); D26–D28 define the
   mixing & mastering role ([§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host)) and are
   spelled out as ADRs [0001](adr/0001-mixing-mastering-in-studio.md)/[0002](adr/0002-cm-session-import.md);
@@ -3897,7 +3965,11 @@ decision and the rationale.
   **D33** makes the Edit state the single source of truth for the sends (the `notes.json` copy is an audit trail only);
   **D34** settles stereo spread / width and own plugins (2026-12-19) — separate plugin projects,
   hosted like third-party plugins, never bundled; **ADR 0006** is **Accepted** (2026-12-24,
-  [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md)).
+  [`adr/0006-stereo-spread-and-own-plugins.md`](adr/0006-stereo-spread-and-own-plugins.md));
+  **D35** (2026-12-27) adds the **MP3 companion** of mix renders — vendored LAME 3.100 as a
+  separate shared library, own deterministic ID3v2.3 writer, verified 320 kbps CBR, default on —
+  revising D28/NG11's "no MP3 in-app" and recorded in **ADR 0007** (Accepted,
+  [`adr/0007-mp3-encoding-lame.md`](adr/0007-mp3-encoding-lame.md); FR-MM-13, FR-MST-7/8, NFR-L-6).
 - **Derived (engineering):** module layout ([§5.7](#57-module-layout-proposed)), proposed UI screens
   ([§6.2](#62-screen-inventory)), and suggested CI jobs ([§8.2](#82-ci--github-actions)) — these are
   implementation proposals, not owner decisions, and may be revised by PR. The R4/R5/R6 contract
@@ -3920,6 +3992,36 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.46.0] — 2026-12-27 — MP3 export in the studio: LAME 3.100 (LGPL shared lib), ID3v2.3, verified 320 kbps companion (FR-MST-8, D35)
+
+- **Delivery note — NG11 rewritten; FR-MM-13 and FR-MST-7 revised; new FR-MST-8, NFR-L-6, D35;
+  ADR 0007 Accepted.** Merge **`fe4632f`** (`feat/mp3-export` from `a9415cd`: `25f56aa` +
+  `f13d01a` + `ac9902d` + `ef4bff4`; **90 files, +33122/−118**); review round 1 `changes
+  requested` (B1 synchsafe frame size vs plain v2.3; B2 single GUI region №2+ `trackTotal`; M1
+  `--mp3-tags title` with `--export-regions`; minors) → `ef4bff4` → delta `approve`; gates: Mac
+  fast-set 3/3, Linux Release & ASan `ctest` **12/12**, unit **322 / 280 794**, integration
+  **500**, deb+guard OK; AppImage rebuild before release pending (`devops`); manual acceptance
+  `MANUAL_TEST_MP3.md` pending.
+- **Licensing:** LAME 3.100 vendored encoder-only (`third_party/lame/`, LGPL-2.0-or-later;
+  `gain_analysis` LGPL-2.1-or-later), built as separate shared lib `raw_radio_lame`
+  (`libmp3lame.0.dylib` / `libmp3lame.so.0`), dynamic link only, `mpglib/`/`frontend/` excluded;
+  texts `LICENSES/LAME-LGPL-2.0.txt` + `LGPL-2.1.txt` + `LAME-LICENSE-NOTE.txt`; `NOTICE`,
+  `DEPENDENCIES.md`, `docs/REBUILD_WITH_LAME.md`, guard `scripts/check-lame-bundle.sh`, About
+  line; lawyer GO with conditions — all closed (NFR-L-6, ADR 0007).
+- **MP3 companion (FR-MST-8):** 320 kbps CBR joint stereo (mono → mono), quality 2, no VBR tag,
+  auto-ID3 off; encoded from the **mastered** temp WAV (master chain + R6 LUFS/TP; monitor
+  limiter excluded); rate follows WAV at 32/44.1/48 kHz, >48 → 48, <32 refused; ID3v2.3 writer
+  of our own (`TIT2,TPE1,TPE2,TALB,TRCK,TYER,TCON,COMM`; Latin-1/UTF-16LE+BOM; header synchsafe,
+  frame sizes plain BE); verify = decode + all-frame scan + duration window + tag round-trip,
+  fail-closed (WAV+report+MP3 installed atomically with rollback); report `mp3` block +
+  TP-over-ceiling warning only when ceiling active; WAV-only report byte-compatible; default ON
+  (`rrsExportSettings`, missing → on), `Export settings…` dialog (7 tag fields), CLI
+  `--mp3`/`--no-mp3`/`--mp3-tags` (title only session); stems/multitrack/`--selftest-midi`/A/B
+  stay WAV only; regions `<NN>_<label>.wav/.mp3`, `TRCK NN/Total`.
+- **Known limits:** MP3 duration = WAV + 1..2 MPEG frames (LAME 576-sample delay + POSTDELAY
+  padding); TP warning is not an error; stems/multitrack no MP3; distribution/checksums outside
+  (NG11); AppImage rebuild before release pending.
 
 ### [1.45.0] — 2026-12-27 — Automation lane UX fix + linked-pair fader/pan/wheel trim (FR-MX-4 partial)
 

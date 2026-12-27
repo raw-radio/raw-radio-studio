@@ -196,8 +196,13 @@ do not exist in this session.`). Mastering-флаги `--normalise-lufs`, `--tru
 Для экспорта всей сессии нажмите вместо этого **Export WAV** (выделение не
 требуется).
 
+**MP3-компаньон:** вместе с WAV (и отчётом `report.json`) по умолчанию пишется MP3 320 kbps
+CBR рядом с WAV (`<имя>.mp3`); отключается тумблером в `Export settings...` или `--no-mp3`
+(§21). Стадия прогресса для него — **Кодирование MP3...** (`Encoding MP3...`).
+
 **Прогресс и отмена:** одиночный экспорт сессии и экспорт региона показывают модальное окно
-прогресса (стадии **Рендер WAV...** → **Измерение громкости и true-peak...**) с кнопкой
+прогресса (стадии **Рендер WAV...** → **Измерение громкости и true-peak...** → **Кодирование
+MP3...**) с кнопкой
 **Cancel**; отмена удаляет временные файлы, не трогает прежний файл/отчёт и останавливает батч
 регионов. Отмена, пришедшая когда файлы уже записаны, завершается успехом; реальная ошибка
 показывается как ошибка, а не как отмена. Имена файлов и метки `region`/`scene` в отчёте
@@ -586,8 +591,11 @@ applies after the take stops»). **Маршрутизация канала пр�
    (по умолчанию **−13.5 LUFS**) и потолком true-peak (**−1.0 dBTP**); цели — per-session
    (диалог `Mastering settings`, §19). A/B — против готового эталонного мастера из `cm`
    (на референс-сессии измерено −13.6 LUFS / −1.9 dBTP, §18).
-7. **Доставка.** Студия отдаёт **WAV 24 бит / 48 кГц**: сессия, регион, стемы выбранных
-   дорожек. MP3 320 + ID3 + контрольные суммы — **вне студии**, существующим CLI `cm`/ffmpeg.
+7. **Доставка.** Студия отдаёт **WAV 24 бит / 48 кГц** (канон): сессия, регион, стемы выбранных
+   дорожек. С 0.1.7 к миксу (сессия/регион) **по умолчанию** пишется проверенный **MP3 320 kbps
+   CBR + ID3v2.3** рядом с WAV (тумблер в `Export settings...`, `--no-mp3`; §21); стемы и
+   multitrack — только WAV. Контрольные суммы, упаковка и распространение — **вне студии**
+   (существующим CLI `cm`/ffmpeg).
 
 > **Стерео-спред / ширина (Haas / doubler / widener) — planned, backlog P5 (решение владельца
 > 2026-12-19).** Универсальная возможность для **любого источника** (отдельный трек/инструмент,
@@ -1616,6 +1624,86 @@ NG12); агент «не слышит» — финальная проверка 
 
 ---
 
+## 21. Экспорт MP3 (LAME 3.100, ID3v2.3, доставлено в коде `fe4632f` — 0.1.7)
+
+> В установленную 0.1.6 не входит; ручная приёмка — [`MANUAL_TEST_MP3.md`](MANUAL_TEST_MP3.md)
+> (pending у владельца). Требования — `STUDIO_SPEC.md` §3.13.1 **FR-MM-13**, **FR-MST-7/8**,
+> **NG11**, **NFR-L-6**; решение **D35**, ADR 0007; лицензии — [`REBUILD_WITH_LAME.md`](REBUILD_WITH_LAME.md).
+
+**Что это:** к каждому **экспорту микса** (GUI: `Export mix` в `Markup`, `Export WAV`,
+`Export region`; CLI: `--export-session`, `--export-regions`) рядом с 24-битным WAV пишется
+**MP3 320 kbps CBR** с тегами **ID3v2.3**. WAV остаётся эталоном; MP3 кодируется из того же
+**mastered**-сигнала (после мастер-цепи и mastering-этапа R6: `normaliseByLUFS` /
+`limitTruePeak`; мониторный лимитер в рендер не входит). **Стемы, multitrack и A/B-замер**
+MP3 не пишут — только WAV.
+
+**По умолчанию MP3 включён.** Отключение: тумблер в `Export settings...` или флаг `--no-mp3`.
+Сессия без свойства `rrsExportSettings` считается с `mp3Enabled=true`.
+
+**Диалог `Export settings...`** (меню `Markup`, рядом с `Mastering settings...`; модальный
+440×384; `Esc` = Cancel, `Enter` = OK; серый при отсутствии Edit и на время экспорта):
+- тумблер **`Also write MP3 (320 kbps) with mix exports`** (по умолчанию **ON**);
+- поля тегов: **Title** (только для whole-session микса — регионы берут название региона),
+  **Artist**, **Album artist**, **Album**, **Genre**, **Year** (4 цифры, например `2026`),
+  **Comment**;
+- `Reset to defaults` | `Cancel` | `OK`; пустые поля пропускаются при записи тегов;
+- валидация: ≤ 255 символов, без управляющих символов, год — 4 цифры; ошибка показывается в
+  диалоге, сессия/undo не меняются;
+- `OK` → одна undo-транзакция `Export settings` + сохранение сессии, статус
+  `Export settings saved`; настройки хранятся в `.tracktionedit` (корневое свойство
+  `rrsExportSettings`), переживают save/open, в recipe/сцены/`notes.json` не пишутся.
+
+**CLI** (приоритет **CLI > сессия > default(true)**; флаги в сессию не пишутся):
+- `--mp3` — принудительно включить MP3 для этого рендера, `--no-mp3` — принудительно выключить
+  (оба сразу → exit 2);
+- `--mp3-tags '<json>'` — переопределить теги на один рендер: объект с ключами `title`,
+  `artist`, `albumArtist`, `album`, `genre`, `year`, `comment` (только строки; неизвестные ключи
+  и не-объект — ошибка → exit 2 до рендера). Нужен `--export-session` или `--export-regions`;
+  с `--verify` запрещён; **`title` с `--export-regions` запрещён → exit 2** (у региона название —
+  его метка);
+- конфликт с `--verify` для всех трёх флагов → exit 2.
+
+**Имена файлов:**
+- сессия: `<имя>.wav` + `<имя>.report.json` + `<имя>.mp3` рядом;
+- регионы: `<NN>_<label>.wav` + `.report.json` + `<NN>_<label>.mp3` (метка в NFC; общий пул
+  коллизий имён); батч `--export-regions` пишет `TRCK NN/Total`;
+- существующие файлы заменяются все три атомарно; при провале кодирования/верификации прежние
+  файлы не трогаются, временные удаляются; отмена (Cancel) удаляет временные файлы.
+
+**Теги (ID3v2.3, собственный writer/reader, allowlist и фиксированный порядок):**
+`TIT2` (title), `TPE1` (artist), `TPE2` (album artist), `TALB` (album), `TRCK` (track/total),
+`TYER` (year), `TCON` (genre), `COMM` (comment). ASCII — Latin-1 (encoding 0), не-ASCII —
+UTF-16LE с BOM (encoding 1). Пустые поля пропускаются; padding, `TSSE`, время в теге не
+пишутся. Заголовок тега — synchsafe, размеры кадров — **plain uint32 BE (v2.3)**. Обложек и
+номера диска нет. Title: регион — NFC-метка (пустая → имя WAV), whole-session — поле Title из
+настроек или имя WAV; `TRCK`: `1/1` для сессии, `NN/Total` для регионов.
+
+**Формат и верификация (fail-closed):** 320 kbps CBR, joint stereo (моно-источник → моно),
+quality 2, без Xing/Info. Частота как у WAV при 32/44.1/48 кГц; >48 кГц кодируется в 48;
+<32 кГц — отказ. После кодирования файл **декодируется** и проверяется: все кадры
+MPEG-1 Layer III CBR 320 той же частоты, длительность в окне «WAV + 1..2 кадра» (LAME delay
+576 + padding), тег читается обратно и совпадает. Любая ошибка кодека/декода/верификации —
+MP3 не устанавливается (ошибка показывается; WAV/отчёт не ломаются).
+
+**Отчёт `<имя>.report.json`:** при наличии MP3 добавляется блок
+`mp3 { file, bitrateKbps: 320, cbr: true, sampleRate, channels, tagVersion: "ID3v2.3",
+sizeBytes, durationSeconds, measured: { valid, integratedLufs, truePeakDb, samplePeakDb,
+error }, truePeakOverCeilingDb, warning? }`. Без MP3 отчёт байт-совместим с прежним (ключа `mp3`
+нет).
+
+**True-peak:** если потолок TP активен (`normaliseByLUFS && limitTruePeak`) и измеренный TP
+MP3 выше потолка, в отчёт пишется `warning` + `truePeakOverCeilingDb` — это
+**предупреждение, не ошибка**: WAV остаётся эталоном.
+
+**Битые теги в GUI:** если сохранённые теги сессии невалидны, MP3 пропускается с
+предупреждением в статусе `MP3 skipped: invalid export tags: ...` — не тихое отключение.
+
+**Известные ограничения:** длительность MP3 = WAV + 1..2 MPEG-кадра (≈24..48 мс при 48 кГц);
+TP-предупреждение не исправляется; стемы/multitrack — только WAV; контрольные суммы, упаковка,
+upload — вне студии (NG11); AppImage пересобрать до релиза.
+
+---
+
 ## Где что лежит
 
 | Что | Расположение |
@@ -1627,7 +1715,7 @@ NG12); агент «не слышит» — финальная проверка 
 | Сессия записи концерта (R2-A) | `<назначение>/<slug>/` — `record.json`, `journal.jsonl`, `audiofiles/NN_<role>.wav` |
 | Проект сведения concert-master (R1) | `<cm-project>/studio/session.tracktionedit` |
 | Заметки/статусы регионов, тейки, модель входов (R1/R2b) | `<cm-project|сессия>/studio/notes.json` |
-| Рендеры студии (planned) | `<cm-project>/studio/Renders/` |
+| Рендеры студии (WAV + `report.json` + MP3-компаньон с 0.1.7) | `<cm-project>/studio/Renders/` |
 | Контекст для mentor (R7, экспорт) | `<session-dir>/studio/mentor/context.json` |
 | Файлы mentor (skill/agent для opencode, tracked) | `mentor/opencode/` (локальная копия — `.opencode/`, gitignored) |
 | Настройки приложения (включая геометрию окон `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight`, `ui.markupWindowX`/`ui.markupWindowY`/`ui.markupWindowWidth`/`ui.markupWindowHeight`, `ui.scenesFollowRegions` и `ui.language`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |

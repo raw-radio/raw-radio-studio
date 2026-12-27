@@ -47,9 +47,11 @@ The mix/master job then had three possible shapes:
 - **`concert-master` stays the deterministic reference.** `cm mix` / `cm master` / `cm deliver` are
   **frozen**: no new DSP features are added there. Their output is the A/B reference
   (measured **−13.6 LUFS / −1.9 dBTP** on the reference session) and the delivery/packaging chain.
-- **Delivery from the studio is WAV only** — 24-bit at the session rate (48 kHz), for the session, a
-  region or per-track stems (FR-MM-13, D28). MP3 320 + ID3 + checksums are produced outside the
-  application by the existing `cm`/ffmpeg CLI.
+- **Delivery from the studio is WAV canon** — 24-bit at the session rate (48 kHz), for the session, a
+  region or per-track stems (FR-MM-13, D28). **Revised 2026-12-27 by D35 / [ADR 0007](0007-mp3-encoding-lame.md):**
+  a mix render (session or region) also writes a verified **320 kbps CBR MP3 with ID3v2.3** next to
+  the WAV by default (opt-out, FR-MST-8); stems/multitrack stay WAV only; checksums and distribution
+  packages are still produced outside the application by the existing `cm`/ffmpeg CLI.
 
 ## Consequences
 
@@ -84,4 +86,4 @@ The mix/master job then had three possible shapes:
 | External DAW (Reaper / FL Studio / Logic) for the mix | Second project format, second plugin story, workflow break, proprietary/macOS-only options, licence questions. |
 | Own DSP stack inside the studio | Years of work, quality risk, contradicts NG7; would permanently bind the determinism contract to our algorithms. |
 | Strict determinism in the studio (freeze plugin versions, pin FP behaviour) | Cannot be enforced across third-party binaries and host OS/CPU; would block plugin updates entirely. |
-| Keep MP3/ID3 in the studio | Duplicates an already working, pinned `cm`/ffmpeg chain; pulls encoders and distribution concerns into the GUI app (NG11). |
+| Keep MP3/ID3 in the studio | Rejected at the time (duplicates the pinned `cm`/ffmpeg chain; NG11). **Superseded for the MP3 companion by the owner decision D35 (2026-12-27, [ADR 0007](0007-mp3-encoding-lame.md)):** the studio encodes its own 320 kbps CBR companion with a vendored LAME shared lib and own ID3v2.3 writer; distribution/checksums stay outside. |

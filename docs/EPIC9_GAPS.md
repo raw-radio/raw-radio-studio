@@ -53,7 +53,8 @@ channels natively into a `cm`-compatible session directory, **opens** such a ses
 recorded by `cm-record` and imported by `cm import` — read-only with its musical structure, mixes
 it with third-party plugins, masters it to a LUFS / true-peak target and delivers 24-bit WAV, with
 an A/B against the frozen `cm` reference render. **No DSP of our own** (NG9), **no bit-exact mix
-reproduction** (NG10), **no MP3 path** (NG11), **no supervisor over `cm-record`** (NG13), **no own
+reproduction** (NG10), **no distribution/checksums/upload** (NG11 — a mix render carries an opt-out
+verified 320 kbps MP3 + ID3v2.3 companion since `fe4632f`, FR-MST-8/D35), **no supervisor over `cm-record`** (NG13), **no own
 `verify`/`repair`** (NG15). Live concerts stay on `cm-record` until the soak gate passes (D31).
 
 ## 1. What stage R1 delivered
@@ -3428,6 +3429,72 @@ duplicated logic in `planPlugin`; all documented here.
   `MANUAL_TEST_P2.md` §3d `[2-1d]`, `STUDIO_SPEC.md` 1.45.0 (FR-AUT-6, FR-MX-4 status),
   `HANDOFF_MIX_MASTERING.md` §7.45/§1/§11, `HANDOFF_NEXT_SESSION.md` §0.
 
+### 5.4z13 MP3 export in the studio — LAME 3.100 (LGPL shared lib), ID3v2.3, verified 320 kbps companion (FR-MM-13, FR-MST-7/8, NFR-L-6, D35) — **delivered (merge `fe4632f`, 2026-12-27)**
+
+> **Delivery note — NG11 rewritten; FR-MM-13/FR-MST-7 revised; new FR-MST-8, NFR-L-6, D35;
+> ADR 0007 Accepted.** Merge **`fe4632f`** (`merge: MP3 export in the studio — LAME 3.100 (LGPL,
+> shared lib), ID3v2.3, verified 320 kbps companion for mix renders`; branch `feat/mp3-export`
+> from `a9415cd`: `25f56aa` `build: vendor LAME 3.100 encoder, LGPL texts, packaging and rebuild
+> guide` + `f13d01a` `feat(mp3): ID3v2.3 tags, LAME wrapper, verified 320 kbps MP3 export and
+> settings` + `ac9902d` `feat(export): MP3 companion for region/mix renders, CLI flags and GUI
+> wiring` + `ef4bff4` `fix(mp3): ID3v2.3 plain frame sizes, single-region GUI export, review
+> follow-ups`; **90 files, +33122/−118**).
+
+- **Licensing (lawyer: GO with conditions — all closed):** `third_party/lame/` = LAME 3.100
+  encoder-only (`libmp3lame/`, `include/lame.h`, portable `config.h`; `mpglib/`/`frontend/`/
+  `i386/`/`vector/*.c` excluded, `HAVE_MPGLIB` undefined → `nm` shows no `mpg123_*`); separate
+  shared lib `raw_radio_lame` (`libmp3lame.0.dylib` in `.app/Contents/Frameworks` with
+  `@rpath`; `.deb` `/usr/lib/raw-radio-studio/libmp3lame.so.0` via `shlibs.local` +
+  `dpkg-shlibdeps`; AppImage `usr/lib/`); guard `scripts/check-lame-bundle.sh` wired into
+  make-dmg/deb/appimage; `LICENSES/LAME-LGPL-2.0.txt`, `LICENSES/LGPL-2.1.txt` (`gain_analysis`),
+  `LICENSES/LAME-LICENSE-NOTE.txt`, `LICENSES/README.md`; `NOTICE` block; `DEPENDENCIES.md`
+  (vendored 3.100, sha256, composition); `docs/REBUILD_WITH_LAME.md`; About EN/RU line.
+- **ID3v2.3 (own writer/reader, `Id3Tags`):** allowlist/order `TIT2, TPE1, TPE2, TALB, TRCK,
+  TYER, TCON, COMM`; Latin-1 (enc 0) ASCII / UTF-16LE+BOM (enc 1) non-ASCII; **tag header
+  synchsafe, frame sizes plain uint32 BE (v2.3)**; no padding/TSSE/time; validation (empty
+  skipped, control chars, ≤255, year 4 digits, track ≤ total); deterministic. Golden tests
+  (≥128-byte payloads, 64-char Cyrillic → `00 00 00 83`, COMM 130 → `00 00 00 87`), round-trip.
+- **`LameEncoder`/`Mp3Export`:** 320 kbps CBR (`vbr_off`), joint stereo (mono → mono), quality 2,
+  `bWriteVbrTag=0` (no Xing/Info), auto-ID3 off; rate follows WAV at 32/44.1/48 kHz, >48 → 48,
+  <32 refused; encoded from the **mastered temp WAV** (master `masterPlugins[]`/`masterGainDb`,
+  R6 `normaliseByLUFS`/`limitTruePeak`; monitor limiter not in render); verify: decode
+  `juce::MP3AudioFormat`, all-frame MPEG-1 L3 scan (CBR 320/rate/channels), duration window
+  `[WAV, WAV+2 frames]` + LAME formula, tag round-trip, engine-meter measurement; any failure →
+  nothing installed. `evaluateMp3TruePeak` — warning only when ceiling active.
+- **`ExportSettings` + `Session`:** root property `rrsExportSettings`
+  `{mp3Enabled, tags{title,artist,albumArtist,album,genre,year,comment}}` in `.tracktionedit`;
+  missing → `mp3Enabled=true` (default ON, owner decision); one undo `Export settings` + save;
+  not in recipe/scenes/notes; tags validated only when enabled.
+- **Report / names / atomicity:** optional `mp3 {file, bitrateKbps:320, cbr:true, sampleRate,
+  channels, tagVersion:"ID3v2.3", sizeBytes, durationSeconds, measured{valid, integratedLufs,
+  truePeakDb, samplePeakDb, error}, truePeakOverCeilingDb, warning?}`; WAV-only report
+  byte-compatible; atomic WAV+report+MP3 install with rollback; cancel cleans temps;
+  `<name>.wav/.mp3`; regions `<NN>_<label>.wav/.mp3` (shared collision pool; single GUI region №
+  N → `TRCK N/N`).
+- **CLI:** `--mp3` / `--no-mp3` (conflict → exit 2), `--mp3-tags <json>` (needs
+  `--export-session`/`--export-regions`; `title` with `--export-regions` → exit 2; forbidden with
+  `--verify` → exit 2; bad JSON/year → exit 2 before render); precedence CLI > session >
+  default(true); stems/multitrack/`--selftest-midi` and A/B measurement WAV only.
+- **GUI:** `Export settings…` dialog (Markup menu; 440×384; toggle `Also write MP3 (320 kbps) with
+  mix exports` default ON + 7 tag fields; Reset/Cancel/OK; validation; disabled while busy/no
+  Edit; one undo transaction); `Export mix`/`Export WAV`/`Export region` write WAV+MP3+report;
+  status `Encoding MP3...`; invalid tags → warning `MP3 skipped: invalid export tags: …`.
+- **Review:** round 1 `changes requested` (B1 synchsafe frame size instead of plain v2.3; B2 GUI
+  single region №2+ failed `trackTotal`; M1 `--mp3-tags title` with `--export-regions`; minors) →
+  `ef4bff4` → delta **`approve`** (residual minors: USAGE/CHANGELOG — docs commit; AppImage
+  rebuild before release).
+- **Gates:** Mac fast-set 3/3 (build 1120 s), dmg smoke OK; `check_ui_ascii.py src --i18n` OK;
+  `add_test=12`; Linux 105 Release full `ctest` **12/12** (529.46 s), unit **322 / 280 794**,
+  integration **500**; ASan full `ctest` **12/12** (637.80 s, 0 ASan/LSan), targeted 6/6+6/6;
+  deb+guard OK; AppImage smoke predates guard wiring (rebuild before release — `devops`).
+  mutagen 1.46.0 on 105 confirmed the ID3 tags (lengths 64/130, `TRCK 1/1`).
+- **Known limits:** MP3 duration = WAV + 1..2 MPEG frames (LAME 576 delay + POSTDELAY); TP
+  warning is not an error; stems/multitrack WAV only; distribution/checksums outside (NG11);
+  AppImage rebuild pending.
+- **Docs:** `USAGE.md`/`USAGE_RU.md` §21, `MANUAL_TEST_MP3.md`, `PLUGIN_SET.md` §6, `STUDIO_SPEC.md`
+  1.46.0 (NG11, FR-MM-13, FR-MST-7/8, NFR-L-6, D28/D35), `adr/0007-mp3-encoding-lame.md`,
+  `HANDOFF_MIX_MASTERING.md` §7.46/§1/§11, `HANDOFF_NEXT_SESSION.md` §0, `docs/README.md`.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -3926,7 +3993,7 @@ duplicated logic in `planPlugin`; all documented here.
 | R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | **delivered (P4-2)** — `RegionExport` (+ range/stems/multitrack, `b06c660`) and `RegionExportNaming`; a region's mix scene is applied and reported; **P4-2:** `UnicodeNfc.h` `nfc::normalize` (CCC table verified against `unicodedata` 13.0; Cyrillic/Latin/Hangul pairs; invalid UTF-8 unchanged) applied in `sanitizeLabel` before trim/split, in `baseFileName`/`uniqueFileName` (collisions compared in NFC), and to `region.label`/`scene.label` in the report; ±1 ms test recorded (frames ≤48 at 48 kHz, `region.start/end`, `durationSeconds`, NFC Cyrillic in name/report) |
 | R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | **delivered (P4-2) for session, single region and region batch** — export locks/serialisation, a timed-out region render fails alone, the stems batch has progress; **P4-1:** background measurement (`Handle::getStage()` `rendering/measuring/done/cancelled/failed`, `getReportProgress()`, `cancelAndWait()`, temp removed, previous destination/report untouched, metronome restored); **P4-2:** modal progress/Cancel dialog for `MainComponent::beginWavExport` (`rendering`/`measuring`, progress from `getProgress()`/`getReportProgress()`, Cancel → `cancelAndWait()` → shared `finishWavExport`, no success toast on a real cancel) and for `MarkerListPanel::exportRegion`; `RegionExport::ExportControl {shouldCancel, onProgress}` in `exportPlanned`/`renderOne`/`exportMarkedRegions` (cancel removes temps, leaves the old destination/report, stops the batch); cancel race decided by `WavRenderStage.h` (`failed` wins → real error, `done` → success, stage re-read after join) and `RegionExportOutcomeUi.h` (classification from the actual outcome, not the cancel flag); new keys `Main_ExportRendering`/`Main_ExportMeasuring`/`Main_ExportCancelled`; dialog gated `getPeer()!=nullptr` (headless) |
 | R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | **delivered in code (P4-3a `d94d6c8` + P4-3b `bf40b03` + P4-3c `922a110`); manual acceptance pending** — reference model/discovery/metadata (P4-3a); `AbReferencePlugin` (`rrsAbReference`) in the master chain, read-only streaming sync, equal-gain crossfade, sample-rate epoch, attenuation-only matched loudness, post-master reference transform, background measurement with offline isolation/restore, Edit lock (`rejectAbMeasurementMutation`, `isEditLockedByAbMeasurement`), `Session` A/B API, exclusion from render/stems/recipe/scene/notes/`masterChain`, report `"ab"` only when an explicit valid snapshot is passed (P4-3b; §5.6 note above); **panel `ReferenceAbPanel` + pure `AbReferenceUiModel.h` + 38 `Ab_*` keys (P4-3c; §5.6 note above)** — bar 56 px, provenance, span (Session/Selection, clamped), `MIX↔REF` + `T`, `Measure`/progress/`Cancel`, deltas/meta, refusal/error rows; manual audio/click-free acceptance on a real device, `[4-3c]` checklist and the optional M2 case — owner-pending |
-| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **delivered (P4-2 extended P4-1; P4-4 extends targets/report; P5-3.1 `3f0acce` adds mono-fold fields to `measured`)** — report `<name>.report.json` next to every successful render (`ok`, `measured` (+ additive `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` — FR-MM-17, `3f0acce`), `targets`, `masterChain` **with `version`** — external `desc.version`, builtin studio version, fallback `"unknown"`, `studioVersion`, `utcDate`, `scene`, **`selection: { kind: "tracks", trackNumbers }` when tracks were selected**; NFC `region`/`scene` labels); **measurement error → WAV valid, `ok:false`, `measured:null`, `measureError`** (never silently skipped); WAV+report pair installed transactionally (`installPairAtomically`, rollback, `*.bak-<uuid>`; crash between renames leaves `.bak-*` — known limitation); dither off at 24-bit and recorded (**R6-9 resolved, P4-4**); `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app); CLI validation — mastering flags without a render flag → exit 2; **P4-4:** report `targets.*` = actual render values from the session settings/CLI override (stored targets quantised to 0.1 dB; `dither` always false) |
+| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report (+ MP3 companion) | FR-MM-13, **FR-MST-5/6/7/8** | **delivered (P4-2 extended P4-1; P4-4 extends targets/report; P5-3.1 `3f0acce` adds mono-fold fields to `measured`; MP3 companion `fe4632f` 2026-12-27, §5.4z13)** — report `<name>.report.json` next to every successful render (`ok`, `measured` (+ additive `monoSumIntegratedLufs`, `monoSumTruePeakDb`, `deltaStereoMonoLu` — FR-MM-17, `3f0acce`), `targets`, `masterChain` **with `version`** — external `desc.version`, builtin studio version, fallback `"unknown"`, `studioVersion`, `utcDate`, `scene`, **`selection: { kind: "tracks", trackNumbers }` when tracks were selected**, optional **`mp3 {file, bitrateKbps:320, cbr:true, sampleRate, channels, tagVersion:"ID3v2.3", sizeBytes, durationSeconds, measured{…}, truePeakOverCeilingDb, warning?}`**; NFC `region`/`scene` labels); **measurement error → WAV valid, `ok:false`, `measured:null`, `measureError`** (never silently skipped); WAV+report (+MP3) installed transactionally with rollback (`*.bak-<uuid>`; crash between renames leaves `.bak-*` — known limitation); dither off at 24-bit and recorded (**R6-9 resolved, P4-4**); `studio/Renders/` is created by the exporter; **WAV canon + opt-out verified 320 kbps MP3 + ID3v2.3 (D35/FR-MST-8)**; stems/multitrack WAV only; checksums/packaging/distribution outside (NG11); CLI validation — mastering flags without a render flag → exit 2; **P4-4:** report `targets.*` = actual render values from the session settings/CLI override (stored targets quantised to 0.1 dB; `dither` always false); manual acceptance `MANUAL_TEST_MP3.md` pending |
 | R6-8 — R6 tests + review | —, NFR-MST-2 | **partial** — tests exist (listed in §5.4k; P4-1 adds `mastering render*` 7/7 (168) and unit coverage; P4-2 adds `region export*, WavExport*` 13/13 (322) and regress 95/95 (4 843), unit 252 / 183 573; **P4-3a/3b add unit 258 / 185 834, `A/B reference:*` 16/4 753 (ASan `492.68 s`, 12/12 on `b3642ec`), verdict `approve with comments` on `b3642ec`**; **P4-3c adds unit 267 / 189 349, targeted 104 / 8 740, `A/B UI model:*` (8 `TEST_CASE`), `reference A/B UI panel:*` (3 `TEST_CASE`), B1 tests 2 / 43 (`meters: track deletion paths…`, `concert session: build failure…`), ASan `503.35 s` 12/12 on `c5bd920`, verdict `approve with comments` on `c5bd920`**; **P4-4 adds unit 271 / 193 303 (Mac 271 / 193 290), `mastering settings:*` 10/10 (454), regress 150/150 (10 131), ASan `513.82 s`, 12/12 on `57a6f4d`, verdict `approve with comments` on `57a6f4d`**); review verdict and gate 2 for the original R6 packages are not recorded (P4-1, P4-2, P4-3b, P4-3c and P4-4 verdicts/gates are recorded above); P4-3a verdict not recorded; manual acceptance of the A/B UI (`[4-3c]`) and of the mastering settings dialog (`[4-4]`) — owner-pending |
 | **R6-9 — dither policy decision** | **FR-MST-5** | **resolved (2026-12-24, owner decision, P4-4 `804fac8`) — off at 24-bit, fixed** — `ditheringEnabled = false` at 24-bit, reported as `targets.dither` (always false); no dither toggle in the dialog and no dither CLI flag in v1; the dialog shows a static line `Dither: off (24-bit)` |
 

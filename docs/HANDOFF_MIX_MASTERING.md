@@ -1,6 +1,16 @@
 # HANDOFF — эпик 9: разметка концерта → сведение и мастеринг
 
-> **Снимок на 2026-12-26 (новый): 0.1.5 (`v0.1.5-alpha`) собрана, установлена, оба концерта
+> **Снимок на 2026-12-27 (новый): MP3-экспорт в студии — доставлен merge `fe4632f` (§7.46);
+> нужна сборка и установка 0.1.7.** `main` HEAD `fe4632f` (`merge: MP3 export in the studio —
+> LAME 3.100 (LGPL, shared lib), ID3v2.3, verified 320 kbps companion for mix renders`; ветка
+> `feat/mp3-export` от `a9415cd`: `25f56aa` + `f13d01a` + `ac9902d` + `ef4bff4`; **90 файлов,
+> +33122/−118**; ревью раунд 1 `changes requested` → дельта `approve`; Linux Release/ASan
+> `ctest` 12/12, unit 322 / 280 794, integration 500; Mac fast-set 3/3; deb+guard OK; AppImage
+> пересобрать до релиза). **Установленная 0.1.6 (`a9415cd`) MP3-экспорта не содержит** —
+> очередь: сборка 0.1.7 → dmg/установка → приёмка `MANUAL_TEST_MP3.md` → далее Epic 10
+> devices. Спека **1.46.0**; ADR 0007; D35; NG11 переписан; FR-MST-8, NFR-L-6.
+>
+> **Снимок на 2026-12-26 (previous): 0.1.5 (`v0.1.5-alpha`) собрана, установлена, оба концерта
 > восстановлены и проверены (§7.44).** `main` HEAD **`c0e30bd`** (`chore(release): bump version
 > to 0.1.5 and add changelog entry`, тег `v0.1.5-alpha` запушен; содержит merge `7577cca` —
 > recording-session reopen fix). **Установленная сборка 0.1.5**: `scripts/local-macos-build.sh
@@ -634,7 +644,8 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | **`main` HEAD `a9415cd`** (`chore(release): bump version to 0.1.6 and add changelog entry`, тег `v0.1.6-alpha` запушен; содержит merge `8b836d4`) (`merge: automation lane UX fix (baseline/readout, value snap, Bezier handle drag, linked-pair fader trim)`; ветка `fix/automation-lane-ux` от `main` `bf29413`: `53f274e` (lane UX) + `0dce37b` (pair fader trim, FR-MX-4) + `44ef266` (review fix); **10 файлов, +1480/−165**; ревью раунд 1 `changes requested` → дельта `approve`; ASan на `44ef266` `ctest` 12/12 `612.06 s`, unit 318 / 278 962, `automation:*` 44/44) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `c0e30bd`** (`chore(release): bump version to 0.1.5 and add changelog entry`, тег `v0.1.5-alpha`), ранее **`main` HEAD `7577cca`** (`merge: recording-session reopen fix — clip offsets, stale input model, legacy rails (reconcile/remap)`; ветка `fix/recording-session-reopen` от `main` `3409c12`: `0a4f7cc` + `259d1fa` + `e348ba7`; **8 файлов, +2541/−146**) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `e7781fd`** (`merge: Epic 8 phase 5c — punch-in/out (plan, Session API, recording, auto-stop, loop-band UI)`; `--no-ff --signoff`; ветка `feat/e8-5c-punch` от `main` `415d04f`: `b02a3f0` (probe E8-5c.0) + `9cf3210` + `6a4c58e` + `cf3b768` + `6b0f693`; **10 файлов, +4401/−17**; новый `src/studio/PunchPlan.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`cc9cc0c`** (`merge: Epic 8 phase 5b — loop band gestures/UI and record-while-looping guard (E8-5b)`; `--no-ff --signoff`; ветка `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`; **11 файлов, +2038/−54**; новый `src/ui/TimelineLoopBand.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`116a4dd`** (5a; `feat/e8-5a-loop-core` от `main` `7b58035`: `0bdd55c` + фикс `6d69c9c`; **8 файлов, +1825/−8**; `src/studio/LoopRangeMath.h`), merge **`e82514c`** (4; `feat/e8-4-timeline` от `main` `7cc1c11`: `0c521f6`; **12 файлов, +1272/−46**; `src/ui/TimeGridSnap.h`, `src/ui/TimelineRulerControls.h`), далее merge **`6a80bec`** (3b; ветка `feat/e8-3b-input-meters` от `678374a`: `9949f5e`; **4 файла, +648/−51**; `src/ui/InputMeterPairs.h`), merge **`678374a`** (3a; `feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; **11 файлов, +1463/−8**; `src/ui/RuntimeDiagnostics.h`), docs `e319528`, merge R7 `338ca03`. Ранее в строке: `main` HEAD `338ca03` (R7 mentor v1; ветка `feat/r7-mentor` от `2a525b6`: `5d190fd` + фикс `130db15`; 17 файлов, +3 445/−4); ранее: docs `a1dbdf4` (`9dc75ca` + docs Epic 8), код `a922bbe` (P0.5b-3), `bcf2837` (P0.5b-1), `5c937d1` (P0.5b-2), `3f0acce` (P5-3.1), `45054a5` (P5-0 docs), `fdf16e6` (P2-1e), `804fac8` (P4-4), `f52f156` (P2-1d), `1fdc21e` (P2-1b), `08f37c4` (P2-1c), `f95bbd2` (P2-1a), `76cbf02` (P3), `4f71621` (concert-prep), `061a89e` (retake/collapse), `5bec73a` (recorder hotfix) — **P4 (P4-1..P4-4), P2-1 (1a–1e), P2-2 (2a–2e), P0.5b (1/2/3), P5-3.1, R7 — доставлены в коде; Epic 8 фазы 1a/1b/2/input/3a/3b/4/5a/5b/5c — доставлены в коде** [git] |
+| Ветка / HEAD кода | **`main` HEAD `fe4632f`** (`merge: MP3 export in the studio — LAME 3.100 (LGPL, shared lib), ID3v2.3, verified 320 kbps companion for mix renders`; ветка `feat/mp3-export` от `a9415cd`: `25f56aa` + `f13d01a` + `ac9902d` + `ef4bff4`; **90 файлов, +33122/−118**; ревью раунд 1 `changes requested` → дельта `approve`; Linux Release/ASan `ctest` 12/12, unit 322 / 280 794, integration 500) + docs-коммит и release-bump **0.1.7** (локально, не запушены); ранее **`main` HEAD `a9415cd`** (`chore(release): bump version to 0.1.6 and add changelog entry`, тег `v0.1.6-alpha` запушен; содержит merge `8b836d4`) (`merge: automation lane UX fix (baseline/readout, value snap, Bezier handle drag, linked-pair fader trim)`; ветка `fix/automation-lane-ux` от `main` `bf29413`: `53f274e` (lane UX) + `0dce37b` (pair fader trim, FR-MX-4) + `44ef266` (review fix); **10 файлов, +1480/−165**; ревью раунд 1 `changes requested` → дельта `approve`; ASan на `44ef266` `ctest` 12/12 `612.06 s`, unit 318 / 278 962, `automation:*` 44/44) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `c0e30bd`** (`chore(release): bump version to 0.1.5 and add changelog entry`, тег `v0.1.5-alpha`), ранее **`main` HEAD `7577cca`** (`merge: recording-session reopen fix — clip offsets, stale input model, legacy rails (reconcile/remap)`; ветка `fix/recording-session-reopen` от `main` `3409c12`: `0a4f7cc` + `259d1fa` + `e348ba7`; **8 файлов, +2541/−146**) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `e7781fd`** (`merge: Epic 8 phase 5c — punch-in/out (plan, Session API, recording, auto-stop, loop-band UI)`; `--no-ff --signoff`; ветка `feat/e8-5c-punch` от `main` `415d04f`: `b02a3f0` (probe E8-5c.0) + `9cf3210` + `6a4c58e` + `cf3b768` + `6b0f693`; **10 файлов, +4401/−17**; новый `src/studio/PunchPlan.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`cc9cc0c`** (`merge: Epic 8 phase 5b — loop band gestures/UI and record-while-looping guard (E8-5b)`; `--no-ff --signoff`; ветка `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`; **11 файлов, +2038/−54**; новый `src/ui/TimelineLoopBand.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`116a4dd`** (5a; `feat/e8-5a-loop-core` от `main` `7b58035`: `0bdd55c` + фикс `6d69c9c`; **8 файлов, +1825/−8**; `src/studio/LoopRangeMath.h`), merge **`e82514c`** (4; `feat/e8-4-timeline` от `main` `7cc1c11`: `0c521f6`; **12 файлов, +1272/−46**; `src/ui/TimeGridSnap.h`, `src/ui/TimelineRulerControls.h`), далее merge **`6a80bec`** (3b; ветка `feat/e8-3b-input-meters` от `678374a`: `9949f5e`; **4 файла, +648/−51**; `src/ui/InputMeterPairs.h`), merge **`678374a`** (3a; `feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; **11 файлов, +1463/−8**; `src/ui/RuntimeDiagnostics.h`), docs `e319528`, merge R7 `338ca03`. Ранее в строке: `main` HEAD `338ca03` (R7 mentor v1; ветка `feat/r7-mentor` от `2a525b6`: `5d190fd` + фикс `130db15`; 17 файлов, +3 445/−4); ранее: docs `a1dbdf4` (`9dc75ca` + docs Epic 8), код `a922bbe` (P0.5b-3), `bcf2837` (P0.5b-1), `5c937d1` (P0.5b-2), `3f0acce` (P5-3.1), `45054a5` (P5-0 docs), `fdf16e6` (P2-1e), `804fac8` (P4-4), `f52f156` (P2-1d), `1fdc21e` (P2-1b), `08f37c4` (P2-1c), `f95bbd2` (P2-1a), `76cbf02` (P3), `4f71621` (concert-prep), `061a89e` (retake/collapse), `5bec73a` (recorder hotfix) — **P4 (P4-1..P4-4), P2-1 (1a–1e), P2-2 (2a–2e), P0.5b (1/2/3), P5-3.1, R7 — доставлены в коде; Epic 8 фазы 1a/1b/2/input/3a/3b/4/5a/5b/5c — доставлены в коде** [git] |
+| MP3 export in the studio (delivered) | **Merge `fe4632f`** (`feat/mp3-export` от `a9415cd`: `25f56aa` + `f13d01a` + `ac9902d` + `ef4bff4`; **90 files, +33122/−118**; новые `Id3Tags`, `LameEncoder`, `Mp3Export`, `ExportSettings`, `ExportSettingsDialog`, `third_party/lame`, `scripts/check-lame-bundle.sh`; FR-MST-8, D35, ADR 0007, NFR-L-6). **LAME 3.100 encoder-only** (LGPL-2.0-or-later, `gain_analysis` LGPL-2.1-or-later) отдельной shared-библиотекой (`raw_radio_lame`: `libmp3lame.0.dylib` в `.app/Contents/Frameworks`, `.deb` `/usr/lib/raw-radio-studio/`, AppImage `usr/lib/`), dynamic link, `mpglib/`/`frontend/` исключены; лицензии `LICENSES/LAME-*` + `LGPL-2.1.txt`, `NOTICE`, `DEPENDENCIES.md`, `docs/REBUILD_WITH_LAME.md`, guard, About-строка; lawyer GO (все условия закрыты). **ID3v2.3** свой writer/reader (`TIT2,TPE1,TPE2,TALB,TRCK,TYER,TCON,COMM`; Latin-1/UTF-16LE+BOM; заголовок synchsafe, размеры кадров plain BE). **MP3 320 kbps CBR** joint stereo, quality 2, без Xing/Info, из mastered WAV; verify = decode `juce::MP3AudioFormat` + скан всех фреймов + окно длительности `[WAV, WAV+2 кадра]` + round-trip тега; ошибка → ничего не ставится; WAV+report+MP3 атомарно с rollback. **`rrsExportSettings`** (`mp3Enabled` default true + 7 тегов), `Export settings…` (Markup, 440×384, тумблер default ON), CLI `--mp3`/`--no-mp3`/`--mp3-tags` (title только session), отчёт `mp3{…}` + TP-warning при активном потолке; stems/multitrack/A-B WAV only. Ревью: раунд 1 `changes requested` (B1 synchsafe frame size; B2 GUI одиночный регион №2+; M1 `--mp3-tags title` с `--export-regions`; миноры) → `ef4bff4` → дельта **`approve`**. Гейты: Mac fast-set 3/3; Linux Release 12/12 (529.46 s), unit 322 / 280 794, integration 500; ASan 12/12 (637.80 s); deb+guard OK; AppImage smoke до wiring guard (пересборка до релиза — `devops`). **Installed 0.1.6 lacks MP3 export — build 0.1.7 + reinstall required.** §7.46 |
 | Automation lane UX fix + pair fader trim (delivered) | **Merge `8b836d4`** (`fix/automation-lane-ux` от `main` `bf29413`: `53f274e` `fix(ui): automation lane baseline, value snap/readout and Bezier handle drag` + `0dce37b` `fix(mixer): trim linked-pair curve from member fader/pan/wheel (FR-MX-4)` + `44ef266` `fix(review): pair gesture in-place from base, lane hover/readout and hit-test cleanups`; `--no-ff --signoff`; **10 files, +1480/−165**). Owner bugs on 0.1.5: (1) empty lane → dashed baseline of the current static level + value pill (track/master/pair/plugin, cached, hidden while busy/target missing, `Auto_EmptyLane` kept); (2) value snap volume 0.5 dB / `Shift` 0.1 dB, pan 0.05 / 0.01, normalized 0.01 / 0.001, baseline magnet ±2 px, `Alt` disables grid+snap+magnet, `Shift` drag ×0.1, horizontal-only drag keeps value; cached hover-readout `time  value`; (3) Bézier handle drag fixed (`selectTrack` only on track change, hit test against the selection before the click, shared `hitTestCurveBand`/`automationCurveHitAt`, pure `decideCurveBandMouseDown`; handle drag `c` −1…+1 one undo `Curve shape`, double-click Linear, `Esc` cancels; one point — no handle); (4) pair fader/pan/wheel in Read+play trims the pair curve (`beginPairAutomationOffsetGesture`/`offsetPairAutomation`/`endPairAutomationOffsetGesture`, in-place `setPointValue` from `pairBasePoints` + `pairRequestedDelta`, one undo `Offset pair volume|pan automation`, one save, empty gesture no-op; refusals recording/rendering/open pass/no group/no curve; without a curve static path stays; generic track API still refuses; write-on-move for a pair member still refused; FR-MX-4 partial). Review round 1 `changes requested` (M1 clear+add per move → in-place; minors) → `44ef266` → delta `approve` (residual nits: double `getPairAutomation`, readout cache key identity, double hit-test, clamped-pan fallback, docs). Gates on `44ef266`: Mac fast-set 3/3 (build 569 s); `check_ui_ascii.py src --i18n` OK; `add_test=12`; ASan 105 full `ctest` **12/12** `612.06 s`; unit **318 / 278 962**; `automation:*` **44/44 (2423)** ×3; unit `automation*` 13/13; pair gesture 118/118, lane mouse flow 33/33. Flake: one `automation:*` run 43/44 (case name not recovered, log truncated) → 3×44/44 after; `playback_selftest` known flake. **Installed 0.1.5 lacks the fix — build 0.1.6 + reinstall required.** §7.45 |
 | P0.5b engine error localisation (delivered) | Ветка `feat/p0-5b-engine-i18n` от `main` `1dc1682`: `17c2f65` → **merge `bcf2837`** (P0.5b-1: `src/ui/EngineStatusText.{h,cpp}` — `localizeEngineMessage`/`localizeEngineMessages`/`sessionStatusText(String)`; inline `sessionStatusText(Session)` в `SessionStatusText.h`, алиас `sessionRefusalText`, `isConcertChannelLockRefusal` по EN, `Concert_ChannelLockedStatus` сохранён; `RRS_ENGINE_TEXT_KEYS` первым в `RRS_UI_TEXT_KEYS`; 13 пилотных `Engine_*`; `applyPlaceholders` single-pass; `check_ui_ascii.py` раскрывает вложенные key-макросы; `EngineStatusText.cpp` в CMake app/unit/integration; 7 unit-тестов; ревью `approve with comments` (m1–m5); ASan на `17c2f65`: сборка 1 394 s, `ctest` 12/12, `526.00 s`). Ветка `feat/p0-5b-engine-coverage` от `bcf2837`: `8434a64` → **merge `5c937d1`** (P0.5b-2; 17 файлов, +1 202/−85; +177 `Engine_*` = 190; Session guards/inputs/MIDI/clips/submix/cue/insert/presets/warnings, A/B, mastering, automation, export/render (`Cancelled` → «Отменено» классификацией по EN), plugins/FX; проводка `MainComponent`/`FxPanel`/`MarkerListPanel`/`MixerPanel`/`InputsTracksPanel`/`PluginBrowser`/`RoutingPanel`/`AbReferenceUiModel`/`MasteringSettingsDialog`/`MixFileModel.h`/`PluginTransferUiModel.h`; classifiers до локализации; `lastError`/out-`error`/JSON/CLI/логи EN; unit 281 / 228 727 (`ui engine text:*` 8/8), integration `engine status i18n` (57); ревью `approve with comments`; ASan на `8434a64`: сборка 1 386 s, `ctest` 12/12, `526.64 s`, targeted `ui engine text*,ui text*` 16/98 062, `engine status i18n*,automation:*` 43/2 329). Ветка `feat/p0-5b-engine-rest` от `5c937d1`: `e78bde0` + фикс `2af7021` → **merge `a922bbe`** (P0.5b-3; 14 файлов, +1 354/−29; +205 `Engine_*` = 395, всего `RRS_UI_TEXT_KEYS` 1 347; trim-шаблоны, `No mix scene for this region.`, `No input assigned…`/`No input device is open…`/`Arm a track before recording.`, `RenderReport`/`WavExport`/`Stems` (`Could not remove the new destination file: {path}`/`Backup is missing: {path}`/…), `\n`-шаблоны, `Engine_CouldNotStartOfflineRender`, Device (`AudioEngine`/`DeviceError.h` + `DevicePanel`), `ConcertRecordDialog`, `MixRecipe` ~55 частых причин + where-путь verbatim, `PluginSettingsTransfer`, `StudioProject` (ошибки + 15 warnings), `AudioImport`, `ConcertRecordSetup`, `ConcertRecording` UI-warnings, `InputTrackModel`/`InputGrouping`, A/B measure, WAV export; RU-словарь аргументов `localizeEngineArgument`/`russianEngineArgument` (`{parameter}`/`{label}` volume/pan, `{action}` 23/23, `{owner}`, `{inputs}`, `{limit}` вкл. 1..9 мин, `{scope}`), where-гард идемпотентности, `Engine_NotEnoughDiskForTake` «({n} кан.)»; ревью `approve with comments` (m1–m6) → `2af7021` закрыл m1/m2/m4/m6; m3/m5 — follow-up; числа: unit **282 / 272 100**, `engine status i18n` 1/1 (98), targeted 63/63 (2 543), Mac fast-set 3/3, `--i18n` OK, `add_test=12`; ASan на `2af7021`: сборка 1 403 s, `ctest` 12/12, `531.32 s` (integration 476.40 s), targeted ASan `ui engine text*,ui text*` 17/17 (141 422), integration `engine status i18n*` 1/1 (98)). **Ручная приёмка `MANUAL_TEST_I18N.md` §8 — pending у владельца** (нужна сборка из `main` `a922bbe`+). §7.34 |
 | R7 mentor v1 (out-of-app) (delivered) | **Доставлено merge `338ca03`** (`feat/r7-mentor` от `main` `2a525b6`: `5d190fd` `feat(studio): R7-1/R7-2/R7-3 mentor v1 — context.json export, opencode skill/agent, verifier` + фикс `130db15` → merge `338ca03`; `--no-ff --signoff`; **17 файлов, +3 445/−4**; новые `src/studio/MentorContext.h`, `MentorContextExport.{h,cpp}`, `src/studio/ExportCli.h`, `mentor/opencode/{skills/studio-mentor/SKILL.md,agents/studio-mentor.md,README.md}`, `scripts/check-mentor-context.py`, `mentor/acceptance/{README.md,sample-context.json,test_verifier.py}`; `.gitignore` + `.opencode/`/`__pycache__/`/`*.pyc`). Ревью `code-reviewer`: 1-й раунд `changes requested` (M1 canonical ordering `compareNatural`+ignore-case vs Python code-point — `Bus 2/Bus 10`, `Song 2/Song 10`, mixed-case warnings; M2 verifier `-60..12` vs движок `-100`; M3 `guide.sha256` пуст у установленной сборки/абс. путь docs в бинаре; миноры: конфликты с headless-флагами, скраб всех абс. путей, verifier-паттерны, тесты buses/sends/return/warnings, deny `execute`/`.env*` + `.opencode/` в `.gitignore`, README v2-пути, CLI-ошибки) → `130db15` → дельта **`approve with comments`** (блокеров/мажоров нет). **ASan на `130db15` (105, инкрементально):** сборка **1 637 s**, `ctest` **12/12**, **539.44 s** (unit 11.49 s, integration 477.93 s); targeted ASan `mentor context*,concert session:*` **12/12 (310)**. **Числа:** Mac fast-set **3/3**; unit Mac **285 / 272 291**, 105 **285 / 272 304**; targeted `mentor context*,export CLI*` **4/235**; integration 105 `mentor context*,concert session:*` **12/12 (310)**; `mentor/acceptance/test_verifier.py` **21 tests OK**; CLI `check_mentor_context` Mac+105 **rc 0** (fresh/repeat/custom/write-fail exit 1/raw-guard exit 2/early-flag exit 2/buses+sends+verifier/compiled guide hash); `--i18n` OK; `add_test=12`. **Что вошло:** R7-1 `context.json` схема v1 (`session`/`tracks[]` `gainDb` −100..12, плагины без `state`/base64, return-треки исключены/`buses[]`/`sends[]`/`master{gainDb,plugins[],masteringTargets}` `dither=false`/`regions[]`+`hasScene`/`markers[]`/`metrics[]` только `measured` из `studio/Renders/**/*.report.json`, без LRA/`warnings[]` со скрабом абс. путей/`guide{path,sha256}`; plain code-point порядок; повтор байт-в-байт кроме `generatedAt`; read-only `persist=false`; атомарная запись), `--open-project <dir> --export-context [<file>]` (конфликты → exit 2 до `--version`; guard `raw/`/`audiofiles/`/`record.json`/`journal.jsonl`/`report/` → exit 2; ошибка записи → exit 1, старый файл цел), compile-time `RAW_RADIO_STUDIO_GUIDE_SHA256` (`file(SHA256 docs/MIXING_GUIDE.md)`); R7-2 `mentor/opencode/` (skill `SKILL.md`, read-only агент v2 permissions deny `edit`/`shell`/`execute`/`subagent`/`webfetch`/`websearch`/read `.env*`/`*.env*`, README v2-пути/placeholder/`ollama list|pull`); R7-3 `scripts/check-mentor-context.py` (stdlib, без сети; схема/типы/диапазоны/порядок/дубли/запрещённые ключи и значения; `guide.sha256`; **21 unittest**), `mentor/acceptance/` (5 кейсов A1–A5 — pending, `sample-context.json` sha `840f92b4…bc0c9` = реальный SHA256 `docs/MIXING_GUIDE.md`), `tests/check_open_project_verify.py` → `check_mentor_context`. **Решения:** v1 = R7 out-of-app; in-app Assistant/`--agent` — отдельным решением (NG12); `JUCE_USE_CURL=0`; на 105 `qwen2.5vl:7b` без tool-calling — модель/адрес вне репо, выбирает владелец. **Ручной прогон 5 acceptance с реальной моделью — pending у владельца** (`MANUAL_TEST_AGENT.md`). Follow-up'ы — §7.37. §7.37 |
@@ -4029,6 +4040,90 @@ apply-предупреждений в статус; reorder треков/clip dr
   §3d, `EPIC9_GAPS.md` §5.4z12, `STUDIO_SPEC.md` 1.45.0, `PLAN_STUDIO_LEVEL.md`,
   `HANDOFF_NEXT_SESSION.md` §0, `docs/README.md`, `CHANGELOG.md` `[0.1.6-alpha]`.
 
+### 7.46 2026-12-27 MP3-экспорт в студии — LAME 3.100 (LGPL, shared lib), ID3v2.3, проверенный 320 kbps компаньон микса — **delivered (merge `fe4632f`); review delta `approve`; нужна сборка 0.1.7**
+
+- **Что и зачем:** решение владельца **D35** (2026-12-27) — к каждому экспорту микса
+  (сессия/регион) рядом с 24-битным WAV пишется **MP3 320 kbps CBR + ID3v2.3**; WAV остаётся
+  эталоном; дистрибуция/контрольные суммы — вне студии (NG11 переписан: FR-MM-13/FR-MST-7
+  пересмотрены, новые **FR-MST-8**, **NFR-L-6**, **D35**, **ADR 0007** Accepted).
+- **Ветка/коммиты:** `feat/mp3-export` от `a9415cd`: `25f56aa` `build: vendor LAME 3.100 encoder,
+  LGPL texts, packaging and rebuild guide` + `f13d01a` `feat(mp3): ID3v2.3 tags, LAME wrapper,
+  verified 320 kbps MP3 export and settings` + `ac9902d` `feat(export): MP3 companion for
+  region/mix renders, CLI flags and GUI wiring` + `ef4bff4` `fix(mp3): ID3v2.3 plain frame sizes,
+  single-region GUI export, review follow-ups` → **merge `fe4632f`** (`merge: MP3 export in the
+  studio — LAME 3.100 (LGPL, shared lib), ID3v2.3, verified 320 kbps companion for mix renders`;
+  **90 files, +33122/−118**). Новые файлы: `src/studio/Id3Tags.{h,cpp}`,
+  `src/studio/LameEncoder.{h,cpp}`, `src/studio/Mp3Export.{h,cpp}`,
+  `src/studio/ExportSettings.{h,cpp}`, `src/ui/ExportSettingsDialog.{h,cpp}`,
+  `scripts/check-lame-bundle.sh`, `third_party/lame/` (вендорено), `LICENSES/LAME-*.txt`,
+  `LICENSES/LGPL-2.1.txt`, `docs/REBUILD_WITH_LAME.md`.
+- **Лицензии (lawyer: GO with conditions — все закрыты):** LAME 3.100 encoder-only
+  (`libmp3lame/`, `include/lame.h`, portable `config.h`; `mpglib/`/`frontend/`/`i386/`/
+  `vector/*.c` исключены, `HAVE_MPGLIB` не определён → `nm` без `mpg123_*`); отдельная shared
+  библиотека `raw_radio_lame` (SONAME 0): macOS `@rpath/libmp3lame.0.dylib` в
+  `.app/Contents/Frameworks` (`LC_RPATH @executable_path/../Frameworks`), `.deb` — приватный
+  `/usr/lib/raw-radio-studio/libmp3lame.so.0` (`shlibs.local`, `dpkg-shlibdeps`), AppImage —
+  `usr/lib/`; dynamic link только; guard `scripts/check-lame-bundle.sh` в make-dmg/deb/appimage;
+  `LICENSES/LAME-LGPL-2.0.txt` + `LGPL-2.1.txt` (`gain_analysis`) + `LAME-LICENSE-NOTE.txt` +
+  `LICENSES/README.md`; `NOTICE` (блок LAME 3.100, relink, ссылка lame.sourceforge.io);
+  `DEPENDENCIES.md` (вендор 3.100, sha256, состав); About EN/RU — `LAME 3.100 (LGPL-2.0-or-later,
+  https://lame.sourceforge.io/)`.
+- **ID3v2.3 (`Id3Tags`):** allowlist/порядок `TIT2, TPE1, TPE2, TALB, TRCK, TYER, TCON, COMM`;
+  Latin-1 (enc 0) для ASCII / UTF-16LE+BOM (enc 1) для не-ASCII; **заголовок тега synchsafe,
+  размеры кадров — plain uint32 BE (v2.3!)**; без padding/`TSSE`/времени; валидация (пустые
+  пропуск, control chars, ≤255, год 4 цифры, track ≤ total); детерминизм; golden-тесты
+  (payload ≥128 B: 64-симв. кириллица → `00 00 00 83`, COMM 130 → `00 00 00 87`), round-trip.
+- **`LameEncoder`/`Mp3Export`:** 320 kbps CBR (`vbr_off`), joint stereo (моно → моно), quality 2,
+  `bWriteVbrTag=0` (нет Xing/Info), авто-ID3 off; частота как у WAV при 32/44.1/48 кГц, >48 →
+  ресемпл 48, <32 — отказ; кодирование из **mastered temp-WAV** (после `masterPlugins[]`/
+  `masterGainDb`, мастер-шины и R6 `normaliseByLUFS`/`limitTruePeak`; мониторный лимитер в
+  рендер не входит); верификация: decode `juce::MP3AudioFormat`, потоковый скан всех MPEG-1 L3
+  фреймов (CBR 320/частота/каналы), длительность в окне `[WAV, WAV+2 кадра]` + сверка с
+  LAME-формулой (576 + endPadding ∈ [576,1727] ⇒ excess ∈ [1152,2303]), round-trip тега, замер
+  `measured` движковым meter-путём; ошибка кодека/декода/верификации → пакет не ставится.
+- **`ExportSettings` + `Session`:** корневое свойство `rrsExportSettings` `{mp3Enabled, tags{title,
+  artist, albumArtist, album, genre, year, comment}}` в `.tracktionedit`; **отсутствие свойства →
+  `mp3Enabled=true`** (MP3 по умолчанию включён — решение владельца); одна undo `Export settings`
+  + save; не в recipe/сценах/`notes.json`; валидация тегов только при `mp3Enabled`.
+- **Отчёт/имена/атомарность:** опциональный блок `mp3 {file, bitrateKbps:320, cbr:true,
+  sampleRate, channels, tagVersion:"ID3v2.3", sizeBytes, durationSeconds, measured{valid,
+  integratedLufs, truePeakDb, samplePeakDb, error}, truePeakOverCeilingDb, warning?}`; warning
+  при TP > ceiling — только при активном потолке (`normaliseByLUFS && limitTruePeak`,
+  `evaluateMp3TruePeak`); без MP3 отчёт байт-совместим; атомарная установка WAV+report+MP3 с
+  rollback; cancel чистит temp; `<name>.wav` + `<name>.mp3`; регионы `<NN>_<label>.wav/.mp3`
+  (общий пул коллизий; одиночный GUI-регион №2+ → `TRCK N/N`).
+- **CLI:** `--mp3` (force on), `--no-mp3` (force off), `--mp3-tags <json>` (только
+  `--export-session`/`--export-regions`; **`title` с `--export-regions` → exit 2**; с `--verify`
+  запрещены; плохой JSON/год → exit 2 до рендера; конфликт `--mp3/--no-mp3` → exit 2);
+  приоритет CLI > сессия > default(true); stems/multitrack/`--selftest-midi` и A/B-замер — WAV
+  only.
+- **GUI:** диалог **`Export settings…`** (меню `Markup`; 440×384: тумблер `Also write MP3 (320
+  kbps) with mix exports` default ON + 7 полей тегов; Reset/Cancel/OK; валидация; серый при
+  busy/нет Edit; одна undo-транзакция); `Export mix`/`Export WAV`/`Export region` пишут
+  WAV+MP3+report; статус `Encoding MP3...`; битые теги → предупреждение `MP3 skipped: invalid
+  export tags: …` (не тихое отключение).
+- **Ревью/гейты:** раунд 1 `changes requested` (B1 synchsafe frame size вместо plain v2.3; B2
+  GUI одиночный регион №2+ падал `trackTotal`; M1 `--mp3-tags title` с `--export-regions`
+  игнорировался; миноры) → `ef4bff4` → дельта **`approve`** (остаточные миноры: USAGE/CHANGELOG
+  — docs-коммит; AppImage пересобрать до релиза). Гейты: Mac fast-set **3/3** (build 1120 s),
+  dmg smoke OK; `check_ui_ascii.py src --i18n` OK; `add_test=12`; Linux 105 Release полный
+  `ctest` **12/12** (529.46 s), unit **322 / 280 794**, integration **500**; ASan полный
+  `ctest` **12/12** (637.80 s, 0 ASan/LSan), targeted 6/6+6/6; deb+guard OK; AppImage — прошлый
+  smoke до подключения guard (пересборка до релиза — `devops`); mutagen 1.46.0 на 105
+  подтвердил ID3-теги (длины 64/130, `TRCK 1/1`).
+- **Известные ограничения:** длительность MP3 = WAV + 1..2 MPEG-кадра (LAME delay 576 +
+  POSTDELAY); TP-warning не ошибка; stems/multitrack — WAV only; closed-free/распространение не
+  входит в релиз; AppImage пересборка pending.
+- **Состояние/очередь:** установленная 0.1.6 (`a9415cd`) MP3-экспорта **не содержит** — нужна
+  сборка **0.1.7** (release-bump коммит следом) + dmg + установка + приёмка
+  `MANUAL_TEST_MP3.md` (pending у владельца). Далее — Epic 10 devices (решение владельца
+  отменило FR-RTM-15 — вне этого релиза).
+- **Доки:** `STUDIO_SPEC.md` 1.46.0 (NG11, FR-MM-13, FR-MST-7/8, NFR-L-6, D28/D35, §7.7),
+  `adr/0007-mp3-encoding-lame.md` + `adr/README.md`, `USAGE.md`/`USAGE_RU.md` §21 (+ §7/§13),
+  `MANUAL_TEST_MP3.md`, `PLUGIN_SET.md` §6, `EPIC9_GAPS.md` §5.4z13 + R6-7, `PLAN_MIX_MASTERING.md`
+  (C8/R6-7/§9), `PLAN_STUDIO_LEVEL.md` §10, `HANDOFF_NEXT_SESSION.md` §0, `docs/README.md`,
+  `CHANGELOG.md` `[0.1.7-alpha]`.
+
 ## 8. Сборка, гейты, установка
 
 > **Решение владельца 2026-12-22 (процесс, ускорение без ущерба качеству).** Release-сборки и
@@ -4202,6 +4297,81 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
   счётчики кейсов после C8–C12 (`grep -c add_test` = 12, бинари не пересобирались).
 
 ## 11. Стартовый промпт для следующей сессии (сведение/мастеринг)
+
+```text
+Repo: raw-radio-studio, main HEAD fe4632f (merge: MP3 export in the studio — LAME 3.100 (LGPL,
+shared lib), ID3v2.3, verified 320 kbps companion for mix renders; branch feat/mp3-export from
+a9415cd: 25f56aa build: vendor LAME 3.100 encoder, LGPL texts, packaging and rebuild guide +
+f13d01a feat(mp3): ID3v2.3 tags, LAME wrapper, verified 320 kbps MP3 export and settings +
+ac9902d feat(export): MP3 companion for region/mix renders, CLI flags and GUI wiring + ef4bff4
+fix(mp3): ID3v2.3 plain frame sizes, single-region GUI export, review follow-ups; 90 files,
++33122/-118) + docs commit + release-bump 0.1.7 (local, not pushed). What shipped: LAME 3.100
+encoder-only vendored in third_party/lame (libmp3lame/, include/lame.h, portable config.h;
+mpglib/frontend/i386/vector/*.c excluded, HAVE_MPGLIB undefined, nm no mpg123_*); separate
+shared lib raw_radio_lame (SONAME 0): macOS @rpath/libmp3lame.0.dylib in .app/Contents/Frameworks
+(LC_RPATH @executable_path/../Frameworks), .deb /usr/lib/raw-radio-studio/libmp3lame.so.0
+(shlibs.local), AppImage usr/lib/; guard scripts/check-lame-bundle.sh wired in
+make-dmg/deb/appimage; LICENSES/LAME-LGPL-2.0.txt + LGPL-2.1.txt (gain_analysis) +
+LAME-LICENSE-NOTE.txt + README; NOTICE, DEPENDENCIES.md (sha256, composition),
+docs/REBUILD_WITH_LAME.md; About EN/RU line "LAME 3.100 (LGPL-2.0-or-later,
+https://lame.sourceforge.io/)"; lawyer GO with conditions — all closed. ID3v2.3 own writer/reader
+(Id3Tags): allowlist/order TIT2,TPE1,TPE2,TALB,TRCK,TYER,TCON,COMM; Latin-1 (enc 0) ASCII /
+UTF-16LE+BOM (enc 1) non-ASCII; tag header synchsafe, frame sizes PLAIN uint32 BE (v2.3!); no
+padding/TSSE/time; validation (empty skipped, control chars, <=255, year 4 digits, track <=
+total); deterministic; golden tests (>=128-byte payloads, 64-char Cyrillic -> 00 00 00 83, COMM
+130 -> 00 00 00 87). LameEncoder/Mp3Export: 320 kbps CBR (vbr_off), joint stereo (mono -> mono),
+quality 2, bWriteVbrTag=0 (no Xing/Info), auto-ID3 off; rate follows WAV at 32/44.1/48 kHz, >48
+resampled to 48, <32 refused; encoded from the mastered temp WAV (after masterPlugins[]/
+masterGainDb, master bus and R6 normaliseByLUFS/limitTruePeak; monitor limiter not in render);
+verify: decode juce::MP3AudioFormat, full MPEG-1 L3 frame scan (CBR 320/rate/channels), duration
+window [WAV, WAV+2 frames] + LAME formula (576 + endPadding in [576,1727] => excess in
+[1152,2303]), tag round-trip, engine-meter measured; any failure -> nothing installed.
+ExportSettings + Session: root property rrsExportSettings {mp3Enabled, tags{title, artist,
+albumArtist, album, genre, year, comment}} in .tracktionedit; missing property ->
+mp3Enabled=true (default ON, owner decision); one undo "Export settings" + save; not in
+recipe/scenes/notes; tags validated only when enabled. Report/names: optional mp3 {file,
+bitrateKbps:320, cbr:true, sampleRate, channels, tagVersion:"ID3v2.3", sizeBytes,
+durationSeconds, measured{valid, integratedLufs, truePeakDb, samplePeakDb, error},
+truePeakOverCeilingDb, warning?}; TP warning only when ceiling active (normaliseByLUFS &&
+limitTruePeak); WAV-only report byte-compatible; atomic WAV+report+MP3 install with rollback;
+cancel cleans temps; <name>.wav + <name>.mp3; regions <NN>_<label>.wav/.mp3 (shared collision
+pool; single GUI region N -> TRCK N/N). CLI: --mp3 / --no-mp3 / --mp3-tags <json> (title
+forbidden with --export-regions -> exit 2; not with --verify; bad JSON/year -> exit 2 before
+render; conflict -> exit 2); precedence CLI > session > default(true); stems/multitrack/
+--selftest-midi and A/B measurement WAV only. GUI: Export settings... dialog (Markup menu,
+440x384, toggle "Also write MP3 (320 kbps) with mix exports" default ON + 7 tag fields,
+Reset/Cancel/OK, validation, disabled while busy/no Edit, own undo transaction); Export
+mix/Export WAV/Export region write WAV+MP3+report; status "Encoding MP3..."; invalid tags ->
+warning "MP3 skipped: invalid export tags: ...". Review round 1 changes requested (B1 synchsafe
+frame size vs plain v2.3; B2 GUI single region #2+ trackTotal; M1 --mp3-tags title with
+--export-regions; minors) -> ef4bff4 -> delta APPROVE (residual minors: USAGE/CHANGELOG — this
+docs commit; AppImage rebuild before release). Gates: Mac fast-set 3/3 (build 1120 s), dmg
+smoke OK; check_ui_ascii.py src --i18n OK; add_test=12; Linux 105 Release full ctest 12/12
+529.46 s, unit 322 / 280 794, integration 500; ASan full ctest 12/12 637.80 s (0 ASan/LSan),
+targeted 6/6+6/6; deb+guard OK; AppImage smoke predates guard wiring; mutagen 1.46.0 on 105
+confirmed tags (lengths 64/130, TRCK 1/1). Spec 1.46.0: NG11 rewritten (no distribution/
+checksums/upload in-app; WAV canon + opt-out default-on MP3 companion; stems/multitrack WAV
+only), FR-MM-13/FR-MST-7 revised, new FR-MST-8, NFR-L-6, D35 (D28 revised), ADR 0007 Accepted.
+Installed 0.1.6 (a9415cd) does NOT contain MP3 export. NEEDED NOW: (1) build 0.1.7
+(scripts/local-macos-build.sh --jobs 4 --test is compile/test only; full dmg via
+packaging/macos/make-dmg.sh; rebuild AppImage with guard before release — devops);
+(2) install/dmg swap + quarantine, verify installed binary + sha256 + --version 0.1.7, check
+libmp3lame.0.dylib in Contents/Frameworks; (3) hand 0.1.7 to the owner: manual acceptance
+MANUAL_TEST_MP3.md [M0]-[M6] (Export settings dialog default on/tags/validation/undo/reopen;
+Export mix/Export WAV/Export region for region 1 and #2+ -> WAV+MP3+report, TRCK 2/N; MP3 320
+CBR 48k stereo, ID3v2.3 incl. Cyrillic and >=128-byte tags, duration +1..2 frames; TP warning
+only with active ceiling; --no-mp3/--mp3-tags exits; broken tags warning "MP3 skipped";
+cancel/overwrite; stems/multitrack no MP3; LAME lib + LICENSES + About in dmg/deb/AppImage).
+Queue after 0.1.7: owner manual acceptance MANUAL_TEST_MP3.md; earlier pending manuals
+(MANUAL_TEST_0.1.4.md, Epic 8 [3]/[4]/[5], R7 manual, P5 owner acceptance, P2 [2-1d]);
+next epic — Epic 10 devices (FR-RTM-15 cancelled by owner — separate scope, not this
+release); pair write-on-move/mode/strip FR-MX-4 follow-ups; cleanup candidates only by owner
+decision. Details: HANDOFF_MIX_MASTERING.md 7.46/1/11, HANDOFF_NEXT_SESSION.md §0,
+EPIC9_GAPS.md §5.4z13, STUDIO_SPEC.md 1.46.0, CHANGELOG.md [0.1.7-alpha], docs/README.md,
+adr/0007-mp3-encoding-lame.md.
+```
+
+Earlier prompt (automation lane UX fix / 0.1.6, 2026-12-27 — history):
 
 ```text
 Repo: raw-radio-studio, main HEAD 8b836d4 (merge: automation lane UX fix (baseline/readout,

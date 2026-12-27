@@ -31,7 +31,9 @@ service (finished recordings are uploaded by hand, outside the app).
 > `audiofiles/`, preallocation, disk guard, device-loss auto-stop, RF64 repair), opens that session —
 > or one recorded by `cm-record` — **read-only** with its markers and regions, mixes it with
 > third-party plugins, masters it to a LUFS / true-peak target and delivers 24-bit WAV. No DSP of our
-> own, no external DAW, no bit-exact reproducibility promise, no MP3 in-app, and no
+> own, no external DAW, no bit-exact reproducibility promise, no in-app distribution/upload
+> (a mix render may carry an opt-out verified 320 kbps MP3 + ID3v2.3 companion next to the WAV
+> since 0.1.7 — vendored LAME 3.100 as a separate LGPL shared library, ADR 0007 / D35), and no
 > live-concert switch until soak parity passes.
 > See [`docs/STUDIO_SPEC.md` §3.10](docs/STUDIO_SPEC.md#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open)
 > (recording) and [§3.9](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host)
@@ -564,8 +566,13 @@ see [`LICENSE`](LICENSE).
 
 This project combines Tracktion Engine (GPLv3-or-later, free tier) and JUCE
 (AGPLv3, free tier); the combined work is distributed under **AGPLv3** via GPLv3
-§13 / AGPLv3 §13. Third-party licensing composition and the pinned inventory are
-documented in [`NOTICE`](NOTICE) and [`LICENSES/`](LICENSES/).
+§13 / AGPLv3 §13. MP3 export uses the vendored **LAME 3.100** encoder
+(LGPL-2.0-or-later; `gain_analysis` LGPL-2.1-or-later) shipped as a **separate
+shared library** (`libmp3lame.0.dylib` / `libmp3lame.so.0`) linked dynamically;
+its texts are in [`LICENSES/`](LICENSES/) and the relink/replace guide is
+[`docs/REBUILD_WITH_LAME.md`](docs/REBUILD_WITH_LAME.md). Third-party licensing
+composition and the pinned inventory are documented in [`NOTICE`](NOTICE) and
+[`LICENSES/`](LICENSES/).
 
 ## Links
 

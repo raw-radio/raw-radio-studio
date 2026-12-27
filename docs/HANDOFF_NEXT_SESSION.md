@@ -2,13 +2,25 @@
 
 Компактный снимок состояния проекта `raw-radio-studio` для новой сессии оркестратора. Полный
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6,
-§7.7–§7.45, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z12`,
+§7.7–§7.46, §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4z13`,
 `§5.6`, `§5.7`), [`EPIC8_GAPS.md`](EPIC8_GAPS.md) (фаза 5c); план —
 [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §1.5b, §2, §2b, §4, §3, §5, §5.5, §5.7, §6, §7);
-канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.45.0**; **Epic 8 фаза 5c —
-delivered in code**; автоматизация P2-1/P2-2 доставлена, фикс UX лейна + pair-трим — 0.1.6).
+канон требований — [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (**1.46.0**; **Epic 8 фаза 5c —
+delivered in code**; автоматизация P2-1/P2-2 доставлена; **MP3-экспорт (LAME 3.100 + ID3v2.3)
+доставлен `fe4632f` — 0.1.7**).
 
-## 0. Снимок 2026-12-27 (новый) — 0.1.6 (`a9415cd`, тег `v0.1.6-alpha`) собрана и установлена; приёмка — владельцу
+## 0. Снимок 2026-12-27 (новый) — MP3-экспорт (LAME 3.100 shared lib, ID3v2.3) доставлен merge `fe4632f`; нужна сборка 0.1.7
+
+| Что | Значение |
+|---|---|
+| Ветка / HEAD | **`main` HEAD `fe4632f`** — `merge: MP3 export in the studio — LAME 3.100 (LGPL, shared lib), ID3v2.3, verified 320 kbps companion for mix renders`; ветка `feat/mp3-export` от `a9415cd`: `25f56aa` (build: vendor LAME + лицензии + упаковка + REBUILD guide) + `f13d01a` (feat: ID3v2.3, `LameEncoder`, `Mp3Export`, `ExportSettings`) + `ac9902d` (feat: `RegionExport`/CLI/GUI) + `ef4bff4` (review fix); **90 файлов, +33122/−118**; docs-коммит и release-bump **0.1.7** (локально, не запушены) |
+| Что вошло | MP3 320 kbps CBR + ID3v2.3 рядом с WAV для микса (сессия/регион; GUI `Export mix`/`Export WAV`/`Export region`, CLI `--export-session`/`--export-regions`), по умолчанию ON (`rrsExportSettings.mp3Enabled`, отсутствие → on); LAME 3.100 encoder-only отдельной shared lib (`raw_radio_lame`: dmg/deb/AppImage, dynamic link, `mpglib`/`frontend` исключены) + лицензии `LICENSES/LAME-*`/`LGPL-2.1.txt` + `NOTICE`/`DEPENDENCIES.md`/`REBUILD_WITH_LAME.md` + guard; свой ID3v2.3 writer (заголовок synchsafe, размеры кадров plain BE; `TIT2,TPE1,TPE2,TALB,TRCK,TYER,TCON,COMM`, Latin-1/UTF-16LE+BOM); кодирование из mastered WAV, decode + скан всех фреймов + окно длительности, fail-closed; отчёт `mp3{…}` + TP-warning при активном потолке; `Export settings...` диалог (440×384, тумблер default ON + 7 тегов); CLI `--mp3`/`--no-mp3`/`--mp3-tags` (title только session); stems/multitrack/A-B — WAV only |
+| Ревью / гейты | `code-reviewer`: раунд 1 `changes requested` (B1 synchsafe frame size vs plain v2.3; B2 GUI одиночный регион №2+ `trackTotal`; M1 `--mp3-tags title` с `--export-regions`; миноры) → `ef4bff4` → дельта **`approve`** (остаточные миноры: USAGE/CHANGELOG — docs-коммит; AppImage пересобрать до релиза). Гейты: Mac fast-set **3/3** (build 1120 s), dmg smoke OK; `check_ui_ascii.py src --i18n` OK; `add_test=12`; Linux 105 Release `ctest` **12/12** (529.46 s), unit **322 / 280 794**, integration **500**; ASan `ctest` **12/12** (637.80 s, 0 ASan/LSan), targeted 6/6+6/6; deb+guard OK; mutagen 1.46.0 подтвердил теги (64/130, `TRCK 1/1`) |
+| Статус | **delivered in code** (merge `fe4632f`); установленная 0.1.6 (`a9415cd`) MP3-экспорта **не содержит**; спека **1.46.0** (NG11 переписан, FR-MM-13/FR-MST-7 пересмотрены, новые FR-MST-8, NFR-L-6, D35, ADR 0007) |
+| Очередь | **сборка 0.1.7 → dmg (AppImage пересобрать с guard — devops) → установка → приёмка `MANUAL_TEST_MP3.md` `[M0]`–`[M6]`** → ранее pending приёмки (`MANUAL_TEST_0.1.4.md`, Epic 8 `[3]`/`[4]`/`[5]`, R7 manual, P5, P2 `[2-1d]`) → далее **Epic 10 devices** (FR-RTM-15 отменено решением владельца — отдельный scope, не этот релиз); pair write-on-move/mode/strip (FR-MX-4) |
+| Детали | `HANDOFF_MIX_MASTERING.md` §7.46/§1/§11; `CHANGELOG.md` `[0.1.7-alpha]`; `STUDIO_SPEC.md` 1.46.0; `docs/USAGE_RU.md` §21; `docs/MANUAL_TEST_MP3.md`; `docs/adr/0007-mp3-encoding-lame.md`; `docs/README.md` |
+
+## 0-pre-0.1.7 2026-12-27 — 0.1.6 (`a9415cd`, тег `v0.1.6-alpha`) собрана и установлена; приёмка — владельцу (история)
 
 | Что | Значение |
 |---|---|

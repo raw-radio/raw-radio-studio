@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.45.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.46.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -22,8 +22,18 @@ licensing/corresponding-source section).
   using the actual UI names.
 - [`USAGE_RU.md`](USAGE_RU.md) — Russian translation of the usage guide (the
   English [`USAGE.md`](USAGE.md) is authoritative if they diverge).
-- [`../DEPENDENCIES.md`](../DEPENDENCIES.md) — pinned submodules, exact SHAs, and
-  the JUCE 9 ↔ Tracktion Engine compatibility verdict.
+- [`../DEPENDENCIES.md`](../DEPENDENCIES.md) — pinned submodules, exact SHAs, the
+  JUCE 9 ↔ Tracktion Engine compatibility verdict, and the vendored LAME 3.100 encoder
+  (MP3 export, LGPL-2.0-or-later, separate shared library).
+- [`REBUILD_WITH_LAME.md`](REBUILD_WITH_LAME.md) — rebuilding / replacing the bundled
+  `libmp3lame` shared library (macOS `.app`, `.deb`, AppImage), the licence texts it
+  carries, the bundle guard `scripts/check-lame-bundle.sh`.
+- [`adr/0007-mp3-encoding-lame.md`](adr/0007-mp3-encoding-lame.md) — ADR 0007 (D35,
+  FR-MST-8): MP3 companion of mix renders — LAME 3.100 as a separate shared lib, own
+  ID3v2.3 writer, verified 320 kbps CBR, default on.
+- [`MANUAL_TEST_MP3.md`](MANUAL_TEST_MP3.md) — manual acceptance checklist for the MP3
+  export (settings dialog, GUI/CLI renders, tags, duration, true-peak warning, library in
+  the artifacts).
 - [`../CONTRIBUTING.md`](../CONTRIBUTING.md) — DCO sign-off and PR flow.
 - [`DEVELOPMENT.md`](DEVELOPMENT.md) — the gate order for any change package (local
   Release + ASan `ctest` → CI → **mandatory code review `approve`** → owner
@@ -321,13 +331,20 @@ licensing/corresponding-source section).
   баг recording-session reopen был только в 0.1.4 (`aed06c0`); установленная **0.1.6** (`a9415cd`/`v0.1.6-alpha`,
   ранее 0.1.5 `c0e30bd`/`v0.1.5-alpha`) содержит фикс `7577cca` и фикс auto-lane/pair (`8b836d4`), концерты
   владельца восстановлены и проверены `--verify` (`ok:true`; см. `HANDOFF_MIX_MASTERING.md` §7.44).
+- [`MANUAL_TEST_MP3.md`](MANUAL_TEST_MP3.md) — **MP3 export manual acceptance checklist**
+  (`fe4632f`, 0.1.7): `Export settings…` dialog, GUI/CLI renders (regions 1 and №2+, `TRCK NN/Total`),
+  MP3 320 kbps CBR 48k stereo, ID3v2.3 (Cyrillic, ≥128-byte tags), duration +1..2 frames,
+  true-peak warning, `--no-mp3`/`--mp3-tags`, broken-tags warning, cancel/overwrite, stems WAV
+  only, `libmp3lame` + `LICENSES/` in dmg/deb/AppImage.
 - [`UX_AB_REFERENCE.md`](UX_AB_REFERENCE.md) — **reference A/B panel — UX spec (implemented, P4-3c
   `922a110`)**: 56 px bar geometry and overflow tiers, states and flows, span semantics, the 38
   `Ab_*` EN/RU keys with layout budgets, manual checks (§9).
 - [`USAGE.md`](USAGE.md) / [`USAGE_RU.md`](USAGE_RU.md) — §18 describes the reference A/B panel
   (controls, span, Measure/Cancel, refusals, v1 limitations); §19 describes mastering settings
   (toolbar/Markup entry points, dialog fields/ranges/validation, per-session `rrsMasteringTargets`,
-  CLI override and number format, dither off at 24-bit, hold-back caveat, plugin-free path).
+  CLI override and number format, dither off at 24-bit, hold-back caveat, plugin-free path);
+  §21 describes the MP3 export (LAME 3.100 shared lib, ID3v2.3, default on, `Export settings…`,
+  CLI `--mp3`/`--no-mp3`/`--mp3-tags`, report `mp3` block, TP warning).
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).
@@ -375,7 +392,10 @@ licensing/corresponding-source section).
   **0005** the recorder switch gate (soak parity before live concerts); **0006** stereo spread /
   width (Haas / doubler / widener) and own plugins as separate plugin projects (D34/FR-MM-17,
   clarification of NG9/FR-MM-2, NFR-L-5 — never bundled; mono check is a measurement —
-  `MONO_CHECK.md`). They expand decisions D26–D31/D34 in `STUDIO_SPEC.md` §12 (D32 fixes the routing matrix);
+  `MONO_CHECK.md`); **0007** MP3 companion of mix renders — vendored LAME 3.100 (LGPL-2.0-or-later,
+  separate shared lib, dynamic link), own ID3v2.3 writer, verified 320 kbps CBR, default on,
+  TP warning (D35/FR-MST-8/NFR-L-6, revises D28/NG11). They expand decisions D26–D31/D34/D35 in
+  `STUDIO_SPEC.md` §12 (D32 fixes the routing matrix);
   requirements are FR-CM-*, FR-MM-*, FR-CAP-*, FR-MX-*, FR-MET-*, FR-LIM-*, FR-AUT-*,
   FR-MST-*, FR-AB-*, FR-RTM-*, NFR-MM-*, NFR-CAP-*, NFR-MX-* and NFR-MST-* in
   §3.9 / §3.10 / §3.11–§3.13 / §3.15 / §4.8–§4.10.
