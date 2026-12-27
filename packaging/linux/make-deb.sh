@@ -63,10 +63,27 @@ PKG="${WORK}/raw-radio-studio"
 mkdir -p \
     "${PKG}/DEBIAN" \
     "${PKG}/usr/bin" \
+    "${PKG}/usr/lib/raw-radio-studio" \
     "${PKG}/usr/share/applications" \
     "${PKG}/usr/share/doc/raw-radio-studio"
 
 install -m 0755 "${BIN}" "${PKG}/usr/bin/raw-radio-studio"
+
+# LGPL: libmp3lame is a SEPARATE shared library in a PRIVATE directory (never
+# the system /usr/lib). The binary's rpath ($ORIGIN/../lib/raw-radio-studio)
+# finds it there. Verify the dynamic dependency (DT_NEEDED) instead of relying
+# on an implicit transitive link.
+LAME_LIB="$(rrs_resolve_lame_library "${BIN}")" || exit 1
+install -m 0755 "${LAME_LIB}" "${PKG}/usr/lib/raw-radio-studio/libmp3lame.so.0"
+if command -v readelf >/dev/null 2>&1; then
+    if ! readelf -d "${BIN}" | grep -q 'NEEDED.*libmp3lame'; then
+        echo "error: ${BIN} does not dynamically link libmp3lame (DT_NEEDED missing)" >&2
+        exit 1
+    fi
+fi
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+bash "${REPO_ROOT}/scripts/check-lame-bundle.sh" \
+    --lib "${PKG}/usr/lib/raw-radio-studio/libmp3lame.so.0" --binary "${BIN}"
 install -m 0644 "${SCRIPT_DIR}/raw-radio-studio.desktop" \
     "${PKG}/usr/share/applications/raw-radio-studio.desktop"
 
@@ -102,13 +119,20 @@ fi
 # Install notes (Debian + AppImage + the libfuse2 caveat on Ubuntu 24.04).
 [[ -f "${SCRIPT_DIR}/INSTALL.txt" ]] && cp "${SCRIPT_DIR}/INSTALL.txt" \
     "${DOC_DIR}/INSTALL.txt"
+# LAME rebuild/replace instructions (LGPL relink obligation).
+if [[ -f "${REPO_ROOT}/docs/REBUILD_WITH_LAME.md" ]]; then
+    cp "${REPO_ROOT}/docs/REBUILD_WITH_LAME.md" "${DOC_DIR}/REBUILD_WITH_LAME.md"
+fi
 
 INSTALLED_KB="$(du -sk "${PKG}/usr" | awk '{print $1}')"
 
 # --- Runtime dependencies (auto) --------------------------------------------
 # A minimal debian/control is required for dpkg-shlibdeps to resolve the package
-# that owns the executable.
+# that owns the executable. `debian/shlibs.local` tells dpkg-shlibdeps that
+# libmp3lame.so.0 is shipped by THIS package (private dir), so it does not
+# look for a system libmp3lame package.
 mkdir -p "${PKG}/debian"
+echo "libmp3lame 0 raw-radio-studio" > "${PKG}/debian/shlibs.local"
 cat > "${PKG}/debian/control" <<EOF
 Source: raw-radio-studio
 Section: sound
@@ -127,9 +151,10 @@ FALLBACK_DEPS="libasound2t64, libatomic1, libfontconfig1, libfreetype6, libc6, l
 
 DEPS=""
 if command -v dpkg-shlibdeps >/dev/null 2>&1; then
-    DEPS="$(cd "${PKG}" && dpkg-shlibdeps -O --ignore-missing-info \
-            -e usr/bin/raw-radio-studio 2>/dev/null \
-            | sed -n 's/^shlibs:Depends=//p' || true)"
+    DEPS="$(cd "${PKG}" && LD_LIBRARY_PATH="${PKG}/usr/lib/raw-radio-studio" \
+            dpkg-shlibdeps -O --ignore-missing-info \
+            -e usr/bin/raw-radio-studio -e usr/lib/raw-radio-studio/libmp3lame.so.0 \
+            2>/dev/null | sed -n 's/^shlibs:Depends=//p' || true)"
 fi
 if [[ -z "${DEPS}" ]]; then
     echo "warning: dpkg-shlibdeps unavailable/failed; using static dependency list" >&2

@@ -48,6 +48,9 @@
 #include "studio/ExportCli.h"
 #include "studio/MentorContext.h"
 #include "studio/MasteringTargets.h"
+#include "studio/Id3Tags.h"
+#include "studio/ExportSettings.h"
+#include "studio/Mp3Export.h"
 #include "ui/MasteringSettingsModel.h"
 #include "ui/ActionRowLayout.h"
 #include "studio/UnicodeNfc.h"
@@ -21688,4 +21691,558 @@ TEST_CASE ("punch plan: effective window follows the cursor (B1) and overlapping
     CHECK (partial.splitPoints[1].time == doctest::Approx (5.0));
     CHECK (partial.splitTimes == std::vector<double> { 2.0, 5.0 });
     CHECK (partial.muteClipIndices == std::vector<int> { 0, 1 });
+}
+
+
+// ============================================================================
+// MP3 export (LAME companion): ID3v2.3 writer/reader + export settings.
+// ============================================================================
+TEST_CASE ("MP3 export: ID3v2.3 golden bytes, fixed frame order, deterministic")
+{
+    using namespace rrs::id3;
+
+    // --- golden bytes: title "Hi" + artist "A" (both Latin-1, encoding 0) ------
+    Id3Tags minimal;
+    minimal.title = "Hi";
+    minimal.artist = "A";
+    juce::String error;
+    std::vector<std::uint8_t> bytes;
+    REQUIRE (buildId3v23 (minimal, bytes, error));
+    INFO (error.toStdString());
+
+    const std::vector<std::uint8_t> expected {
+        'I', 'D', '3', 3, 0, 0, 0, 0, 0, 0x19,
+        'T', 'I', 'T', '2', 0, 0, 0, 3, 0, 0, 0, 'H', 'i',
+        'T', 'P', 'E', '1', 0, 0, 0, 2, 0, 0, 0, 'A'
+    };
+    CHECK (bytes == expected);
+
+    // Determinism: same input -> identical bytes.
+    std::vector<std::uint8_t> again;
+    REQUIRE (buildId3v23 (minimal, again, error));
+    CHECK (again == bytes);
+
+    // --- full set: fixed frame order TIT2,TPE1,TPE2,TALB,TRCK,TYER,TCON,COMM ---
+    Id3Tags full;
+    full.title = "Song";
+    full.artist = "Artist";
+    full.albumArtist = "Album Artist";
+    full.album = "Record";
+    full.genre = "Rock";
+    full.year = "2026";
+    full.comment = "Live recording";
+    full.track = 3;
+    full.trackTotal = 12;
+
+    std::vector<std::uint8_t> fullBytes;
+    REQUIRE (buildId3v23 (full, fullBytes, error));
+    INFO (error.toStdString());
+    REQUIRE (fullBytes.size() > 10);
+    CHECK (fullBytes[0] == 'I');
+    CHECK (fullBytes[1] == 'D');
+    CHECK (fullBytes[2] == '3');
+    CHECK (fullBytes[3] == 3);
+    CHECK (fullBytes[4] == 0);
+    CHECK (fullBytes[5] == 0);
+
+    auto findFrame = [&fullBytes] (const char* id)
+    {
+        for (std::size_t i = 10; i + 4 <= fullBytes.size(); ++i)
+            if (fullBytes[i] == (std::uint8_t) id[0] && fullBytes[i + 1] == (std::uint8_t) id[1]
+                && fullBytes[i + 2] == (std::uint8_t) id[2]
+                && fullBytes[i + 3] == (std::uint8_t) id[3])
+                return (int) i;
+
+        return -1;
+    };
+
+    const int posTit2 = findFrame ("TIT2");
+    const int posTpe1 = findFrame ("TPE1");
+    const int posTpe2 = findFrame ("TPE2");
+    const int posTalb = findFrame ("TALB");
+    const int posTrck = findFrame ("TRCK");
+    const int posTyer = findFrame ("TYER");
+    const int posTcon = findFrame ("TCON");
+    const int posComm = findFrame ("COMM");
+    REQUIRE (posTit2 > 0);
+    REQUIRE (posTpe1 > 0);
+    REQUIRE (posTpe2 > 0);
+    REQUIRE (posTalb > 0);
+    REQUIRE (posTrck > 0);
+    REQUIRE (posTyer > 0);
+    REQUIRE (posTcon > 0);
+    REQUIRE (posComm > 0);
+    CHECK (posTit2 < posTpe1);
+    CHECK (posTpe1 < posTpe2);
+    CHECK (posTpe2 < posTalb);
+    CHECK (posTalb < posTrck);
+    CHECK (posTrck < posTyer);
+    CHECK (posTyer < posTcon);
+    CHECK (posTcon < posComm);
+    CHECK (findFrame ("TSSE") < 0);
+
+    // No padding: tag size equals the frame bytes exactly.
+    const std::uint32_t tagSize = ((std::uint32_t) (fullBytes[6] & 0x7F) << 21)
+                                  | ((std::uint32_t) (fullBytes[7] & 0x7F) << 14)
+                                  | ((std::uint32_t) (fullBytes[8] & 0x7F) << 7)
+                                  | (std::uint32_t) (fullBytes[9] & 0x7F);
+    CHECK ((std::size_t) (10 + tagSize) == fullBytes.size());
+
+    // Round-trip.
+    const auto parsed = parseId3v23 (fullBytes.data(), fullBytes.size());
+    REQUIRE (parsed.present);
+    CHECK (parsed.error.isEmpty());
+    CHECK (sameTags (parsed.tags, full));
+    CHECK (parsed.tags.track == 3);
+    CHECK (parsed.tags.trackTotal == 12);
+    CHECK (parsed.totalBytes == (int) fullBytes.size());
+
+    // --- Cyrillic / non-Latin-1 -> UTF-16LE with BOM, round-trips --------------
+    Id3Tags cyrillic;
+    cyrillic.title = juce::String::fromUTF8 ("\xD0\x9F\xD0\xB5\xD1\x81\xD0\xBD\xD1\x8F");
+    cyrillic.artist = juce::String::fromUTF8 ("\xD0\x98\xD1\x81\xD0\xBF\xD0\xBE\xD0\xBB\xD0\xBD\xD0\xB8\xD1\x82\xD0\xB5\xD0\xBB\xD1\x8C");
+    cyrillic.comment = juce::String::fromUTF8 ("\xD0\x9A\xD0\xBE\xD0\xBC\xD0\xBC\xD0\xB5\xD0\xBD\xD1\x82\xD0\xB0\xD1\x80\xD0\xB8\xD0\xB9");
+    cyrillic.year = "2026";
+    std::vector<std::uint8_t> cyrBytes;
+    REQUIRE (buildId3v23 (cyrillic, cyrBytes, error));
+    // First frame TIT2 payload starts with encoding 1, BOM FF FE.
+    REQUIRE (cyrBytes.size() > 14);
+    CHECK (cyrBytes[10] == 'T');
+    CHECK (cyrBytes[11] == 'I');
+    CHECK (cyrBytes[12] == 'T');
+    CHECK (cyrBytes[13] == '2');
+    CHECK (cyrBytes[20] == 1);
+    CHECK (cyrBytes[21] == 0xFF);
+    CHECK (cyrBytes[22] == 0xFE);
+    const auto cyrParsed = parseId3v23 (cyrBytes.data(), cyrBytes.size());
+    CHECK (cyrParsed.error.isEmpty());
+    CHECK (sameTags (cyrParsed.tags, cyrillic));
+
+    // --- empty fields skipped; all-empty -> no tag -----------------------------
+    Id3Tags sparse;
+    sparse.title = "";
+    sparse.artist = "Only Artist";
+    sparse.album = "  ";
+    std::vector<std::uint8_t> sparseBytes;
+    REQUIRE (buildId3v23 (sparse, sparseBytes, error));
+    CHECK (findFrame ("TPE1") >= 0);
+    {
+        bool hasTit2 = false;
+        for (std::size_t i = 10; i + 4 <= sparseBytes.size(); ++i)
+            if (sparseBytes[i] == 'T' && sparseBytes[i + 1] == 'I'
+                && sparseBytes[i + 2] == 'T' && sparseBytes[i + 3] == '2')
+                hasTit2 = true;
+        CHECK_FALSE (hasTit2);
+    }
+    const auto sparseParsed = parseId3v23 (sparseBytes.data(), sparseBytes.size());
+    CHECK (sparseParsed.tags.artist == "Only Artist");
+    CHECK (sparseParsed.tags.title.isEmpty());
+
+    Id3Tags empty;
+    std::vector<std::uint8_t> emptyBytes;
+    REQUIRE (buildId3v23 (empty, emptyBytes, error));
+    CHECK (emptyBytes.empty());
+    CHECK (empty.isEmpty());
+
+    // --- validation ------------------------------------------------------------
+    auto invalid = [] (Id3Tags tags, const juce::String& expectedFragment)
+    {
+        juce::String err;
+        std::vector<std::uint8_t> out;
+        const bool ok = buildId3v23 (tags, out, err);
+        CHECK_FALSE (ok);
+        CHECK (err.isNotEmpty());
+        CHECK (err.containsIgnoreCase (expectedFragment));
+        CHECK (out.empty());
+        return ok;
+    };
+
+    {
+        Id3Tags bad;
+        bad.year = "26";
+        invalid (bad, "Year");
+    }
+    {
+        Id3Tags bad;
+        bad.year = "20xx";
+        invalid (bad, "Year");
+    }
+    {
+        Id3Tags bad;
+        bad.title = "Bad" + juce::String::charToString ((juce::juce_wchar) 7) + "title";
+        invalid (bad, "control");
+    }
+    {
+        Id3Tags bad;
+        bad.artist = juce::String::repeatedString ("x", 256);
+        invalid (bad, "longer");
+    }
+    {
+        Id3Tags bad;
+        bad.track = 5;
+        bad.trackTotal = 3;
+        invalid (bad, "exceed");
+    }
+    {
+        Id3Tags bad;
+        bad.trackTotal = 5;
+        invalid (bad, "track number");
+    }
+
+    // A field at exactly 255 characters is accepted.
+    {
+        Id3Tags ok;
+        ok.comment = juce::String::repeatedString ("y", 255);
+        juce::String err;
+        std::vector<std::uint8_t> out;
+        CHECK (buildId3v23 (ok, out, err));
+    }
+
+    // Truncated / wrong-version tag is reported, never silently misread.
+    {
+        const auto truncated = parseId3v23 (fullBytes.data(), 12);
+        CHECK (truncated.present);
+        CHECK (truncated.error.isNotEmpty());
+        const std::uint8_t notId3[] = { 0, 1, 2, 3 };
+        CHECK_FALSE (parseId3v23 (notId3, sizeof (notId3)).present);
+    }
+}
+
+// B1 (ID3v2.3 spec): frame sizes are PLAIN 32-bit big-endian integers; only
+// the tag header size is synchsafe. A >=128-byte payload (long UTF-16 title,
+// long COMM) must encode its frame size as plain bytes or every spec reader
+// (mutagen) swallows the following frames.
+TEST_CASE ("MP3 export: ID3v2.3 frame sizes are plain uint32 BE for >=128-byte payloads")
+{
+    using namespace rrs::id3;
+
+    // 64 Cyrillic chars -> UTF-16LE: encoding byte + BOM + 64*2 = 131 bytes.
+    juce::String longTitle;
+    for (int i = 0; i < 64; ++i)
+        longTitle += juce::String::charToString ((juce::juce_wchar) (0x0410 + (i % 32)));
+
+    // 130 ASCII chars -> COMM payload: enc + "eng" + terminator + 130 = 135.
+    const juce::String longComment = juce::String::repeatedString ("a", 130);
+
+    Id3Tags tags;
+    tags.title = longTitle;
+    tags.comment = longComment;
+    tags.year = "2026";
+
+    juce::String error;
+    std::vector<std::uint8_t> bytes;
+    REQUIRE (buildId3v23 (tags, bytes, error));
+    INFO (error.toStdString());
+
+    // Independent minimal v2.3 parser (plain frame size) — NOT our parser.
+    auto plainSizeAt = [&bytes] (std::size_t offset) -> std::uint32_t
+    {
+        return ((std::uint32_t) bytes[offset] << 24)
+               | ((std::uint32_t) bytes[offset + 1] << 16)
+               | ((std::uint32_t) bytes[offset + 2] << 8)
+               | (std::uint32_t) bytes[offset + 3];
+    };
+
+    // Header: ID3v2.3, tag size synchsafe.
+    REQUIRE (bytes.size() > 10);
+    CHECK (bytes[0] == 'I');
+    CHECK (bytes[1] == 'D');
+    CHECK (bytes[2] == '3');
+    CHECK (bytes[3] == 3);
+    CHECK (bytes[4] == 0);
+    CHECK (bytes[5] == 0);
+    const std::uint32_t tagSize = ((std::uint32_t) (bytes[6] & 0x7F) << 21)
+                                  | ((std::uint32_t) (bytes[7] & 0x7F) << 14)
+                                  | ((std::uint32_t) (bytes[8] & 0x7F) << 7)
+                                  | (std::uint32_t) (bytes[9] & 0x7F);
+    CHECK ((std::size_t) (10 + tagSize) == bytes.size());
+
+    auto frameIdAt = [&bytes] (std::size_t offset)
+    {
+        return juce::String (reinterpret_cast<const char*> (bytes.data() + offset), 4);
+    };
+
+    // First frame TIT2: size plain 131 = 0x00000083 (NOT synchsafe 0x00000103).
+    REQUIRE (bytes.size() > 10 + 10);
+    CHECK (frameIdAt (10) == "TIT2");
+    CHECK (bytes[10 + 4] == 0);
+    CHECK (bytes[10 + 5] == 0);
+    CHECK (bytes[10 + 6] == 0);
+    CHECK (bytes[10 + 7] == 0x83);
+    CHECK (plainSizeAt (10 + 4) == 131u);
+    CHECK (bytes[10 + 10] == 1);          // UTF-16LE
+    CHECK (bytes[10 + 11] == 0xFF);
+    CHECK (bytes[10 + 12] == 0xFE);
+
+    // Hand-walk all frames with the independent plain-size reader.
+    std::size_t pos = 10;
+    int frames = 0;
+    std::size_t commPos = 0;
+
+    while (pos + 10 <= bytes.size())
+    {
+        const auto id = frameIdAt (pos);
+        const auto size = plainSizeAt (pos + 4);
+        CHECK (bytes[pos + 8] == 0);
+        CHECK (bytes[pos + 9] == 0);
+        REQUIRE (pos + 10 + size <= bytes.size());
+
+        if (id == "TIT2")
+            CHECK (size == 131u);
+        if (id == "COMM")
+        {
+            CHECK (size == 135u);
+            commPos = pos;
+        }
+
+        pos += 10 + size;
+        ++frames;
+    }
+
+    CHECK (pos == bytes.size());   // no trailing garbage, no padding
+    CHECK (frames == 3);           // TIT2 + TYER + COMM
+    REQUIRE (commPos != 0);
+    CHECK (frameIdAt (commPos) == "COMM");
+    CHECK (plainSizeAt (commPos + 4) == 135u);
+    CHECK (bytes[commPos + 10] == 0);   // Latin-1 encoding for ASCII comment
+    CHECK (bytes[commPos + 11] == 'e');
+    CHECK (bytes[commPos + 12] == 'n');
+    CHECK (bytes[commPos + 13] == 'g');
+
+    // Round-trip through our parser too.
+    const auto parsed = parseId3v23 (bytes.data(), bytes.size());
+    REQUIRE (parsed.present);
+    CHECK (parsed.error.isEmpty());
+    CHECK (sameTags (parsed.tags, tags));
+
+    // Determinism across two builds of the long tag.
+    std::vector<std::uint8_t> again;
+    REQUIRE (buildId3v23 (tags, again, error));
+    CHECK (again == bytes);
+}
+
+TEST_CASE ("MP3 export: true-peak warning only when a ceiling is active (pure helper)")
+{
+    using namespace rrs;
+
+    // Active ceiling, MP3 true peak above it -> over + warning.
+    const auto over = evaluateMp3TruePeak (-0.4, -1.0, true);
+    CHECK (over.truePeakOverCeilingDb == doctest::Approx (0.6));
+    CHECK (over.warning.contains ("ceiling"));
+    CHECK (over.warning.contains ("WAV is the reference"));
+
+    // Active ceiling, MP3 stays below it -> no warning, zero over.
+    const auto under = evaluateMp3TruePeak (-1.5, -1.0, true);
+    CHECK (under.truePeakOverCeilingDb == doctest::Approx (0.0));
+    CHECK (under.warning.isEmpty());
+
+    // Ceiling inactive (plain render / limitTruePeak off): never warns even if
+    // the codec peak is above the nominal number.
+    const auto inactive = evaluateMp3TruePeak (0.5, -1.0, false);
+    CHECK (inactive.truePeakOverCeilingDb == doctest::Approx (0.0));
+    CHECK (inactive.warning.isEmpty());
+
+    // Non-finite guard.
+    const auto nan = evaluateMp3TruePeak (std::numeric_limits<double>::quiet_NaN(), -1.0, true);
+    CHECK (nan.truePeakOverCeilingDb == doctest::Approx (0.0));
+    CHECK (nan.warning.isEmpty());
+}
+
+TEST_CASE ("MP3 export: per-session export settings default on, round-trip, validation and CLI precedence")
+{
+    using namespace rrs;
+    using namespace rrs::exportsettings;
+
+    // Missing property (empty/missing JSON) -> MP3 enabled, empty tags.
+    CHECK (defaultSettings().mp3Enabled);
+    CHECK (fromJson ("").mp3Enabled);
+    CHECK (fromJson ("{}").mp3Enabled);
+    CHECK (fromJson ("not json").mp3Enabled);
+    CHECK (fromJson ("").tags.artist.isEmpty());
+
+    ExportSettings custom;
+    custom.mp3Enabled = false;
+    custom.tags.title = "Concert";
+    custom.tags.artist = "Band";
+    custom.tags.albumArtist = "Various";
+    custom.tags.album = "Live";
+    custom.tags.genre = "Rock";
+    custom.tags.year = "2026";
+    custom.tags.comment = "raw radio";
+
+    const auto json = toJson (custom);
+    const auto back = fromJson (json);
+    CHECK (sameSettings (back, custom));
+    CHECK_FALSE (back.mp3Enabled);
+    CHECK (back.tags.albumArtist == "Various");
+
+    // Unknown keys ignored; partial property keeps defaults.
+    CHECK (sameSettings (fromJson ("{\"mp3Enabled\": false, \"extra\": 1}"),
+                         ExportSettings { false, {} }));
+    CHECK (fromJson ("{\"tags\": {\"artist\": \"A\"}}").mp3Enabled);
+    CHECK (fromJson ("{\"tags\": {\"artist\": \"A\"}}").tags.artist == "A");
+
+    // Validation: year 4 digits, control chars, <=255.
+    {
+        ExportSettings bad;
+        bad.tags.year = "202";
+        juce::String error;
+        CHECK_FALSE (validate (bad, error));
+        CHECK (error.containsIgnoreCase ("Year"));
+    }
+    {
+        ExportSettings bad;
+        bad.tags.title = "a" + juce::String::charToString ((juce::juce_wchar) 1);
+        juce::String error;
+        CHECK_FALSE (validate (bad, error));
+    }
+    {
+        ExportSettings bad;
+        bad.tags.comment = juce::String::repeatedString ("z", 256);
+        juce::String error;
+        CHECK_FALSE (validate (bad, error));
+    }
+    {
+        ExportSettings fine;
+        fine.tags.year = "2026";
+        juce::String error;
+        CHECK (validate (fine, error));
+    }
+
+    // --mp3-tags JSON parsing.
+    {
+        ExportTagsPatch patch;
+        juce::String error;
+        REQUIRE (parseTagsJson (R"({"artist":"A","albumArtist":"AA","album":"Al","genre":"G","year":"2026","comment":"C","title":"T"})",
+                                patch, error));
+        CHECK (error.isEmpty());
+        CHECK (patch.hasTitle);
+        CHECK (patch.hasArtist);
+        CHECK (patch.hasAlbumArtist);
+        CHECK (patch.hasAlbum);
+        CHECK (patch.hasGenre);
+        CHECK (patch.hasYear);
+        CHECK (patch.hasComment);
+        CHECK (patch.values.title == "T");
+        CHECK (patch.values.year == "2026");
+
+        // Partial: only present keys override; absent keep the base.
+        ExportTagsPatch partial;
+        REQUIRE (parseTagsJson (R"({"artist":"New"})", partial, error));
+        CHECK (partial.hasArtist);
+        CHECK_FALSE (partial.hasAlbum);
+        ExportTags base = custom.tags;
+        const auto merged = applyPatch (base, partial);
+        CHECK (merged.artist == "New");
+        CHECK (merged.album == "Live");
+
+        // Bad JSON / unknown key / non-string / invalid year are errors.
+        ExportTagsPatch rejected;
+        rejected.hasArtist = true;
+        juce::String err;
+        CHECK_FALSE (parseTagsJson ("{oops", rejected, err));
+        CHECK (err.isNotEmpty());
+        CHECK_FALSE (parseTagsJson (R"({"bogus":"x"})", rejected, err));
+        CHECK (err.contains ("unknown key"));
+        CHECK_FALSE (parseTagsJson (R"({"artist": 5})", rejected, err));
+        CHECK (err.contains ("string"));
+        CHECK_FALSE (parseTagsJson (R"({"year":"abc"})", rejected, err));
+        CHECK (err.contains ("Year"));
+        CHECK_FALSE (parseTagsJson ("[]", rejected, err));
+
+        // A number year is accepted and stringified.
+        ExportTagsPatch numeric;
+        REQUIRE (parseTagsJson (R"({"year":2026})", numeric, err));
+        CHECK (numeric.values.year == "2026");
+    }
+
+    // CLI precedence: CLI > session > default(on).
+    {
+        ExportSettings resolved;
+        juce::String error;
+        ExportSettingsOverride none;
+        REQUIRE (resolveSettings (ExportSettings { false, custom.tags }, none, resolved, error));
+        CHECK_FALSE (resolved.mp3Enabled);
+
+        ExportSettingsOverride forceOn;
+        forceOn.mp3Mode = ExportSettingsOverride::Mp3Mode::forceOn;
+        REQUIRE (resolveSettings (ExportSettings { false, custom.tags }, forceOn, resolved, error));
+        CHECK (resolved.mp3Enabled);
+
+        ExportSettingsOverride forceOff;
+        forceOff.mp3Mode = ExportSettingsOverride::Mp3Mode::forceOff;
+        REQUIRE (resolveSettings (ExportSettings { true, custom.tags }, forceOff, resolved, error));
+        CHECK_FALSE (resolved.mp3Enabled);
+
+        ExportSettingsOverride tags;
+        tags.hasTags = true;
+        REQUIRE (parseTagsJson (R"({"artist":"CLI"})", tags.tagsPatch, error));
+        REQUIRE (resolveSettings (ExportSettings { true, custom.tags }, tags, resolved, error));
+        CHECK (resolved.tags.artist == "CLI");
+        CHECK (resolved.tags.album == "Live");
+    }
+
+    // CLI flags: --mp3 / --no-mp3 / --mp3-tags require a render flag and conflict.
+    {
+        using namespace rrs::exportcli;
+        CHECK (validateRenderFlags ({}).ok);
+        CHECK (validateRenderFlagsFromArgs (
+            juce::StringArray { "--open-project", "x", "--export-session", "a.wav",
+                                "--no-mp3" }).ok);
+        CHECK (validateRenderFlagsFromArgs (
+            juce::StringArray { "--open-project", "x", "--export-regions", "--mp3-tags",
+                                "{}" }).ok);
+
+        const auto noRender = validateRenderFlagsFromArgs (
+            juce::StringArray { "--open-project", "x", "--no-mp3" });
+        CHECK_FALSE (noRender.ok);
+        CHECK (noRender.error.contains ("--no-mp3"));
+        CHECK (noRender.error.contains ("need --export-session or --export-regions"));
+
+        const auto conflict = validateRenderFlagsFromArgs (
+            juce::StringArray { "--export-session", "a.wav", "--mp3", "--no-mp3" });
+        CHECK_FALSE (conflict.ok);
+        CHECK (conflict.error.contains ("cannot be combined"));
+
+        const auto contextConflict = validateExportContextFromArgs (
+            juce::StringArray { "--open-project", "x", "--export-context", "--no-mp3" });
+        CHECK_FALSE (contextConflict.ok);
+    }
+
+    // Tags are validated only while MP3 is enabled: a session with damaged
+    // stored tags must still allow a WAV-only export (--no-mp3 / MP3 off).
+    {
+        ExportSettings damaged;
+        damaged.mp3Enabled = true;
+        damaged.tags.year = "xx";
+        juce::String error;
+        CHECK_FALSE (validate (damaged, error));
+        CHECK (error.containsIgnoreCase ("Year"));
+
+        damaged.mp3Enabled = false;
+        error = "sentinel";
+        CHECK (validate (damaged, error));
+        CHECK (error.isEmpty());
+
+        // --no-mp3 override over damaged session tags resolves OK.
+        ExportSettings resolved;
+        ExportSettingsOverride off;
+        off.mp3Mode = ExportSettingsOverride::Mp3Mode::forceOff;
+        CHECK (resolveSettings (damaged, off, resolved, error));
+        CHECK_FALSE (resolved.mp3Enabled);
+
+        // --mp3 force-on over damaged tags fails validation.
+        ExportSettingsOverride on;
+        on.mp3Mode = ExportSettingsOverride::Mp3Mode::forceOn;
+        error.clear();
+        CHECK_FALSE (resolveSettings (damaged, on, resolved, error));
+        CHECK (error.containsIgnoreCase ("Year"));
+
+        // parseTagsJson error carries no duplicated flag prefix.
+        ExportTagsPatch rejected;
+        juce::String parseError;
+        CHECK_FALSE (parseTagsJson (R"({"year":"xx"})", rejected, parseError));
+        CHECK (parseError.containsIgnoreCase ("Year"));
+        CHECK_FALSE (parseError.contains ("--mp3-tags"));
+    }
 }

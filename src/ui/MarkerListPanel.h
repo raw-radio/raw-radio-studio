@@ -59,6 +59,8 @@ namespace rrs
         /** P4-4: opens the session mastering settings dialog (owned by MainComponent).
             The Markup region-export menu carries the `Mastering settings...` item. */
         std::function<void()> onOpenMasteringSettings;
+        /** Opens the per-session export settings dialog (MP3 toggle + ID3 tags). */
+        std::function<void()> onOpenExportSettings;
 
         /** Surfaces a refusal or an informational note (MainComponent -> status line).
             `isError` picks the colour. */

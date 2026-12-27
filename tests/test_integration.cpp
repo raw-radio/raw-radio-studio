@@ -74,6 +74,10 @@ int main (int argc, char** argv)
 #include "studio/MonitorLimiterPlugin.h"
 #include "studio/StemsExport.h"
 #include "studio/WavExport.h"
+#include "studio/UnicodeNfc.h"
+#include "studio/Id3Tags.h"
+#include "studio/ExportSettings.h"
+#include "studio/Mp3Export.h"
 #include "ui/BrandButton.h"
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
@@ -85,6 +89,7 @@ int main (int argc, char** argv)
 #include "ui/MarkerListPanel.h"
 #include "ui/ReferenceAbPanel.h"
 #include "ui/MasteringSettingsDialog.h"
+#include "ui/ExportSettingsDialog.h"
 #include "ui/MixerStripMeter.h"
 #include "ui/BusModel.h"
 #include "ui/Timeline.h"
@@ -297,12 +302,19 @@ namespace
         {
             rrs::WavExport::clearMeasureTestHooksForTests();
             rrs::render_report::setFailSecondInstallForTests (false);
+            rrs::render_report::setFailThirdInstallForTests (false);
         }
 
         ~RenderTestHooksCleanup()
         {
             rrs::WavExport::clearMeasureTestHooksForTests();
             rrs::render_report::setFailSecondInstallForTests (false);
+            rrs::render_report::setFailThirdInstallForTests (false);
+        }
+
+        void setFailMp3Install (bool shouldFail)
+        {
+            rrs::render_report::setFailThirdInstallForTests (shouldFail);
         }
 
         void setMeasureDelayMs (int totalDelayMs)
@@ -21136,14 +21148,16 @@ TEST_CASE ("region export: the marked regions render into the output folder only
         CHECK (done.seconds == doctest::Approx (expectedSeconds[i]).epsilon (0.2));
     }
 
-    // Exactly the two WAVs (and their two FR-MST-6 render reports) appeared, INSIDE the
-    // requested folder: the exporter wrote nothing next to the project (a cm `raw/`
-    // stays read-only for it).
+    // Exactly the two WAVs, their two 320 kbps MP3 companions (MP3 is on by
+    // default) and the two FR-MST-6 render reports appeared, INSIDE the
+    // requested folder: the exporter wrote nothing next to the project (a cm
+    // `raw/` stays read-only for it).
     const auto after = listing();
-    CHECK ((int) after.size() == (int) before.size() + 4);
+    CHECK ((int) after.size() == (int) before.size() + 6);
 
     int newWavs = 0;
     int newReports = 0;
+    int newMp3s = 0;
 
     for (int i = 0; i < after.size(); ++i)
         if (! before.contains (after[i]))
@@ -21154,10 +21168,20 @@ TEST_CASE ("region export: the marked regions render into the output folder only
                 ++newWavs;
             else if (after[i].endsWith (".report.json"))
                 ++newReports;
+            else if (after[i].endsWith (".mp3"))
+                ++newMp3s;
         }
 
     CHECK (newWavs == 2);
     CHECK (newReports == 2);
+    CHECK (newMp3s == 2);
+
+    for (const auto& done : outcome.written)
+    {
+        CHECK (done.mp3Destination.existsAsFile());
+        CHECK (done.mp3Destination.getFileNameWithoutExtension()
+               == done.plan.destination.getFileNameWithoutExtension());
+    }
 
     // The default folder was never created by this run (the caller passed its own).
     CHECK_FALSE (dir.getChildFile ("studio").getChildFile ("Renders").isDirectory());
@@ -50670,4 +50694,892 @@ TEST_CASE ("punch probe: raw no range produces a zero-length clip")
     CHECK (raw.recordedFileSeconds() > 1.0);
 
     raw.rig.close();
+}
+
+
+// ============================================================================
+// MP3 export (owner request): LAME 320 kbps CBR companion next to the WAV.
+// ============================================================================
+namespace
+{
+    std::vector<std::uint8_t> readFileBytes (const juce::File& file)
+    {
+        std::vector<std::uint8_t> bytes;
+        juce::FileInputStream stream (file);
+
+        if (! stream.openedOk())
+            return bytes;
+
+        bytes.resize ((std::size_t) stream.getTotalLength());
+
+        if (! bytes.empty())
+            stream.read (bytes.data(), (int) bytes.size());
+
+        return bytes;
+    }
+
+}
+
+TEST_CASE ("MP3 export: LAME 320 kbps CBR, ID3v2.3, decode verification and mono")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mp3-encode");
+    auto stereo = writeSineWav (dir.getChildFile ("stereo.wav"), 48000.0, 0.5, 0.45f, 440.0, 2);
+    REQUIRE (stereo.existsAsFile());
+
+    id3::Id3Tags tags;
+    tags.title = "Song A";
+    tags.artist = "Artist";
+    tags.albumArtist = "Album Artist";
+    tags.album = "Live";
+    tags.genre = "Rock";
+    tags.year = "2026";
+    tags.comment = "raw radio";
+    tags.track = 2;
+    tags.trackTotal = 5;
+
+    const auto mp3 = dir.getChildFile ("stereo.mp3");
+    Mp3ExportResult result;
+    juce::String error;
+    REQUIRE (encodeFromWav (stereo, mp3, tags, result, error));
+    INFO (error.toStdString());
+    REQUIRE (mp3.existsAsFile());
+    CHECK (result.sampleRate == doctest::Approx (48000.0));
+    CHECK (result.channels == 2);
+    CHECK (result.bitrateKbps == 320);
+    CHECK (result.cbr);
+    CHECK (result.tagVersion == "ID3v2.3");
+    CHECK (result.sizeBytes == mp3.getSize());
+    CHECK (result.measuredValid);
+    CHECK (std::isfinite (result.integratedLufs));
+    CHECK (std::isfinite (result.truePeakDb));
+    CHECK (result.samplePeakDb <= result.truePeakDb + 1.5f);
+
+    // Decode via JUCE: 48 kHz stereo and duration within one MPEG frame.
+    juce::MP3AudioFormat mp3Format;
+    std::unique_ptr<juce::AudioFormatReader> reader (
+        mp3Format.createReaderFor (new juce::FileInputStream (mp3), true));
+    REQUIRE (reader != nullptr);
+    CHECK (reader->sampleRate == doctest::Approx (48000.0));
+    CHECK (reader->numChannels == 2u);
+    const double decodedSeconds = (double) reader->lengthInSamples / reader->sampleRate;
+    const double sourceSeconds = 0.5;
+    const double tolerance = 1152.0 / 48000.0;
+
+    // LAME adds its 576-sample encoder delay plus POSTDELAY flush padding, so a
+    // gapless-unaware decoder sees WAV + 1..2 frames. Verify within one frame of
+    // the codec's exact expected decoded length and inside that physical window.
+    const juce::int64 samplesToEncode = 24000 + 576;
+    juce::int64 endPadding = 1152 - (samplesToEncode % 1152);
+    if (endPadding < 576)
+        endPadding += 1152;
+    const double expectedDecoded = (double) (samplesToEncode + endPadding) / 48000.0;
+    CHECK (std::abs (decodedSeconds - expectedDecoded) <= tolerance + 1.0e-6);
+    CHECK (decodedSeconds >= sourceSeconds - 1.0e-6);
+    CHECK (decodedSeconds <= sourceSeconds + 2.0 * tolerance + 1.0e-6);
+    CHECK (result.durationSeconds == doctest::Approx (decodedSeconds));
+
+    // MPEG-1 Layer III CBR 320 on every frame.
+    const auto bytes = readFileBytes (mp3);
+    REQUIRE (! bytes.empty());
+    int frameRate = 0, frameChannels = 0, frames = 0;
+    REQUIRE (mp3export::verifyMpegFrames (bytes, frameRate, frameChannels, frames, error));
+    INFO (error.toStdString());
+    CHECK (frameRate == 48000);
+    CHECK (frameChannels == 2);
+    CHECK (frames > 0);
+    CHECK (std::abs ((double) frames * 1152.0 / 48000.0 - decodedSeconds)
+           <= tolerance + 1.0e-6);
+
+    // ID3v2.3 tag at the front, round-trips.
+    const auto parsed = id3::parseId3v23 (bytes.data(), (std::size_t) bytes.size());
+    REQUIRE (parsed.present);
+    CHECK (parsed.error.isEmpty());
+    CHECK (id3::sameTags (parsed.tags, tags));
+
+    // Determinism: the same WAV + tags encode to byte-identical MP3 files.
+    const auto mp3Again = dir.getChildFile ("stereo-again.mp3");
+    Mp3ExportResult resultAgain;
+    REQUIRE (encodeFromWav (stereo, mp3Again, tags, resultAgain, error));
+    const auto bytesAgain = readFileBytes (mp3Again);
+    CHECK (bytes == bytesAgain);
+
+    // Mono input -> mono MP3 (no stereo upmix).
+    auto mono = writeSineWav (dir.getChildFile ("mono.wav"), 48000.0, 0.3, 0.4f, 330.0, 1);
+    REQUIRE (mono.existsAsFile());
+    id3::Id3Tags monoTags;
+    monoTags.title = "Mono";
+    const auto monoMp3 = dir.getChildFile ("mono.mp3");
+    Mp3ExportResult monoResult;
+    REQUIRE (encodeFromWav (mono, monoMp3, monoTags, monoResult, error));
+    INFO (error.toStdString());
+    CHECK (monoResult.channels == 1);
+    const auto monoBytes = readFileBytes (monoMp3);
+    int monoRate = 0, monoChannels = 0, monoFrames = 0;
+    REQUIRE (mp3export::verifyMpegFrames (monoBytes, monoRate, monoChannels, monoFrames, error));
+    CHECK (monoRate == 48000);
+    CHECK (monoChannels == 1);
+
+    // Empty tags: no ID3 header, the file starts with an MPEG sync word.
+    const auto untagged = dir.getChildFile ("untagged.mp3");
+    id3::Id3Tags noTags;
+    REQUIRE (encodeFromWav (stereo, untagged, noTags, error));
+    const auto untaggedBytes = readFileBytes (untagged);
+    REQUIRE (untaggedBytes.size() > 4);
+    CHECK_FALSE (id3::parseId3v23 (untaggedBytes.data(), untaggedBytes.size()).present);
+    CHECK (untaggedBytes[0] == 0xFF);
+    CHECK ((untaggedBytes[1] & 0xE0) == 0xE0);
+
+    // Sample-rate policy: 44.1 kHz stays 44.1 kHz; 96 kHz is resampled by LAME
+    // to 48 kHz; < 32 kHz is rejected (320 kbps needs MPEG-1).
+    {
+        auto wav441 = writeSineWav (dir.getChildFile ("rate441.wav"), 44100.0, 0.5, 0.4f, 440.0, 2);
+        REQUIRE (wav441.existsAsFile());
+        const auto mp3_441 = dir.getChildFile ("rate441.mp3");
+        Mp3ExportResult result441;
+        REQUIRE (encodeFromWav (wav441, mp3_441, tags, result441, error));
+        INFO (error.toStdString());
+        CHECK (result441.sampleRate == doctest::Approx (44100.0));
+        CHECK (result441.channels == 2);
+        CHECK (result441.bitrateKbps == 320);
+        const auto bytes441 = readFileBytes (mp3_441);
+        int rate441 = 0, ch441 = 0, frames441 = 0;
+        REQUIRE (mp3export::verifyMpegFrames (bytes441, rate441, ch441, frames441, error));
+        CHECK (rate441 == 44100);
+        CHECK (ch441 == 2);
+        CHECK (frames441 > 0);
+        CHECK (std::abs (result441.durationSeconds - 0.5) <= 2.0 * 1152.0 / 44100.0 + 1.0e-6);
+
+        auto wav96 = writeSineWav (dir.getChildFile ("rate96.wav"), 96000.0, 0.5, 0.4f, 440.0, 2);
+        REQUIRE (wav96.existsAsFile());
+        const auto mp3_96 = dir.getChildFile ("rate96.mp3");
+        Mp3ExportResult result96;
+        REQUIRE (encodeFromWav (wav96, mp3_96, tags, result96, error));
+        INFO (error.toStdString());
+        CHECK (result96.sampleRate == doctest::Approx (48000.0));   // resampled to 48k
+        CHECK (result96.channels == 2);
+        const auto bytes96 = readFileBytes (mp3_96);
+        int rate96 = 0, ch96 = 0, frames96 = 0;
+        REQUIRE (mp3export::verifyMpegFrames (bytes96, rate96, ch96, frames96, error));
+        CHECK (rate96 == 48000);
+        CHECK (ch96 == 2);
+        CHECK (std::abs (result96.durationSeconds - 0.5)
+               <= 2.0 * 1152.0 / 48000.0 + 32.0 / 48000.0 + 1.0e-6);
+
+        auto wav22 = writeSineWav (dir.getChildFile ("rate22.wav"), 22050.0, 0.3, 0.3f, 440.0, 2);
+        REQUIRE (wav22.existsAsFile());
+        const auto mp3_22 = dir.getChildFile ("rate22.mp3");
+        juce::String lowError;
+        Mp3ExportResult lowResult;
+        CHECK_FALSE (encodeFromWav (wav22, mp3_22, tags, lowResult, lowError));
+        CHECK (lowError.contains ("32 kHz"));
+        CHECK_FALSE (mp3_22.existsAsFile());
+    }
+
+    // Broken WAV -> error, no MP3 left behind.
+    const auto broken = dir.getChildFile ("broken.wav");
+    REQUIRE (broken.replaceWithText ("not a wav file"));
+    const auto brokenMp3 = dir.getChildFile ("broken.mp3");
+    juce::String brokenError;
+    CHECK_FALSE (encodeFromWav (broken, brokenMp3, tags, brokenError));
+    CHECK (brokenError.isNotEmpty());
+    CHECK_FALSE (brokenMp3.existsAsFile());
+
+    // Missing WAV -> error.
+    juce::String missingError;
+    CHECK_FALSE (encodeFromWav (dir.getChildFile ("nope.wav"), brokenMp3, tags, missingError));
+    CHECK (missingError.isNotEmpty());
+
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("MP3 export: session export settings default on, save/open, out of recipe/scene/notes, one undo")
+{
+    using namespace rrs;
+
+    auto dir = scratchDirectory ("mp3-session-settings");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Settings.tracktionedit")));
+
+    // No property yet: MP3 is enabled by default, tags empty.
+    CHECK_FALSE (session.getEdit()->state.hasProperty ("rrsExportSettings"));
+    CHECK (session.getExportSettings().mp3Enabled);
+    CHECK (session.getExportSettings().tags.artist.isEmpty());
+
+    ExportSettings custom;
+    custom.mp3Enabled = false;
+    custom.tags.title = "Concert";
+    custom.tags.artist = "Band";
+    custom.tags.albumArtist = "Various";
+    custom.tags.album = "Live";
+    custom.tags.genre = "Rock";
+    custom.tags.year = "2026";
+    custom.tags.comment = "raw radio";
+
+    juce::String error;
+    REQUIRE (session.setExportSettings (custom, error));
+    INFO (error.toStdString());
+    CHECK (exportsettings::sameSettings (session.getExportSettings(), custom));
+    CHECK (session.getEdit()->state.hasProperty ("rrsExportSettings"));
+
+    const auto json = session.getEdit()->state.getProperty ("rrsExportSettings").toString();
+    CHECK (json.contains ("mp3Enabled"));
+    CHECK (json.contains ("albumArtist"));
+
+    // Setting the same values is a no-op (no transaction, no save).
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setExportSettings (custom, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+    // One undo transaction restores the previous settings; redo brings them back.
+    CHECK (session.getUndoDescription() == "Export settings");
+    REQUIRE (session.getEdit()->getUndoManager().canUndo());
+    session.getEdit()->getUndoManager().undo();
+    CHECK (session.getExportSettings().mp3Enabled);
+    CHECK (session.getExportSettings().tags.artist.isEmpty());
+    REQUIRE (session.getEdit()->getUndoManager().canRedo());
+    session.getEdit()->getUndoManager().redo();
+    CHECK (exportsettings::sameSettings (session.getExportSettings(), custom));
+
+    // Never in the mix recipe / region scene / notes sidecar.
+    juce::String recipe;
+    juce::StringArray warnings;
+    REQUIRE (session.captureMixStateAsRecipeJson (recipe, error, &warnings));
+    CHECK_FALSE (recipe.contains ("rrsExportSettings"));
+    CHECK_FALSE (recipe.contains ("albumArtist"));
+
+    REQUIRE (session.addRegion (0.0, 0.4));
+    int regionId = 0;
+    for (const auto& marker : session.getMarkers())
+        if (marker.isRegion)
+            regionId = marker.markerId;
+    REQUIRE (regionId != 0);
+    REQUIRE (session.setMixScene (regionId, recipe, error));
+    CHECK_FALSE (session.getMixSceneRecipeJson (regionId).contains ("rrsExportSettings"));
+
+    const auto notesFile = session.getStudioDirectory().getChildFile ("notes.json");
+    if (! notesFile.existsAsFile())
+        session.writeMarkerAuditCopy();
+    if (notesFile.existsAsFile())
+        CHECK_FALSE (notesFile.loadFileAsString().contains ("rrsExportSettings"));
+
+    // Invalid settings are refused without mutating anything WHILE MP3 is
+    // enabled (with MP3 off tags are not written and not validated).
+    {
+        ExportSettings bad = custom;
+        bad.mp3Enabled = true;
+        bad.tags.year = "20";
+        juce::String badError;
+        const auto stateBefore = session.getEdit()->state.toXmlString();
+        CHECK_FALSE (session.setExportSettings (bad, badError));
+        CHECK (badError.containsIgnoreCase ("Year"));
+        CHECK (session.getEdit()->state.toXmlString() == stateBefore);
+    }
+
+    // Save -> close -> open: the settings persist.
+    const auto editFile = session.getEditFile();
+    session.save();
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    CHECK (exportsettings::sameSettings (reopened.getExportSettings(), custom));
+    reopened.close();
+
+    // A fresh session starts with MP3 enabled (per-session, not global).
+    Session fresh (audio);
+    REQUIRE (fresh.createNew (dir.getChildFile ("Fresh.tracktionedit")));
+    CHECK (fresh.getExportSettings().mp3Enabled);
+    CHECK (fresh.getExportSettings().tags.artist.isEmpty());
+    fresh.close();
+
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("MP3 export: settings dialog states, validation, reset, cancel and accept (headless)")
+{
+    using namespace rrs;
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    const ScopedAbUiLanguage en (UiLanguage::En);
+
+    ExportSettings initial;
+    initial.mp3Enabled = true;
+    initial.tags.title = "T";
+    initial.tags.artist = "A";
+    initial.tags.year = "2026";
+
+    // No-change OK closes without callback.
+    {
+        int accepts = 0;
+        ExportSettingsDialog dialog (initial, [&] (const ExportSettings&, juce::String&)
+        {
+            ++accepts;
+            return true;
+        });
+        dialog.setSize (440, 384);
+        CHECK (dialog.isMp3On());
+        CHECK (dialog.getTitleText() == "T");
+        CHECK (dialog.getArtistText() == "A");
+        CHECK (dialog.getYearText() == "2026");
+        CHECK (dialog.isTitleEditorEnabled());
+        CHECK (dialog.getMessageText().isEmpty());
+        CHECK_FALSE (dialog.isClosed());
+        CHECK (dialog.pressOk());
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 0);
+    }
+
+    // Edit fields + toggle; accept hands the new settings over.
+    {
+        int accepts = 0;
+        ExportSettings accepted;
+        ExportSettingsDialog dialog (initial, [&] (const ExportSettings& s, juce::String&)
+        {
+            ++accepts;
+            accepted = s;
+            return true;
+        });
+        dialog.setSize (440, 384);
+        dialog.setTitleText ("New Title");
+        dialog.setArtistText ("New Artist");
+        dialog.setAlbumText ("Album");
+        dialog.setGenreText ("Jazz");
+        dialog.setCommentText ("Note");
+        dialog.setMp3ToggleState (false);
+        CHECK_FALSE (dialog.isTitleEditorEnabled());
+        CHECK (dialog.pressOk());
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 1);
+        CHECK_FALSE (accepted.mp3Enabled);
+        CHECK (accepted.tags.title == "New Title");
+        CHECK (accepted.tags.artist == "New Artist");
+        CHECK (accepted.tags.album == "Album");
+        CHECK (accepted.tags.genre == "Jazz");
+        CHECK (accepted.tags.comment == "Note");
+    }
+
+    // Validation: a bad year keeps the dialog open with an error.
+    {
+        int accepts = 0;
+        ExportSettingsDialog dialog (initial, [&] (const ExportSettings&, juce::String&)
+        {
+            ++accepts;
+            return true;
+        });
+        dialog.setSize (440, 384);
+        dialog.setYearText ("26");
+        CHECK_FALSE (dialog.pressOk());
+        CHECK_FALSE (dialog.isClosed());
+        CHECK (accepts == 0);
+        CHECK (dialog.getMessageKind() == ExportSettingsDialog::MessageKind::invalidTags);
+        CHECK (dialog.isMessageError());
+        CHECK (dialog.getMessageText().contains ("Year"));
+    }
+
+    // MP3 OFF disables the tag fields: an invalid tag text must NOT block
+    // saving/closing while the companion is off.
+    {
+        int accepts = 0;
+        ExportSettings accepted;
+        ExportSettingsDialog dialog (initial, [&] (const ExportSettings& s, juce::String&)
+        {
+            ++accepts;
+            accepted = s;
+            return true;
+        });
+        dialog.setSize (440, 384);
+        dialog.setYearText ("bad-year");
+        dialog.setMp3ToggleState (false);
+        CHECK_FALSE (dialog.isTitleEditorEnabled());
+        CHECK (dialog.pressOk());
+        CHECK (dialog.isClosed());
+        CHECK (accepts == 1);
+        CHECK_FALSE (accepted.mp3Enabled);
+        CHECK (accepted.tags.year == "bad-year");
+    }
+
+    // Callback refusal (save failure) keeps the dialog open with the error.
+    {
+        ExportSettingsDialog dialog (initial, [&] (const ExportSettings&, juce::String& error)
+        {
+            error = "disk full";
+            return false;
+        });
+        dialog.setSize (440, 384);
+        dialog.setArtistText ("Changed");
+        CHECK_FALSE (dialog.pressOk());
+        CHECK_FALSE (dialog.isClosed());
+        CHECK (dialog.getMessageKind() == ExportSettingsDialog::MessageKind::saveFailed);
+        CHECK (dialog.getMessageText().contains ("disk full"));
+    }
+
+    // Reset restores defaults (MP3 on, empty tags); cancel closes without accept.
+    {
+        ExportSettingsDialog dialog (initial, [&] (const ExportSettings&, juce::String&)
+        {
+            return true;
+        });
+        dialog.setSize (440, 384);
+        dialog.pressReset();
+        CHECK (dialog.isMp3On());
+        CHECK (dialog.getTitleText().isEmpty());
+        CHECK (dialog.getArtistText().isEmpty());
+        dialog.pressCancel();
+        CHECK (dialog.isClosed());
+    }
+
+    // i18n keys exist and differ between EN/RU; the About text names LAME.
+    {
+        const ScopedAbUiLanguage ru (UiLanguage::Ru);
+        for (auto key : { TextKey::Exp_DialogTitle, TextKey::Exp_Mp3Toggle,
+                          TextKey::Marker_MenuExportSettings, TextKey::Main_ExportEncodingMp3 })
+            CHECK (tr (key) != uiText (key, UiLanguage::En));
+
+        const auto aboutEn = uiText (TextKey::Main_AboutText, UiLanguage::En);
+        const auto aboutRu = uiText (TextKey::Main_AboutText, UiLanguage::Ru);
+        CHECK (aboutEn.contains ("LAME 3.100"));
+        CHECK (aboutEn.contains ("LGPL-2.0-or-later"));
+        CHECK (aboutRu.contains ("LAME 3.100"));
+        CHECK (aboutRu.contains ("LGPL"));
+    }
+}
+
+TEST_CASE ("WavExport MP3 companion: mastered source, report block, WAV-only off, rollback, cancel")
+{
+    using namespace rrs;
+    auto dir = scratchDirectory ("wav-mp3-companion");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0, 0.35f, 440.0, 2);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Mp3Mix.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+    REQUIRE (session.setMasterGainDb (-6.0f));
+    juce::String error;
+    REQUIRE (session.insertMasterBuiltinPlugin ("lowpass", error));
+    INFO (error.toStdString());
+
+    auto render = [&session] (const juce::File& dest, Mp3ExportOptions mp3,
+                              juce::String& messageOut)
+    {
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String message;
+        };
+        const auto state = std::make_shared<State>();
+
+        auto handle = WavExport::start (
+            *session.getEdit(), dest,
+            [state] (bool ok, juce::File, juce::String text)
+            {
+                state->ok = ok;
+                state->message = text;
+                state->finished.store (true);
+            },
+            true, {}, defaultMastering(), mp3);
+
+        if (handle == nullptr)
+        {
+            messageOut = "could not start";
+            return false;
+        }
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 120000.0;
+
+        while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        handle.reset();
+        messageOut = state->message;
+        return state->finished.load() && state->ok;
+    };
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    // --- mastered render with MP3 (default on) ------------------------------------
+    const auto dest = dir.getChildFile ("mastered-mix.wav");
+    const auto mp3File = WavExport::mp3FileFor (dest);
+    CHECK (mp3File == dir.getChildFile ("mastered-mix.mp3"));
+    CHECK (WavExport::mp3FileFor (juce::File ("/tmp/foo.mp3")).getFileName() == "foo.mp3.mp3");
+
+    Mp3ExportOptions mp3;
+    mp3.enabled = true;
+    mp3.tags.title = "Mastered Mix";
+    mp3.tags.artist = "Band";
+    mp3.tags.track = 1;
+    mp3.tags.trackTotal = 1;
+
+    juce::String message;
+    REQUIRE (render (dest, mp3, message));
+    INFO (message.toStdString());
+    REQUIRE (dest.existsAsFile());
+    REQUIRE (mp3File.existsAsFile());
+
+    const auto wavMeasured = WavExport::measureFile (dest);
+    REQUIRE (wavMeasured.valid);
+    CHECK (wavMeasured.integratedLufs == doctest::Approx (-13.5f).epsilon (0.05));
+    INFO ("wav LUFS: " << wavMeasured.integratedLufs);
+
+    const auto report = juce::JSON::parse (WavExport::reportFileFor (dest).loadFileAsString());
+    REQUIRE (report.getDynamicObject() != nullptr);
+    const auto mp3Report = prop (report, "mp3");
+    REQUIRE (mp3Report.getDynamicObject() != nullptr);
+    CHECK (prop (mp3Report, "file").toString() == mp3File.getFullPathName());
+    CHECK ((int) prop (mp3Report, "bitrateKbps") == 320);
+    CHECK ((bool) prop (mp3Report, "cbr"));
+    CHECK ((double) prop (mp3Report, "sampleRate") == doctest::Approx (48000.0));
+    CHECK ((int) prop (mp3Report, "channels") == 2);
+    CHECK (prop (mp3Report, "tagVersion").toString() == "ID3v2.3");
+    CHECK ((juce::int64) prop (mp3Report, "sizeBytes") == mp3File.getSize());
+    const auto mp3Measured = prop (mp3Report, "measured");
+    REQUIRE (mp3Measured.getDynamicObject() != nullptr);
+    CHECK ((bool) prop (mp3Measured, "valid"));
+
+    // Decoded MP3 readings match the mastered WAV: same loudness (lossy codec
+    // tolerance), true peak near the WAV, both reflecting the master gain.
+    const auto mp3Lufs = (double) prop (mp3Measured, "integratedLufs");
+    const auto mp3Tp = (double) prop (mp3Measured, "truePeakDb");
+    CHECK (std::abs (mp3Lufs - (double) wavMeasured.integratedLufs) <= 0.8);
+    CHECK (std::abs (mp3Tp - (double) wavMeasured.truePeakDb) <= 0.8);
+    const auto measuredAgain = WavExport::measureMp3File (mp3File);
+    REQUIRE (measuredAgain.valid);
+    CHECK (measuredAgain.integratedLufs == doctest::Approx ((float) mp3Lufs).epsilon (0.001));
+    CHECK (measuredAgain.truePeakDb == doctest::Approx ((float) mp3Tp).epsilon (0.001));
+
+    const auto over = (double) prop (mp3Report, "truePeakOverCeilingDb");
+    CHECK (over >= 0.0);
+    if (mp3Tp > -1.0)
+    {
+        CHECK (over == doctest::Approx (mp3Tp + 1.0));
+        CHECK (prop (mp3Report, "warning").toString().contains ("ceiling"));
+    }
+    else
+    {
+        CHECK (over == doctest::Approx (0.0));
+        CHECK (prop (mp3Report, "warning").isVoid());
+    }
+
+    // ID3 tags round-trip from the installed file.
+    const auto mp3Bytes = readFileBytes (mp3File);
+    const auto parsedTag = id3::parseId3v23 (mp3Bytes.data(), mp3Bytes.size());
+    REQUIRE (parsedTag.present);
+    CHECK (parsedTag.tags.title == "Mastered Mix");
+    CHECK (parsedTag.tags.artist == "Band");
+    CHECK (parsedTag.tags.track == 1);
+    CHECK (parsedTag.tags.trackTotal == 1);
+
+    // Repeated export over existing files replaces all three atomically.
+    REQUIRE (render (dest, mp3, message));
+    CHECK (dest.existsAsFile());
+    CHECK (mp3File.existsAsFile());
+    juce::Array<juce::File> leftovers;
+    dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+    dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.bak-*");
+    CHECK (leftovers.isEmpty());
+
+    // --- WAV-only: report has NO `mp3` key and no MP3 file appears ----------------
+    {
+        const auto wavOnly = dir.getChildFile ("wav-only.wav");
+        Mp3ExportOptions off;
+        off.enabled = false;
+        REQUIRE (render (wavOnly, off, message));
+        CHECK (wavOnly.existsAsFile());
+        CHECK_FALSE (WavExport::mp3FileFor (wavOnly).existsAsFile());
+        const auto wavReport = juce::JSON::parse (
+            WavExport::reportFileFor (wavOnly).loadFileAsString());
+        REQUIRE (wavReport.getDynamicObject() != nullptr);
+        CHECK (prop (wavReport, "mp3").isVoid());
+        const auto text = WavExport::reportFileFor (wavOnly).loadFileAsString();
+        CHECK_FALSE (text.contains ("\"mp3\""));
+    }
+
+    // --- rollback when the THIRD install (MP3) fails: all previous files restored -
+    {
+        const auto rbDest = dir.getChildFile ("rollback.wav");
+        const auto rbReport = WavExport::reportFileFor (rbDest);
+        const auto rbMp3 = WavExport::mp3FileFor (rbDest);
+        const juce::String oldWav = "OLD WAV BYTES";
+        const juce::String oldReport = "OLD REPORT BYTES";
+        const juce::String oldMp3 = "OLD MP3 BYTES";
+        REQUIRE (rbDest.replaceWithText (oldWav));
+        REQUIRE (rbReport.replaceWithText (oldReport));
+        REQUIRE (rbMp3.replaceWithText (oldMp3));
+
+        RenderTestHooksCleanup hooks;
+        hooks.setFailMp3Install (true);
+
+        juce::String rbMessage;
+        CHECK_FALSE (render (rbDest, mp3, rbMessage));
+        CHECK (rbMessage.contains ("injected mp3 install failure"));
+        CHECK (rbDest.loadFileAsString() == oldWav);
+        CHECK (rbReport.loadFileAsString() == oldReport);
+        CHECK (rbMp3.loadFileAsString() == oldMp3);
+        dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+        dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.bak-*");
+        CHECK (leftovers.isEmpty());
+    }
+
+    // --- a broken tag (codec input validation) installs NOTHING -------------------
+    {
+        const auto badDest = dir.getChildFile ("bad-tags.wav");
+        Mp3ExportOptions badMp3;
+        badMp3.enabled = true;
+        badMp3.tags.title = "bad" + juce::String::charToString ((juce::juce_wchar) 3);
+        juce::String badMessage;
+        CHECK_FALSE (render (badDest, badMp3, badMessage));
+        CHECK (badMessage.contains ("MP3 export failed"));
+        CHECK_FALSE (badDest.existsAsFile());
+        CHECK_FALSE (WavExport::mp3FileFor (badDest).existsAsFile());
+        CHECK_FALSE (WavExport::reportFileFor (badDest).existsAsFile());
+        dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+        CHECK (leftovers.isEmpty());
+    }
+
+    // --- cancel during the WAV measurement leaves no MP3/temp ---------------------
+    {
+        const auto cancelDest = dir.getChildFile ("cancel.wav");
+        REQUIRE (cancelDest.replaceWithText ("PREVIOUS"));
+        RenderTestHooksCleanup hooks;
+        hooks.setMeasureDelayMs (1200);
+
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = true;
+            juce::String message;
+        };
+        const auto state = std::make_shared<State>();
+        auto handle = WavExport::start (
+            *session.getEdit(), cancelDest,
+            [state] (bool ok, juce::File, juce::String text)
+            {
+                state->ok = ok;
+                state->message = text;
+                state->finished.store (true);
+            },
+            true, {}, defaultMastering(), mp3);
+        REQUIRE (handle != nullptr);
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+        while (handle->getStage() != rrs::WavRenderStage::measuring
+               && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        REQUIRE (handle->getStage() == rrs::WavRenderStage::measuring);
+        handle->cancelAndWait();
+        for (int i = 0; i < 100 && ! state->finished.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        handle.reset();
+        CHECK (cancelDest.loadFileAsString() == "PREVIOUS");
+        CHECK_FALSE (WavExport::mp3FileFor (cancelDest).existsAsFile());
+        dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+        CHECK (leftovers.isEmpty());
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("Region export MP3: default WAV+MP3, override off/on, tags, title/track, mastered")
+{
+    using namespace rrs;
+    auto dir = scratchDirectory ("region-mp3");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Regions.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0, 0.35f, 440.0, 2);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    REQUIRE (session.addRegion (0.10, 0.70));
+    REQUIRE (session.addRegion (1.00, 1.60));
+
+    // Set labels on the regions so the MP3 title is deterministic.
+    auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    // Marker names default to "Region <id>"; use them as the expected labels.
+    const auto labels = rrs::regionexport::regionsFromSession (session);
+    REQUIRE (labels.size() == 2);
+
+    ExportSettings settings;
+    settings.mp3Enabled = true;
+    settings.tags.artist = "Session Artist";
+    settings.tags.album = "Session Album";
+    settings.tags.year = "2026";
+    juce::String error;
+    REQUIRE (session.setExportSettings (settings, error));
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    // --- default: WAV + MP3 + report per region -----------------------------------
+    {
+        const auto outDir = dir.getChildFile ("OutDefault");
+        const auto outcome = rrs::regionexport::exportMarkedRegions (
+            session, outDir, {}, -1, defaultMastering());
+        for (auto& e : outcome.errors)
+            INFO (e.toStdString());
+        REQUIRE (outcome.errors.isEmpty());
+        REQUIRE ((int) outcome.written.size() == 2);
+
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto& done = outcome.written[(size_t) i];
+            REQUIRE (done.plan.destination.existsAsFile());
+            REQUIRE (done.mp3Destination.existsAsFile());
+            CHECK (done.mp3Destination.getFileNameWithoutExtension()
+                   == done.plan.destination.getFileNameWithoutExtension());
+            const auto bytes = readFileBytes (done.mp3Destination);
+            const auto parsed = id3::parseId3v23 (bytes.data(), bytes.size());
+            REQUIRE (parsed.present);
+            CHECK (parsed.tags.title
+                   == nfc::normalize (done.plan.region.label).trim());
+            CHECK (parsed.tags.artist == "Session Artist");
+            CHECK (parsed.tags.album == "Session Album");
+            CHECK (parsed.tags.year == "2026");
+            CHECK (parsed.tags.track == i + 1);
+            CHECK (parsed.tags.trackTotal == 2);
+
+            // Mastering applied (default -13.5 LUFS) to the MP3 companion too.
+            const auto report = juce::JSON::parse (
+                WavExport::reportFileFor (done.plan.destination).loadFileAsString());
+            const auto mp3Report = prop (report, "mp3");
+            REQUIRE (mp3Report.getDynamicObject() != nullptr);
+            const auto measured = prop (mp3Report, "measured");
+            CHECK ((bool) prop (measured, "valid"));
+            const auto lufs = (double) prop (measured, "integratedLufs");
+            const auto wavMeasuredReport = prop (report, "measured");
+            CHECK ((bool) prop (report, "ok"));
+            const auto wavLufs = (double) prop (wavMeasuredReport, "integratedLufs");
+            CHECK (std::isfinite (lufs));
+            CHECK (std::abs (lufs - wavLufs) <= 0.8);
+            const auto targets = prop (report, "targets");
+            CHECK ((bool) prop (targets, "normaliseByLUFS"));
+        }
+
+        juce::Array<juce::File> mp3s;
+        outDir.findChildFiles (mp3s, juce::File::findFiles, false, "*.mp3");
+        CHECK (mp3s.size() == 2);
+    }
+
+    // --- --no-mp3 override: WAV + report only --------------------------------------
+    {
+        const auto outDir = dir.getChildFile ("OutNoMp3");
+        ExportSettingsOverride off;
+        off.mp3Mode = ExportSettingsOverride::Mp3Mode::forceOff;
+        const auto outcome = rrs::regionexport::exportMarkedRegions (
+            session, outDir, {}, -1, defaultMastering(), true, {}, {}, {}, off);
+        REQUIRE (outcome.errors.isEmpty());
+        REQUIRE ((int) outcome.written.size() == 2);
+        juce::Array<juce::File> mp3s;
+        outDir.findChildFiles (mp3s, juce::File::findFiles, false, "*.mp3");
+        CHECK (mp3s.isEmpty());
+        for (const auto& done : outcome.written)
+        {
+            CHECK (done.plan.destination.existsAsFile());
+            CHECK (done.mp3Destination == juce::File());
+            const auto report = juce::JSON::parse (
+                WavExport::reportFileFor (done.plan.destination).loadFileAsString());
+            CHECK (prop (report, "mp3").isVoid());
+        }
+    }
+
+    // --- session off + CLI forceOn + tag override: MP3 written with CLI tags ------
+    {
+        ExportSettings disabled = settings;
+        disabled.mp3Enabled = false;
+        REQUIRE (session.setExportSettings (disabled, error));
+
+        const auto outDir = dir.getChildFile ("OutForceOn");
+        ExportSettingsOverride on;
+        on.mp3Mode = ExportSettingsOverride::Mp3Mode::forceOn;
+        on.hasTags = true;
+        REQUIRE (exportsettings::parseTagsJson (R"({"artist":"CLI Artist","comment":"cli"})",
+                                                on.tagsPatch, error));
+        const auto outcome = rrs::regionexport::exportMarkedRegions (
+            session, outDir, {}, -1, defaultMastering(), true, {}, {}, {}, on);
+        REQUIRE (outcome.errors.isEmpty());
+        REQUIRE ((int) outcome.written.size() == 2);
+        const auto& first = outcome.written.front();
+        REQUIRE (first.mp3Destination.existsAsFile());
+        const auto bytes = readFileBytes (first.mp3Destination);
+        const auto parsed = id3::parseId3v23 (bytes.data(), bytes.size());
+        REQUIRE (parsed.present);
+        CHECK (parsed.tags.artist == "CLI Artist");
+        CHECK (parsed.tags.comment == "cli");
+        CHECK (parsed.tags.album == "Session Album");   // absent key keeps session value
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+
+TEST_CASE ("region export: single-region GUI export of region 2 writes WAV+MP3+report with TRCK 2/2")
+{
+    using namespace rrs;
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("region-single-second");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("SecondRegion.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.4f, 440.0, 2);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    REQUIRE (session.addRegion (0.05, 0.25));
+    REQUIRE (session.addRegion (0.50, 0.80));
+
+    const auto regions = rrs::regionexport::regionsFromSession (session);
+    REQUIRE (regions.size() == 2);
+    const int secondMarkerId = regions[1].markerId;
+
+    MarkerListPanel panel (session);
+    panel.setSize (MarkerListPanel::preferredWidth, MarkerListPanel::preferredHeight);
+    juce::String lastNotice;
+    bool lastWasError = false;
+    panel.setNoticeCallback ([&] (const juce::String& text, bool isError)
+                             {
+                                 lastNotice = text;
+                                 lastWasError = isError;
+                             });
+    panel.canStartRender = [] { return true; };
+
+    panel.exportRegion (secondMarkerId);
+
+    INFO (lastNotice.toStdString());
+    CHECK_FALSE (lastWasError);
+
+    const auto outDir = rrs::regionexport::defaultOutDirectory (session);
+    juce::Array<juce::File> wavs, mp3s, reports;
+    outDir.findChildFiles (wavs, juce::File::findFiles, false, "02_*.wav");
+    outDir.findChildFiles (mp3s, juce::File::findFiles, false, "02_*.mp3");
+    outDir.findChildFiles (reports, juce::File::findFiles, false, "02_*.report.json");
+    REQUIRE (wavs.size() == 1);
+    REQUIRE (mp3s.size() == 1);
+    REQUIRE (reports.size() == 1);
+    CHECK (wavs[0].getFileNameWithoutExtension() == mp3s[0].getFileNameWithoutExtension());
+
+    const auto bytes = readFileBytes (mp3s[0]);
+    const auto parsed = id3::parseId3v23 (bytes.data(), bytes.size());
+    REQUIRE (parsed.present);
+    CHECK (parsed.error.isEmpty());
+    CHECK (parsed.tags.track == 2);
+    CHECK (parsed.tags.trackTotal == 2);
+
+    const auto report = juce::JSON::parse (reports[0].loadFileAsString());
+    REQUIRE (report.getDynamicObject() != nullptr);
+    CHECK (report.getProperty ("mp3", {}).getDynamicObject() != nullptr);
+
+    session.close();
+    dir.deleteRecursively();
 }

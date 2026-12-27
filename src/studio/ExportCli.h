@@ -24,6 +24,10 @@ namespace rrs::exportcli
         bool normaliseLufs = false;
         bool truePeak = false;
         bool plainRender = false;
+        // MP3 companion flags (owner: MP3 is on by default for mix renders).
+        bool mp3 = false;
+        bool noMp3 = false;
+        bool mp3Tags = false;
     };
 
     struct Validation
@@ -58,6 +62,15 @@ namespace rrs::exportcli
             if (flags.plainRender)
                 add ("--plain-render");
 
+            if (flags.mp3)
+                add ("--mp3");
+
+            if (flags.noMp3)
+                add ("--no-mp3");
+
+            if (flags.mp3Tags)
+                add ("--mp3-tags");
+
             if (names.isNotEmpty())
                 return { false, names + " need --export-session or --export-regions" };
         }
@@ -65,6 +78,9 @@ namespace rrs::exportcli
         if (flags.plainRender && (flags.normaliseLufs || flags.truePeak))
             return { false, "--plain-render cannot be combined with "
                              "--normalise-lufs/--true-peak" };
+
+        if (flags.mp3 && flags.noMp3)
+            return { false, "--mp3 cannot be combined with --no-mp3" };
 
         return {};
     }
@@ -81,6 +97,9 @@ namespace rrs::exportcli
         flags.normaliseLufs = args.contains ("--normalise-lufs");
         flags.truePeak = args.contains ("--true-peak");
         flags.plainRender = args.contains ("--plain-render");
+        flags.mp3 = args.contains ("--mp3");
+        flags.noMp3 = args.contains ("--no-mp3");
+        flags.mp3Tags = args.contains ("--mp3-tags");
         return validateRenderFlags (flags);
     }
 
@@ -102,7 +121,8 @@ namespace rrs::exportcli
             "--verify", "--apply-mix", "--add-marker", "--add-region",
             "--export-session", "--export-regions", "--export-multitrack",
             "--export-stems", "--include-master", "--normalise-lufs", "--true-peak",
-            "--plain-render", "--region", "--range", "--tracks", "--no-scenes",
+            "--plain-render", "--mp3", "--no-mp3", "--mp3-tags",
+            "--region", "--range", "--tracks", "--no-scenes",
             // Early headless modes (before `--open-project` is reached): without
             // listing them `--export-context --list-plugins` would exit 0 without
             // exporting a context. `--version` is included for the same reason.

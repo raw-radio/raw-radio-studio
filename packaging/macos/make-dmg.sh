@@ -67,6 +67,25 @@ STAGE="$(mktemp -d)"
 cleanup() { rm -rf "${STAGE}"; }
 trap cleanup EXIT
 
+# LGPL: libmp3lame must be a SEPARATE dylib inside Contents/Frameworks, loaded
+# via @rpath (never statically linked into the executable). Verify before
+# building the image; fail loudly if the bundle is wrong.
+APP_EXEC="${APP_PATH}/Contents/MacOS/raw-radio-studio"
+APP_LAME="${APP_PATH}/Contents/Frameworks/libmp3lame.0.dylib"
+if [[ ! -f "${APP_LAME}" ]]; then
+    echo "error: missing bundled LAME dylib: ${APP_LAME}" >&2
+    exit 1
+fi
+if ! otool -L "${APP_EXEC}" | grep -q '@rpath/libmp3lame\.0\.dylib'; then
+    echo "error: ${APP_EXEC} does not link @rpath/libmp3lame.0.dylib" >&2
+    exit 1
+fi
+if nm -gU "${APP_LAME}" 2>/dev/null | grep -q 'mpg123_'; then
+    echo "error: libmp3lame exports mpg123_* (GPL decoder must not be vendored)" >&2
+    exit 1
+fi
+bash "${REPO_ROOT}/scripts/check-lame-bundle.sh" --lib "${APP_LAME}" --binary "${APP_EXEC}"
+
 # Staging folder = exact contents of the mounted volume.
 cp -R "${APP_PATH}" "${STAGE}/raw-radio-studio.app"
 
@@ -79,6 +98,10 @@ cp "${REPO_ROOT}/LICENSE" "${STAGE}/LICENSE"
 cp "${REPO_ROOT}/NOTICE" "${STAGE}/NOTICE"
 mkdir -p "${STAGE}/LICENSES"
 cp -R "${REPO_ROOT}/LICENSES/." "${STAGE}/LICENSES/"
+# LAME rebuild/replace instructions (LGPL relink obligation).
+if [[ -f "${REPO_ROOT}/docs/REBUILD_WITH_LAME.md" ]]; then
+    cp "${REPO_ROOT}/docs/REBUILD_WITH_LAME.md" "${STAGE}/REBUILD_WITH_LAME.md"
+fi
 
 # Drag-to-Applications shortcut.
 ln -s /Applications "${STAGE}/Applications"

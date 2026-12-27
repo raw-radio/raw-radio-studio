@@ -30,6 +30,16 @@ directory:
 - `JetBrainsMono-OFL.txt` — JetBrains Mono typeface
   (`assets/fonts/JetBrainsMono-*.ttf`, pinned to tag **v2.304**): SIL Open Font
   License 1.1.
+- `LAME-LGPL-2.0.txt` — LAME 3.100 MP3 encoder (`third_party/lame/`, vendored
+  encoder-only sources `libmp3lame/` + `include/lame.h` + portable `config.h`):
+  **LGPL-2.0-or-later** (upstream `COPYING`). Shipped as a separate shared
+  library (`libmp3lame.0.dylib` / `libmp3lame.so.0`) and linked dynamically;
+  the relink/replace procedure is in `docs/REBUILD_WITH_LAME.md`.
+- `LGPL-2.1.txt` — the GNU Lesser General Public License v2.1 (February 1999):
+  `libmp3lame/gain_analysis.c` and `gain_analysis.h` (ReplayGain analysis) are
+  licensed **LGPL-2.1-or-later**.
+- `LAME-LICENSE-NOTE.txt` — upstream LAME `LICENSE` Q&A note (how LAME may be
+  used under the LGPL, including the separate-library requirement).
 
 ## Licensing composition
 

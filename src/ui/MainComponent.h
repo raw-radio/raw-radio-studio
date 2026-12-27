@@ -157,6 +157,9 @@ namespace rrs
         /** P4-4 (FR-MM-10 / FR-MST-2): opens the modal per-session mastering
             settings dialog (disabled while an export/A-B measurement owns the Edit). */
         void openMasteringSettings();
+        /** Opens the modal per-session export settings dialog (MP3 companion
+            toggle + ID3 tags). */
+        void openExportSettings();
         /** R4-4: progress dialog for the running stems batch (Cancel -> handle). */
         std::unique_ptr<juce::AlertWindow> stemsProgressWindow;
         double stemsProgressValue = 0.0;
@@ -190,7 +193,8 @@ namespace rrs
 
         void beginWavExport (const juce::File& file, WavExport::RenderRange range,
                              const juce::String& statusText,
-                             WavExport::Mastering mastering);
+                             WavExport::Mastering mastering,
+                             Mp3ExportOptions mp3 = {});
 
         /** P4-2 (FR-MST-4): shared completion/cancel cleanup for one WAV export.
             `requestId` guards against a late queued completion after a cancel

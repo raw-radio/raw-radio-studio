@@ -47,7 +47,8 @@ namespace rrs::regionexport
                         WavExportMastering mastering, bool hasScene, int sceneId,
                         const juce::String& sceneLabel, const ExportControl& control,
                         const std::vector<int>& engineTrackIndices,
-                        const std::vector<int>& selectionTrackNumbers)
+                        const std::vector<int>& selectionTrackNumbers,
+                        const Mp3ExportOptions& mp3Options)
         {
             const auto state = std::make_shared<RenderState>();
 
@@ -69,7 +70,8 @@ namespace rrs::regionexport
                                                 state->message = text;
                                                 state->finished.store (true);
                                             },
-                                            /*suppressMetronome*/ true, range, mastering);
+                                            /*suppressMetronome*/ true, range, mastering,
+                                            mp3Options);
 
             if (handle == nullptr)
             {
@@ -364,7 +366,8 @@ namespace rrs::regionexport
                            const Progress& onWritten, int timeoutMs, WavExportMastering mastering,
                            bool applyScenes, const ExportControl& control,
                            const std::vector<int>& engineTrackIndices,
-                           const std::vector<int>& selectionTrackNumbers)
+                           const std::vector<int>& selectionTrackNumbers,
+                           const ExportSettingsOverride& exportOverride)
     {
         Outcome outcome;
 
@@ -382,6 +385,24 @@ namespace rrs::regionexport
 
         if (plans.empty())
             return outcome;
+
+        ExportSettings effectiveSettings;
+        juce::String settingsError;
+
+        if (! exportsettings::resolveSettings (session.getExportSettings(), exportOverride,
+                                               effectiveSettings, settingsError))
+        {
+            outcome.errors.add ("error: " + settingsError);
+            return outcome;
+        }
+
+        // `plans` may be a single row (the Markup panel exports one region with
+        // its GLOBAL index N). The TRCK denominator must cover the highest index
+        // so a single region 2 exports as 2/2 instead of failing track<=total.
+        int totalRegions = (int) plans.size();
+
+        for (const auto& plan : plans)
+            totalRegions = juce::jmax (totalRegions, plan.index);
 
         // A transient monitoring bypass (A/B) is never part of a render.
         session.clearMonitoringBypass();
@@ -431,10 +452,47 @@ namespace rrs::regionexport
             const bool hasScene = sceneGuard.hasScene();
             const auto sceneLabel = nfc::normalize (planned.region.label);
 
+            // Per-region MP3 companion options: title = the region label (NFC;
+            // empty/invalid -> the WAV file stem), track = NN/total, the rest
+            // from the resolved export settings.
+            Mp3ExportOptions mp3Options;
+            mp3Options.enabled = effectiveSettings.mp3Enabled;
+            mp3Options.tags.artist = effectiveSettings.tags.artist;
+            mp3Options.tags.albumArtist = effectiveSettings.tags.albumArtist;
+            mp3Options.tags.album = effectiveSettings.tags.album;
+            mp3Options.tags.genre = effectiveSettings.tags.genre;
+            mp3Options.tags.year = effectiveSettings.tags.year;
+            mp3Options.tags.comment = effectiveSettings.tags.comment;
+            mp3Options.tags.track = planned.index;
+            mp3Options.tags.trackTotal = totalRegions;
+
+            const auto regionTitle = nfc::normalize (planned.region.label).trim();
+            mp3Options.tags.title = regionTitle.isNotEmpty()
+                                        ? regionTitle
+                                        : planned.destination.getFileNameWithoutExtension();
+
+            juce::String tagsError;
+
+            if (mp3Options.enabled && ! id3::validate (mp3Options.tags, tagsError))
+            {
+                // A broken/over-long label falls back to the WAV stem; anything
+                // still invalid is a real error for this region.
+                mp3Options.tags.title = planned.destination.getFileNameWithoutExtension();
+
+                if (! id3::validate (mp3Options.tags, tagsError))
+                {
+                    juce::String restoreError;
+                    sceneGuard.restore (restoreError);
+                    outcome.errors.add ("error: " + planned.destination.getFileName() + ": "
+                                        + tagsError);
+                    continue;
+                }
+            }
+
             if (! renderOne (*session.getEdit(), planned, completed, error, timeoutMs, mastering,
                              hasScene, hasScene ? planned.region.markerId : 0,
                              hasScene ? sceneLabel : juce::String(), control, engineTrackIndices,
-                             selectionTrackNumbers))
+                             selectionTrackNumbers, mp3Options))
             {
                 juce::String restoreError;
                 sceneGuard.restore (restoreError);
@@ -459,6 +517,10 @@ namespace rrs::regionexport
             completed.hasScene = hasScene;
             completed.sceneId = hasScene ? planned.region.markerId : 0;
             completed.sceneLabel = hasScene ? sceneLabel : juce::String();
+
+            if (mp3Options.enabled)
+                completed.mp3Destination = WavExport::mp3FileFor (planned.destination);
+
             outcome.written.push_back (completed);
 
             if (onWritten)
@@ -482,10 +544,11 @@ namespace rrs::regionexport
                                  WavExportMastering mastering, bool applyScenes,
                                  const ExportControl& control,
                                  const std::vector<int>& engineTrackIndices,
-                                 const std::vector<int>& selectionTrackNumbers)
+                                 const std::vector<int>& selectionTrackNumbers,
+                                 const ExportSettingsOverride& exportOverride)
     {
         return exportPlanned (session, planAll (regionsFromSession (session), outDir),
                               onWritten, timeoutMs, mastering, applyScenes, control,
-                              engineTrackIndices, selectionTrackNumbers);
+                              engineTrackIndices, selectionTrackNumbers, exportOverride);
     }
 }

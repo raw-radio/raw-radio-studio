@@ -1111,7 +1111,7 @@ namespace rrs::detail
             case TextKey::Main_ExportSelectedTracksTitle: return "Экспорт выбранных треков";
             case TextKey::Main_ExportSelectTracksPrompt: return "Выберите треки для экспорта:";
             case TextKey::Main_ExportButton: return "Экспорт";
-            case TextKey::Main_AboutText: return "raw-radio-studio {version}\nJUCE {juce}, Tracktion Engine {tracktion}\n\nБесплатная открытая (AGPLv3) DAW для трекинга.\n\nОбъединяет Tracktion Engine (GPLv3-or-later) и JUCE (AGPLv3) под AGPLv3 через раздел 13 GPLv3. См. NOTICE и LICENSES/ в репозитории.\n\nВклад оформляется через Developer Certificate of Origin (DCO); без CLA.\n\nПроекты хранятся в:\n{projects}";
+            case TextKey::Main_AboutText: return "raw-radio-studio {version}\nJUCE {juce}, Tracktion Engine {tracktion}\nКодирование MP3: LAME 3.100 (LGPL-2.0-or-later, https://lame.sourceforge.io/)\n\nБесплатная открытая (AGPLv3) DAW для трекинга.\n\nОбъединяет Tracktion Engine (GPLv3-or-later) и JUCE (AGPLv3) под AGPLv3 через раздел 13 GPLv3 и динамически линкует LAME (LGPL-2.0-or-later / LGPL-2.1-or-later) как отдельную разделяемую библиотеку. См. NOTICE и LICENSES/ в репозитории.\n\nВклад оформляется через Developer Certificate of Origin (DCO); без CLA.\n\nПроекты хранятся в:\n{projects}";
             case TextKey::Main_SettingsAutosaveText: return "Интервал автосохранения в секундах (0 отключает):\n\nПроекты хранятся в:\n{path}";
             case TextKey::Main_AutosaveIntervalStatus: return "Интервал автосохранения: {n} с";
             case TextKey::Main_LanguageLabel: return "Язык";
@@ -1421,6 +1421,27 @@ namespace rrs::detail
             case TextKey::Mst_SavedNoCeilingStatus: return "Мастеринг: нормализация {target} LUFS, без потолка true-peak";
             case TextKey::Mst_SavedPlainStatus: return "Мастеринг: обычный рендер (нормализация выкл)";
             case TextKey::Mst_SaveFailed: return "Не удалось сохранить настройки мастеринга: {error}";
+            case TextKey::Marker_MenuExportSettings: return "Настройки экспорта...";
+            case TextKey::Exp_DialogTitle: return "Настройки экспорта";
+            case TextKey::Exp_Intro: return "MP3-дубль и теги ID3 для экспорта микса этой сессии.";
+            case TextKey::Exp_Mp3Toggle: return "Писать MP3 (320 kbps) вместе с экспортом микса";
+            case TextKey::Exp_Mp3Tip: return "Создаёт MP3 320 kbps CBR рядом с 24-битным WAV (WAV остаётся эталоном)";
+            case TextKey::Exp_TitleField: return "Название";
+            case TextKey::Exp_TitleTip: return "Тег названия для микса всей сессии (у регионов берётся метка региона)";
+            case TextKey::Exp_ArtistField: return "Исполнитель";
+            case TextKey::Exp_AlbumArtistField: return "Исполнитель альбома";
+            case TextKey::Exp_AlbumField: return "Альбом";
+            case TextKey::Exp_GenreField: return "Жанр";
+            case TextKey::Exp_YearField: return "Год";
+            case TextKey::Exp_YearTip: return "Год из 4 цифр (например 2026)";
+            case TextKey::Exp_CommentField: return "Комментарий";
+            case TextKey::Exp_ResetDefaults: return "Сбросить к умолчанию";
+            case TextKey::Exp_ResetTip: return "Сброс к MP3 вкл и пустым тегам";
+            case TextKey::Exp_InvalidTags: return "Неверные теги: {error}";
+            case TextKey::Exp_SavedStatus: return "Настройки экспорта сохранены";
+            case TextKey::Exp_SaveFailed: return "Не удалось сохранить настройки экспорта: {error}";
+            case TextKey::Exp_ScopeNote: return "Хранится в сессии; флаги CLI перекрывают при рендере из консоли. Пустые теги пропускаются.";
+            case TextKey::Main_ExportEncodingMp3: return "Кодирование MP3...";
         }
 
         return "";

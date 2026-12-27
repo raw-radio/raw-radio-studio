@@ -1097,6 +1097,7 @@
     X(Main_Exporting24Bit) \
     X(Main_ExportRendering) \
     X(Main_ExportMeasuring) \
+    X(Main_ExportEncodingMp3) \
     X(Main_ExportCancelled) \
     X(Main_SelectRegionFirst) \
     X(Main_SelectedRegionEmpty) \
@@ -1423,7 +1424,27 @@
     X(Mst_SavedStatus) \
     X(Mst_SavedNoCeilingStatus) \
     X(Mst_SavedPlainStatus) \
-    X(Mst_SaveFailed)
+    X(Mst_SaveFailed) \
+    X(Marker_MenuExportSettings) \
+    X(Exp_DialogTitle) \
+    X(Exp_Intro) \
+    X(Exp_Mp3Toggle) \
+    X(Exp_Mp3Tip) \
+    X(Exp_TitleField) \
+    X(Exp_TitleTip) \
+    X(Exp_ArtistField) \
+    X(Exp_AlbumArtistField) \
+    X(Exp_AlbumField) \
+    X(Exp_GenreField) \
+    X(Exp_YearField) \
+    X(Exp_YearTip) \
+    X(Exp_CommentField) \
+    X(Exp_ResetDefaults) \
+    X(Exp_ResetTip) \
+    X(Exp_InvalidTags) \
+    X(Exp_SavedStatus) \
+    X(Exp_SaveFailed) \
+    X(Exp_ScopeNote)
 
 namespace rrs
 {

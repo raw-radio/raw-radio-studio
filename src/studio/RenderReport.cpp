@@ -110,6 +110,41 @@ namespace rrs::render_report
         if (! fields.abReport.isVoid())
             root->setProperty ("ab", fields.abReport);
 
+        if (fields.mp3.present)
+        {
+            juce::DynamicObject::Ptr mp3 (new juce::DynamicObject());
+            mp3->setProperty ("file", fields.mp3.file);
+            mp3->setProperty ("bitrateKbps", fields.mp3.bitrateKbps);
+            mp3->setProperty ("cbr", fields.mp3.cbr);
+            mp3->setProperty ("sampleRate", fields.mp3.sampleRate);
+            mp3->setProperty ("channels", fields.mp3.channels);
+            mp3->setProperty ("tagVersion", fields.mp3.tagVersion);
+            mp3->setProperty ("sizeBytes", (juce::int64) fields.mp3.sizeBytes);
+            mp3->setProperty ("durationSeconds", fields.mp3.durationSeconds);
+
+            juce::DynamicObject::Ptr measuredMp3 (new juce::DynamicObject());
+            measuredMp3->setProperty ("valid", fields.mp3.measuredValid);
+
+            if (fields.mp3.measuredValid)
+            {
+                measuredMp3->setProperty ("integratedLufs", fields.mp3.integratedLufs);
+                measuredMp3->setProperty ("truePeakDb", fields.mp3.truePeakDb);
+                measuredMp3->setProperty ("samplePeakDb", fields.mp3.samplePeakDb);
+            }
+
+            measuredMp3->setProperty ("error",
+                                     fields.mp3.measureError.isNotEmpty()
+                                         ? fields.mp3.measureError
+                                         : juce::String());
+            mp3->setProperty ("measured", juce::var (measuredMp3.get()));
+            mp3->setProperty ("truePeakOverCeilingDb", fields.mp3.truePeakOverCeilingDb);
+
+            if (fields.mp3.warning.isNotEmpty())
+                mp3->setProperty ("warning", fields.mp3.warning);
+
+            root->setProperty ("mp3", juce::var (mp3.get()));
+        }
+
         root->setProperty ("studioVersion", fields.studioVersion);
         root->setProperty ("utcDate", fields.utcDate);
         return juce::var (root.get());
@@ -252,6 +287,12 @@ namespace rrs::render_report
             static std::atomic<bool> flag { false };
             return flag;
         }
+
+        std::atomic<bool>& failThirdInstallFlag()
+        {
+            static std::atomic<bool> flag { false };
+            return flag;
+        }
        #endif
     }
 
@@ -310,98 +351,133 @@ namespace rrs::render_report
        #endif
     }
 
+    bool installFilesAtomically (const std::vector<InstallEntry>& entries,
+                                 juce::String& error)
+    {
+        if (entries.empty())
+        {
+            error = "Nothing to install.";
+            return false;
+        }
+
+        for (const auto& entry : entries)
+            if (! entry.temp.existsAsFile())
+            {
+                error = "Missing temporary file: " + entry.temp.getFullPathName();
+                return false;
+            }
+
+        for (const auto& entry : entries)
+            if (! validateDestination (entry.destination, error))
+                return false;
+
+        std::vector<juce::File> backups (entries.size());
+        std::vector<char> hadOriginal (entries.size(), 0);
+        std::size_t backedUp = 0;
+
+        auto rollbackBackups = [&] (const juce::String& reason)
+        {
+            juce::String restoreErrors;
+
+            for (std::size_t i = 0; i < backedUp; ++i)
+            {
+                juce::String restoreError;
+
+                if (! restoreReplacedFile (entries[i].destination, backups[i],
+                                           hadOriginal[i] != 0, restoreError))
+                    restoreErrors += restoreError + " ";
+            }
+
+            error = reason;
+
+            if (restoreErrors.isNotEmpty())
+                error += " (rollback incomplete: " + restoreErrors.trim() + ")";
+
+            return false;
+        };
+
+        for (std::size_t i = 0; i < entries.size(); ++i)
+        {
+            bool had = false;
+
+            if (! backupBeforeReplace (entries[i].destination, backups[i], had, error))
+                return rollbackBackups (error);
+
+            hadOriginal[i] = had ? 1 : 0;
+
+            backedUp = i + 1;
+        }
+
+        std::size_t installed = 0;
+
+        auto rollbackInstalled = [&] (const juce::String& reason) -> bool
+        {
+            juce::String restoreErrors;
+
+            for (std::size_t i = 0; i < backedUp; ++i)
+            {
+                juce::String restoreError;
+
+                if (! restoreReplacedFile (entries[i].destination, backups[i],
+                                           hadOriginal[i] != 0, restoreError))
+                    restoreErrors += restoreError + " ";
+            }
+
+            error = reason;
+
+            if (restoreErrors.isNotEmpty())
+                error += " (rollback incomplete: " + restoreErrors.trim() + ")";
+
+            return false;
+        };
+
+        for (std::size_t i = 0; i < entries.size(); ++i)
+        {
+           #if RRS_STUDIO_TEST_HOOKS
+            if (i == 1 && failSecondInstallFlag().load (std::memory_order_acquire))
+                return rollbackInstalled ("injected report install failure");
+
+            if (i == 2 && failThirdInstallFlag().load (std::memory_order_acquire))
+                return rollbackInstalled ("injected mp3 install failure");
+           #endif
+
+            if (! moveIntoPlace (entries[i].temp, entries[i].destination))
+                return rollbackInstalled ("Could not replace the destination file: "
+                                          + entries[i].destination.getFullPathName());
+
+            installed = i + 1;
+        }
+
+        juce::ignoreUnused (installed);
+
+        // m4: success is the install; a backup that cannot be removed is reported
+        // as a warning (the previous files are still safe under `*.bak-*`).
+        for (std::size_t i = 0; i < entries.size(); ++i)
+            if (hadOriginal[i] && backups[i].existsAsFile() && ! backups[i].deleteFile())
+                juce::Logger::writeToLog (
+                    "warning: could not remove backup file: "
+                    + backups[i].getFullPathName());
+
+        return true;
+    }
+
     bool installPairAtomically (const juce::File& tempA, const juce::File& destinationA,
                                 const juce::File& tempB, const juce::File& destinationB,
                                 juce::String& error)
     {
-        if (! tempA.existsAsFile())
-        {
-            error = "Missing temporary file: " + tempA.getFullPathName();
-            return false;
-        }
-
-        if (! tempB.existsAsFile())
-        {
-            error = "Missing temporary file: " + tempB.getFullPathName();
-            return false;
-        }
-
-        if (! validateDestination (destinationA, error)
-            || ! validateDestination (destinationB, error))
-            return false;
-
-        juce::File backupA, backupB;
-        bool hadA = false, hadB = false;
-
-        if (! backupBeforeReplace (destinationA, backupA, hadA, error))
-            return false;
-
-        if (! backupBeforeReplace (destinationB, backupB, hadB, error))
-        {
-            juce::String restoreError;
-
-            if (! restoreReplacedFile (destinationA, backupA, hadA, restoreError))
-                error += " (rollback incomplete: "
-                         + (restoreError.isNotEmpty() ? restoreError
-                                                      : juce::String ("unknown restore error"))
-                         + ")";
-
-            return false;
-        }
-
-        auto rollback = [&] (const juce::String& reason) -> bool
-        {
-            juce::String restoreErrorA, restoreErrorB;
-            const bool restoredA = restoreReplacedFile (destinationA, backupA, hadA,
-                                                        restoreErrorA);
-            const bool restoredB = restoreReplacedFile (destinationB, backupB, hadB,
-                                                        restoreErrorB);
-
-            error = reason;
-
-            if (! restoredA || ! restoredB)
-                error += " (rollback incomplete: "
-                         + (restoredA ? juce::String() : restoreErrorA + " ")
-                         + (restoredB ? juce::String() : restoreErrorB) + ")";
-
-            return false;
-        };
-
-        if (! moveIntoPlace (tempA, destinationA))
-            return rollback ("Could not replace the destination file: "
-                             + destinationA.getFullPathName());
-
-       #if RRS_STUDIO_TEST_HOOKS
-        if (failSecondInstallFlag().load (std::memory_order_acquire))
-            return rollback ("injected report install failure");
-       #endif
-
-        if (! moveIntoPlace (tempB, destinationB))
-            return rollback ("Could not replace the destination file: "
-                             + destinationB.getFullPathName());
-
-        // m4: success is the install; a backup that cannot be removed is reported
-        // as a warning (the previous files are still safe under `*.bak-*`).
-        const auto removeBackup = [] (const juce::File& backup)
-        {
-            if (backup.existsAsFile() && ! backup.deleteFile())
-                juce::Logger::writeToLog (
-                    "warning: could not remove backup file: " + backup.getFullPathName());
-        };
-
-        if (hadA)
-            removeBackup (backupA);
-
-        if (hadB)
-            removeBackup (backupB);
-
-        return true;
+        return installFilesAtomically ({ { tempA, destinationA }, { tempB, destinationB } },
+                                       error);
     }
 
    #if RRS_STUDIO_TEST_HOOKS
     void setFailSecondInstallForTests (bool shouldFail)
     {
         failSecondInstallFlag().store (shouldFail, std::memory_order_release);
+    }
+
+    void setFailThirdInstallForTests (bool shouldFail)
+    {
+        failThirdInstallFlag().store (shouldFail, std::memory_order_release);
     }
    #endif
 

@@ -1111,7 +1111,7 @@ namespace rrs::detail
             case TextKey::Main_ExportSelectedTracksTitle: return "Export selected tracks";
             case TextKey::Main_ExportSelectTracksPrompt: return "Choose which tracks to export:";
             case TextKey::Main_ExportButton: return "Export";
-            case TextKey::Main_AboutText: return "raw-radio-studio {version}\nJUCE {juce}, Tracktion Engine {tracktion}\n\nA free, open-source (AGPLv3) tracking-first DAW.\n\nCombines Tracktion Engine (GPLv3-or-later) and JUCE (AGPLv3) under AGPLv3 via GPLv3 section 13. See the NOTICE and LICENSES/ files in the repository.\n\nContributions use the Developer Certificate of Origin (DCO); no CLA.\n\nProjects are stored in:\n{projects}";
+            case TextKey::Main_AboutText: return "raw-radio-studio {version}\nJUCE {juce}, Tracktion Engine {tracktion}\nMP3 encoding: LAME 3.100 (LGPL-2.0-or-later, https://lame.sourceforge.io/)\n\nA free, open-source (AGPLv3) tracking-first DAW.\n\nCombines Tracktion Engine (GPLv3-or-later) and JUCE (AGPLv3) under AGPLv3 via GPLv3 section 13, and dynamically links LAME (LGPL-2.0-or-later / LGPL-2.1-or-later) as a separate shared library. See the NOTICE and LICENSES/ files in the repository.\n\nContributions use the Developer Certificate of Origin (DCO); no CLA.\n\nProjects are stored in:\n{projects}";
             case TextKey::Main_SettingsAutosaveText: return "Autosave interval in seconds (0 disables autosave):\n\nProjects are stored in:\n{path}";
             case TextKey::Main_AutosaveIntervalStatus: return "Autosave interval: {n} s";
             case TextKey::Main_LanguageLabel: return "Language";
@@ -1421,6 +1421,27 @@ namespace rrs::detail
             case TextKey::Mst_SavedNoCeilingStatus: return "Mastering: normalise {target} LUFS, no true-peak ceiling";
             case TextKey::Mst_SavedPlainStatus: return "Mastering: plain render (normalise off)";
             case TextKey::Mst_SaveFailed: return "Could not save mastering settings: {error}";
+            case TextKey::Marker_MenuExportSettings: return "Export settings...";
+            case TextKey::Exp_DialogTitle: return "Export settings";
+            case TextKey::Exp_Intro: return "MP3 companion and ID3 tags for mix exports of this session.";
+            case TextKey::Exp_Mp3Toggle: return "Also write MP3 (320 kbps) with mix exports";
+            case TextKey::Exp_Mp3Tip: return "Writes a 320 kbps CBR MP3 next to the 24-bit WAV (the WAV stays the reference)";
+            case TextKey::Exp_TitleField: return "Title";
+            case TextKey::Exp_TitleTip: return "ID3 title for whole-session mixes (regions use the region label)";
+            case TextKey::Exp_ArtistField: return "Artist";
+            case TextKey::Exp_AlbumArtistField: return "Album artist";
+            case TextKey::Exp_AlbumField: return "Album";
+            case TextKey::Exp_GenreField: return "Genre";
+            case TextKey::Exp_YearField: return "Year";
+            case TextKey::Exp_YearTip: return "Year as 4 digits (for example 2026)";
+            case TextKey::Exp_CommentField: return "Comment";
+            case TextKey::Exp_ResetDefaults: return "Reset to defaults";
+            case TextKey::Exp_ResetTip: return "Reset to MP3 on and empty tags";
+            case TextKey::Exp_InvalidTags: return "Invalid tags: {error}";
+            case TextKey::Exp_SavedStatus: return "Export settings saved";
+            case TextKey::Exp_SaveFailed: return "Could not save export settings: {error}";
+            case TextKey::Exp_ScopeNote: return "Saved in this session; CLI flags override it for command-line renders. Empty tag fields are skipped.";
+            case TextKey::Main_ExportEncodingMp3: return "Encoding MP3...";
         }
 
         return "";

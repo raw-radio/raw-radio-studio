@@ -29,6 +29,7 @@
 #include <functional>
 #include <vector>
 
+#include "studio/ExportSettings.h"
 #include "studio/RegionExportNaming.h"
 #include "studio/WavExport.h"
 
@@ -55,6 +56,8 @@ namespace rrs
             bool hasScene = false;
             int sceneId = 0;
             juce::String sceneLabel;
+            /** MP3 companion written next to the WAV (empty when MP3 was off). */
+            juce::File mp3Destination;
         };
 
         /** Batch result: what was written and one `error: ...` line per failure. A
@@ -160,18 +163,26 @@ namespace rrs
                                WavExportMastering mastering = {}, bool applyScenes = true,
                                const ExportControl& control = {},
                                const std::vector<int>& engineTrackIndices = {},
-                               const std::vector<int>& selectionTrackNumbers = {});
+                               const std::vector<int>& selectionTrackNumbers = {},
+                               const ExportSettingsOverride& exportOverride = {});
 
         /** The headless shape of the same call: every marked region of the session
             into `outDir`. Zero regions is NOT an error (nothing is created).
             `engineTrackIndices`/`selectionTrackNumbers` optionally render only
-            selected tracks (FR-MST-3; empty = full mix) and report them. */
+            selected tracks (FR-MST-3; empty = full mix) and report them.
+
+            Each region writes `<NN>_<label>.wav` and (when MP3 is enabled, the
+            default) the companion `<NN>_<label>.mp3` next to it; tags: title =
+            region label (NFC; empty/invalid -> WAV stem), track = NN/total,
+            the remaining tag fields come from the session export settings
+            (overridden by `exportOverride`, CLI > session > default(true)). */
         Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
                                      const Progress& onWritten = {}, int timeoutMs = -1,
                                      WavExportMastering mastering = {},
                                      bool applyScenes = true,
                                      const ExportControl& control = {},
                                      const std::vector<int>& engineTrackIndices = {},
-                                     const std::vector<int>& selectionTrackNumbers = {});
+                                     const std::vector<int>& selectionTrackNumbers = {},
+                                     const ExportSettingsOverride& exportOverride = {});
     }
 }

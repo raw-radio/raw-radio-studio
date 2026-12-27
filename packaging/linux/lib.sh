@@ -46,3 +46,28 @@ rrs_resolve_binary() {
     echo "error: first argument is neither a file nor a directory: ${input}" >&2
     return 1
 }
+
+# rrs_resolve_lame_library <binary> — echo the path to the built libmp3lame
+# shared library (the SONAME file, e.g. libmp3lame.so.0) next to the CMake
+# build tree. The studio links it DYNAMICALLY (LGPL relink obligation), so the
+# packaging scripts must ship it alongside the binary.
+rrs_resolve_lame_library() {
+    local binary="${1:?rrs_resolve_lame_library: missing binary path}"
+    local bin_dir
+    bin_dir="$(cd "$(dirname "${binary}")" && pwd)"
+    local dir
+    for dir in "${bin_dir}" "${bin_dir}/.." "${bin_dir}/../.." "${bin_dir}/../../.." \
+               "${bin_dir}/../../../.." "${bin_dir}/../../../../.."; do
+        local candidate
+        for candidate in "${dir}/libmp3lame.so.0" "${dir}/libmp3lame.so" \
+                         "${dir}/libmp3lame.0.dylib" "${dir}/libmp3lame.dylib"; do
+            if [[ -f "${candidate}" ]]; then
+                echo "$(cd "$(dirname "${candidate}")" && pwd)/$(basename "${candidate}")"
+                return 0
+            fi
+        done
+    done
+    echo "error: libmp3lame shared library not found near ${binary}" >&2
+    echo "       (build raw_radio_lame first: cmake --build <build> --target raw_radio_lame)" >&2
+    return 1
+}

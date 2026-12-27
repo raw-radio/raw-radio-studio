@@ -101,6 +101,26 @@ fi
 # Install notes (AppImage + the libfuse2 caveat on Ubuntu 24.04).
 [[ -f "${SCRIPT_DIR}/INSTALL.txt" ]] && cp "${SCRIPT_DIR}/INSTALL.txt" \
     "${DOC_DIR}/INSTALL.txt"
+# LAME rebuild/replace instructions (LGPL relink obligation).
+if [[ -f "${REPO_ROOT}/docs/REBUILD_WITH_LAME.md" ]]; then
+    cp "${REPO_ROOT}/docs/REBUILD_WITH_LAME.md" "${DOC_DIR}/REBUILD_WITH_LAME.md"
+fi
+
+# LGPL: libmp3lame is a SEPARATE shared library. Stage it in the AppDir's
+# usr/lib BEFORE linuxdeploy builds the image (so the AppImage contains it even
+# if linuxdeploy does not resolve the build-tree rpath) and verify the binary
+# carries a DT_NEEDED for it (dynamic link, never a static embed).
+LAME_LIB="$(rrs_resolve_lame_library "${BIN}")" || exit 1
+mkdir -p "${APPDIR}/usr/lib"
+cp -L "${LAME_LIB}" "${APPDIR}/usr/lib/libmp3lame.so.0"
+if command -v readelf >/dev/null 2>&1; then
+    if ! readelf -d "${BIN}" | grep -q 'NEEDED.*libmp3lame'; then
+        echo "error: ${BIN} does not dynamically link libmp3lame (DT_NEEDED missing)" >&2
+        exit 1
+    fi
+fi
+bash "${REPO_ROOT}/scripts/check-lame-bundle.sh" \
+    --lib "${APPDIR}/usr/lib/libmp3lame.so.0" --binary "${BIN}"
 
 LINUXDEPLOY="${TOOLS}/linuxdeploy"
 curl -fsSL -o "${LINUXDEPLOY}" "${LINUXDEPLOY_URL}"
@@ -133,6 +153,12 @@ rm -f "${OUTDIR}"/*.AppImage
         --icon-file "${SCRIPT_DIR}/raw-radio-studio.png" \
         --output appimage
 )
+
+# Post-deploy sanity: the AppDir must still carry the separate libmp3lame.
+if ! find "${APPDIR}" -name 'libmp3lame.so*' -print -quit | grep -q .; then
+    echo "error: linuxdeploy dropped libmp3lame from the AppDir" >&2
+    exit 1
+fi
 
 PRODUCED="$(find "${OUTDIR}" -maxdepth 1 -name '*.AppImage' -print -quit)"
 if [[ -z "${PRODUCED}" ]]; then

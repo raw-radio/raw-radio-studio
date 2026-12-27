@@ -1114,6 +1114,9 @@ constexpr int sceneWidth = 46;
         const bool masteringOk = session.getEdit() != nullptr && ! renderingRegion
                                  && isEnabled() && onOpenMasteringSettings != nullptr;
         menu.addItem (4, tr (TextKey::Marker_MenuMastering), masteringOk);
+        const bool exportSettingsOk = session.getEdit() != nullptr && ! renderingRegion
+                                      && isEnabled() && onOpenExportSettings != nullptr;
+        menu.addItem (5, tr (TextKey::Marker_MenuExportSettings), exportSettingsOk);
         menu.addSeparator();
         menu.addItem (10, tr (TextKey::Marker_MenuStoreScene));
         menu.addItem (11, tr (TextKey::Marker_MenuApplyScene), hasScene);
@@ -1152,6 +1155,11 @@ constexpr int sceneWidth = 46;
                                 {
                                     if (safe->onOpenMasteringSettings != nullptr)
                                         safe->onOpenMasteringSettings();
+                                }
+                                else if (result == 5)
+                                {
+                                    if (safe->onOpenExportSettings != nullptr)
+                                        safe->onOpenExportSettings();
                                 }
                                 else if (result == 10)
                                     safe->storeCurrentMixAsScene (markerId);
