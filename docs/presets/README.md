@@ -1,16 +1,12 @@
-# docs/presets — машиночитаемые пресеты растительного/студийного аудио-пайплайна
+# docs/presets — machine-readable audio-pipeline presets
 
-JSON-снимки рабочих значений, полученных в сессиях 2026-12-26/27 (источник истины по числам —
-отчёты сессий и скрипты в `scripts/ops-audio/`; контекст и порядок работы — `docs/AUDIO_PLAYBOOK.md`).
+> Language: EN (token economy). User-facing docs (USAGE_RU, HANDOFF, reports) stay RU.
 
-| Файл | Что |
+JSON snapshots of working values from sessions 2026-12-26/27 (number source of truth — session reports and `scripts/ops-audio/`; context/workflow — `docs/AUDIO_PLAYBOOK.md`).
+| File | What |
 |---|---|
-| `concert-mix-v8.json` | сводка микса `concert-19-12-2026-full` v8: цели, тримы/HPF/EQ/комп/pan/master, per-block mute, карты Pre-Gain, замеры v8-БИ, теги доставки |
-| `rap-vocal-v2.json` | Quality V2 для `rap-061226-*`: цели −14.0/−1.0, RMS вокала −22.5, цепочка (HPF→EQ→comp→air→де-эсс→reverb), mastering/Pre-Gain, fade-out, теги, доставка |
-| `xr18-vocal-chain.json` | одобренная владельцем цепочка XR18 для записи через пульт (path A): канал-стрип, FX1–FX4, tap POST на USB Sends, dry-дубль, ограничения |
+| `concert-mix-v8.json` | `concert-19-12-2026-full` v8 mix summary: targets, trims/HPF/EQ/comp/pan/master, per-block mute, Pre-Gain maps, v8-BI measurements, delivery tags |
+| `rap-vocal-v2.json` | Quality V2 for `rap-061226-*`: targets −14.0/−1.0, vocal RMS −22.5, chain (HPF→EQ→comp→air→de-ess→reverb), mastering/Pre-Gain, fade-out, tags, delivery |
+| `xr18-vocal-chain.json` | owner-approved XR18 console recording chain (path A): channel strip, FX1–FX4, tap POST on USB Sends, dry copy, constraints |
 
-Как использовать: значения читать глазами/сравнивать, а **применять** — производным рецептом
-`MixRecipe v5` (JSON) через `raw-radio-studio --open-project <сессия> --apply-mix <recipe.json>`
-(валидация — `scripts/ops-audio/validate_recipe.py`; сцены per-region; Pre-Gain лимитера — через
-`AUPeakLimiter-pg<N>.json`). Это **описание**, а не готовый рецепт: полные рецепты со сценами
-генерируют скрипты `make_plan_v2.py` / `make_rap_recipes_v2.py` (Epic 10 / GUI-пресеты — planned).
+Usage: read/compare values by eye, but **apply** via a derived `MixRecipe v5` (JSON) — `raw-radio-studio --open-project <session> --apply-mix <recipe.json>` (validate — `scripts/ops-audio/validate_recipe.py`; per-region scenes; limiter Pre-Gain — via `AUPeakLimiter-pg<N>.json`). This is a **description**, not a ready recipe: full recipes with scenes come from `make_plan_v2.py` / `make_rap_recipes_v2.py` (Epic 10 / GUI presets — planned).

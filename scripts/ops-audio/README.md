@@ -1,46 +1,34 @@
-# scripts/ops-audio — ops-скрипты аудио-пайплайна (НЕ часть CMake и не часть студии)
+# scripts/ops-audio — audio-pipeline ops scripts (NOT part of CMake or the studio)
 
-Перенесены из временных каталогов сессий 2026-12-26/27
-(`$TMPDIR/opencode/concert-19-12-2026-full-analysis/`, `$TMPDIR/opencode/rap-061226-analysis/`), где рядом
-с ними лежали рабочие данные (`au-states/`, `regions-metrics.json`, `metrics.json`, `room-analysis.json`,
-`plan-draft.json`, `recipes-v2/`, `pg-map-*.json`, `v8-final-wav/`, `final-fade-wav/`). Скрипты используют
-`A = Path(__file__).resolve().parent` — запускать из каталога с данными (скопировать туда скрипт), либо
-править путь. **Абсолютные пути в коде (не переносить на другой хост без правки):** `~/concerts/*`,
-`/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio`, `/opt/homebrew/bin/ffmpeg|ffprobe`,
-`.../concert-master/.venv/bin/python` (`render_fade_check`-класса скрипты — вне этого набора).
-Синтаксис проверен `python3 -m py_compile`; рантайм-зависимости: Python 3.12, `numpy`/`scipy`/`soundfile`
-(venv `concert-master`), `ffmpeg`/`ffprobe`, установленная `raw-radio-studio`.
+> Language: EN (token economy). User-facing docs (USAGE_RU, HANDOFF, reports) stay RU.
 
-| Файл | Что делает |
+Moved from temp session dirs 2026-12-26/27 (`$TMPDIR/opencode/concert-19-12-2026-full-analysis/`, `$TMPDIR/opencode/rap-061226-analysis/`) where working data sat beside them (`au-states/`, `regions-metrics.json`, `metrics.json`, `room-analysis.json`, `plan-draft.json`, `recipes-v2/`, `pg-map-*.json`, `v8-final-wav/`, `final-fade-wav/`). Scripts use `A = Path(__file__).resolve().parent` — run from the data dir (copy the script there) or edit the path. **Absolute paths in code (don't move to another host without edits):** `~/concerts/*`, `/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio`, `/opt/homebrew/bin/ffmpeg|ffprobe`, `.../concert-master/.venv/bin/python` (`render_fade_check`-class scripts are outside this set). Syntax checked with `python3 -m py_compile`; runtime deps: Python 3.12, `numpy`/`scipy`/`soundfile` (venv `concert-master`), `ffmpeg`/`ffprobe`, installed `raw-radio-studio`.
+
+| File | What it does |
 |---|---|
-| `analyze.py` | стриминговый per-region анализ сырья концерта (RMS/peak/TP-est/LUFS/bleed/клипы) → `regions-metrics.json` + CSV |
-| `analyze_drums2.py` | второй проход: spill хэта и баланс томов по регионам (read-only) |
-| `make_plan_v2.py` | генератор черновика MixRecipe v5 (gain staging −12 dBFS, HPF/EQ/комп/мастер) по `regions-metrics.json` + `notes.json` (+ правки владельца в коде: bd +3, hat_l −3) |
-| `make_v8bi_recipe.py` | сборка BI-рецепта v8 из текущих сцен сессии (сохраняет правки владельца) + новая карта Pre-Gain |
-| `validate_recipe.py` | строгая проверка рецепта v5 (ключи, типы, allowlist) до `--apply-mix` |
-| `measure_final.py` | пере-замер `delivery/` (WAV + MP3): `raw-radio-studio --measure` + `ffmpeg ebur128=peak=true` |
-| `measure_v8bi.py` | замер WAV NN 15..29 из каталога рендера: `report.json` + ffmpeg |
-| `finalize_v8bi.py` | финальная сборка BI-релиза v8 (регионы 15–29): MP3 320 + ID3v2.3 + tracklist/report/checksums + проверки |
-| `release_v7_docs.py` | docs релиза v7: tracklist, `checksums.sha256`, `report.md` по `measure.json` |
-| `retag_release_suffix.py` | дописать суффикс в заголовки без пере-рендера (WAV `LIST/INFO INAM`, ID3v2.3 `TIT2`, имена файлов) |
-| `analyze_rap.py` | per-region диагностика рэп-сессий (`mic`, `room_l/r`: LUFS, RMS, f0, клипы, шум, паузы) |
-| `analyze_room.py` | диагностика `room_l/room_r`: минус или зал (когерентность с mic, ритмика, спектр) |
-| `make_rap_recipes_v2.py` | генератор 25 рецептов Quality V2 (HPF/EQ/комп/air/де-эсс/reverb, gain сцены, Pre-Gain) |
-| `stage_apply.py` | staged-apply: цепочка `pluginsExact`-снапшотами (порядок builtin/AU как в рецепте) + финальный apply |
-| `apply_all.py` | применение staged-рецептов ко всем сессиям `rap-061226-*`, verify, сверка сцен, raw-fingerprint |
-| `add_fade_rap.py` | генератор fade-out рецептов: `automation[]` на mic + `pairAutomation[]` pair_room (4.0 с → −60 дБ) |
-| `apply_fade_rap.py` | бэкап + apply fade-рецептов 18 сессиям; проверка цепей/сцен/кривых/сырья |
-| `finalize_v2.py` | сборка доставки Quality V2: рендер WAV в temp, MP3 320, теги, отчёты, checksums |
-| `finalize_fade.py` | сборка доставки V2 + fade: MP3 + docs + checksums, замеры WAV/MP3/fade |
-| `fix_pg_fade.py` | точечная правка Pre-Gain 3 сессиям спарс-рецептом (сохраняет automation/кривые) |
-| `rap_release_docs.py` | docs релиза `rap-061226` (tracklist/checksums/report из замеров) |
-| `probe_all_v2.py` | probe-рендер всех 21 рэп-сессии в temp + замер `ebur128` |
+| `analyze.py` | streaming per-region concert raw analysis (RMS/peak/TP-est/LUFS/bleed/clips) → `regions-metrics.json` + CSV |
+| `analyze_drums2.py` | second pass: hat spill and tom balance per region (read-only) |
+| `make_plan_v2.py` | MixRecipe v5 draft generator (gain staging −12 dBFS, HPF/EQ/comp/master) from `regions-metrics.json` + `notes.json` (+ owner edits in code: bd +3, hat_l −3) |
+| `make_v8bi_recipe.py` | builds BI v8 recipe from current session scenes (keeps owner edits) + new Pre-Gain map |
+| `validate_recipe.py` | strict v5 recipe check (keys, types, allowlist) before `--apply-mix` |
+| `measure_final.py` | re-measure `delivery/` (WAV + MP3): `raw-radio-studio --measure` + `ffmpeg ebur128=peak=true` |
+| `measure_v8bi.py` | measure WAV NN 15..29 from the render dir: `report.json` + ffmpeg |
+| `finalize_v8bi.py` | final BI v8 release build (regions 15–29): MP3 320 + ID3v2.3 + tracklist/report/checksums + checks |
+| `release_v7_docs.py` | v7 release docs: tracklist, `checksums.sha256`, `report.md` from `measure.json` |
+| `retag_release_suffix.py` | append a title suffix without re-render (WAV `LIST/INFO INAM`, ID3v2.3 `TIT2`, file names) |
+| `analyze_rap.py` | per-region rap session diagnostics (`mic`, `room_l/r`: LUFS, RMS, f0, clips, noise, pauses) |
+| `analyze_room.py` | `room_l/room_r` diagnostics: instrumental or room (coherence with mic, rhythm, spectrum) |
+| `make_rap_recipes_v2.py` | generator of 25 Quality V2 recipes (HPF/EQ/comp/air/de-ess/reverb, scene gain, Pre-Gain) |
+| `stage_apply.py` | staged apply: chain of `pluginsExact` snapshots (builtin/AU order as in recipe) + final apply |
+| `apply_all.py` | apply staged recipes to all `rap-061226-*` sessions, verify, scene check, raw fingerprint |
+| `add_fade_rap.py` | fade-out recipe generator: `automation[]` on mic + `pairAutomation[]` pair_room (4.0 s → −60 dB) |
+| `apply_fade_rap.py` | backup + apply fade recipes to 18 sessions; check chains/scenes/curves/raw |
+| `finalize_v2.py` | Quality V2 delivery build: WAV render to temp, MP3 320, tags, reports, checksums |
+| `finalize_fade.py` | V2 + fade delivery build: MP3 + docs + checksums, WAV/MP3/fade measurements |
+| `fix_pg_fade.py` | spot Pre-Gain fix for 3 sessions via sparse recipe (keeps automation/curves) |
+| `rap_release_docs.py` | `rap-061226` release docs (tracklist/checksums/report from measurements) |
+| `probe_all_v2.py` | probe render of all 21 rap sessions to temp + `ebur128` measurement |
 
-Допущения: XR18 студией **не управляется** (OSC-инструменты — `~/concerts/_acceptance/loopback/`,
-роутинг — `~/concerts/_acceptance/ROUTING_XR18.md`); `~/concerts` — чтение, запись только по явному
-разрешению владельца; `--apply-mix` пишет в `<slug>/studio/` — сначала бэкап `studio.before-*`, GUI-сессии
-закрыты (один писатель). В CI/CMake набор не входит.
+Assumptions: XR18 is **not** controlled by the studio (OSC tools — `~/concerts/_acceptance/loopback/`, routing — `~/concerts/_acceptance/ROUTING_XR18.md`); `~/concerts` — read-only, writes only with explicit owner permission; `--apply-mix` writes to `<slug>/studio/` — backup `studio.before-*` first, GUI session closed (one writer). Not part of CI/CMake.
 
-**CAPTURE:** после аудио-сессии — 3–10 строк в `docs/AUDIO_PLAYBOOK.md` §7 (что сработало/нет);
-полученные числа — в `docs/presets/*.json` (+ `docs/presets/README.md`); новые ops-скрипты —
-сюда, с строкой в таблице выше.
+**CAPTURE:** after an audio session — 1–2 lines in `docs/AUDIO_PLAYBOOK.md` §7 (what worked/not); numbers — to `docs/presets/*.json` (+ `docs/presets/README.md`); new ops scripts — here, with a table row above.
