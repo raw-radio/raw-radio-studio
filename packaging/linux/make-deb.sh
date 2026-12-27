@@ -81,13 +81,9 @@ if command -v readelf >/dev/null 2>&1; then
         exit 1
     fi
 fi
-if command -v nm >/dev/null 2>&1; then
-    if nm -D --undefined-only "${PKG}/usr/lib/raw-radio-studio/libmp3lame.so.0" 2>/dev/null \
-        | grep -q 'mpg123_'; then
-        echo "error: libmp3lame references mpg123_* (GPL decoder must not be present)" >&2
-        exit 1
-    fi
-fi
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+bash "${REPO_ROOT}/scripts/check-lame-bundle.sh" \
+    --lib "${PKG}/usr/lib/raw-radio-studio/libmp3lame.so.0" --binary "${BIN}"
 install -m 0644 "${SCRIPT_DIR}/raw-radio-studio.desktop" \
     "${PKG}/usr/share/applications/raw-radio-studio.desktop"
 

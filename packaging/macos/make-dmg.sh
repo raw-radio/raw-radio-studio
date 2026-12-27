@@ -84,6 +84,7 @@ if nm -gU "${APP_LAME}" 2>/dev/null | grep -q 'mpg123_'; then
     echo "error: libmp3lame exports mpg123_* (GPL decoder must not be vendored)" >&2
     exit 1
 fi
+bash "${REPO_ROOT}/scripts/check-lame-bundle.sh" --lib "${APP_LAME}" --binary "${APP_EXEC}"
 
 # Staging folder = exact contents of the mounted volume.
 cp -R "${APP_PATH}" "${STAGE}/raw-radio-studio.app"

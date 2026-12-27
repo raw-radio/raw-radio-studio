@@ -32,6 +32,25 @@ namespace rrs::id3
                    | (std::uint32_t) (data[3] & 0x7F);
         }
 
+        /** ID3v2.3 frame SIZE is a plain 32-bit big-endian integer (only the
+            tag header's size field at offset 6 is synchsafe; synchsafe frame
+            sizes arrived in ID3v2.4). */
+        void appendUint32BE (std::vector<std::uint8_t>& out, std::uint32_t value)
+        {
+            out.push_back ((std::uint8_t) ((value >> 24) & 0xFF));
+            out.push_back ((std::uint8_t) ((value >> 16) & 0xFF));
+            out.push_back ((std::uint8_t) ((value >> 8) & 0xFF));
+            out.push_back ((std::uint8_t) (value & 0xFF));
+        }
+
+        std::uint32_t readUint32BE (const std::uint8_t* data)
+        {
+            return ((std::uint32_t) data[0] << 24)
+                   | ((std::uint32_t) data[1] << 16)
+                   | ((std::uint32_t) data[2] << 8)
+                   | (std::uint32_t) data[3];
+        }
+
         /** True when every code point of `text` fits in Latin-1 (<= 0xFF). */
         bool isLatin1 (const juce::String& text)
         {
@@ -119,7 +138,7 @@ namespace rrs::id3
                 return false;
 
             appendBytes (out, id, 4);
-            appendSynchsafe (out, (std::uint32_t) payload.size());
+            appendUint32BE (out, (std::uint32_t) payload.size());
             out.push_back (0);   // flags
             out.push_back (0);
             out.insert (out.end(), payload.begin(), payload.end());
@@ -399,7 +418,7 @@ namespace rrs::id3
                 break;
             }
 
-            const auto frameSize = readSynchsafe (frame + 4);
+            const auto frameSize = readUint32BE (frame + 4);
 
             if (position + 10 + (std::size_t) frameSize > end)
             {

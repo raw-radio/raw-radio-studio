@@ -707,13 +707,16 @@ namespace
         bool succeeded = false;
         juce::String error;
 
+        // Diagnostic self-test: WAV only (no MP3 companion beside the probe file).
         auto handle = rrs::WavExport::start (*session.getEdit(), dest,
                                              [&] (bool success, juce::File, juce::String message)
                                              {
                                                  succeeded = success;
                                                  error = message;
                                                  finished.store (true);
-                                             });
+                                             },
+                                             true, {}, rrs::WavExportMastering {},
+                                             rrs::Mp3ExportOptions { false, {} });
 
         if (handle == nullptr)
         {
@@ -3407,7 +3410,9 @@ int main (int argc, char* argv[])
             "  --mp3-tags <json>:           override ID3 tags for this render:\n"
             "                               {\"title\",\"artist\",\"albumArtist\",\"album\",\n"
             "                               \"genre\",\"year\",\"comment\"}; needs\n"
-            "                               --export-session or --export-regions (not --verify)\n"
+            "                               --export-session or --export-regions (not --verify);\n"
+            "                               title is only valid with --export-session\n"
+            "                               (regions use the region label)\n"
             "  --normalise-lufs <x>:        integrated LUFS target (default -13.5);\n"
             "                               needs --export-session or --export-regions\n"
             "  --true-peak <x>:             true-peak ceiling in dBTP (default -1.0);\n"
@@ -3591,6 +3596,13 @@ int main (int argc, char* argv[])
                                                       parseError))
             {
                 std::cerr << "error: --mp3-tags: " << parseError << std::endl;
+                return 2;
+            }
+
+            if (exportRegions && exportOverride.tagsPatch.hasTitle)
+            {
+                std::cerr << "error: --mp3-tags: title is not allowed with --export-regions "
+                             "(regions use the region label)" << std::endl;
                 return 2;
             }
 

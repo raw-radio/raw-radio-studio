@@ -360,6 +360,13 @@ namespace rrs
         const int sourceChannels = (int) wavReader->numChannels;
         const int outChannels = sourceChannels >= 2 ? 2 : 1;
         const int inRate = (int) std::llround (wavReader->sampleRate);
+
+        if (inRate < 32000)
+        {
+            error = "MP3 320 kbps export requires a sample rate of at least 32 kHz.";
+            return false;
+        }
+
         const int outRate = inRate > 48000 ? 48000 : inRate;
         const double sourceSeconds = (double) wavReader->lengthInSamples
                                      / (double) wavReader->sampleRate;
@@ -490,7 +497,11 @@ namespace rrs
             // frame, and keep the decoded duration inside [WAV, WAV + 2 frames].
             {
                 const double minAllowed = sourceSeconds - 1.0e-6;
-                const double maxAllowed = sourceSeconds + 2.0 * tolerance + 1.0e-6;
+                // Resampled input (>48k) adds LAME's 16-sample resampler delay.
+                const double resampleMargin =
+                    inRate == outRate ? 0.0 : 32.0 / (double) outRate;
+                const double maxAllowed =
+                    sourceSeconds + 2.0 * tolerance + resampleMargin + 1.0e-6;
 
                 if (decodedSeconds < minAllowed || decodedSeconds > maxAllowed)
                     return fail ("Decoded MP3 duration " + juce::String (decodedSeconds, 3)

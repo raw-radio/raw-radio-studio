@@ -320,7 +320,10 @@ namespace rrs
         auto settings = collectSettings();
         juce::String error;
 
-        if (! exportsettings::validate (settings, error))
+        // With MP3 OFF the tag fields are disabled and no tags are written:
+        // the dialog must still be able to save/close even if the stored tag
+        // text is invalid. Validation applies only when MP3 is ON.
+        if (settings.mp3Enabled && ! exportsettings::validate (settings, error))
         {
             messageKind = MessageKind::invalidTags;
             errorText = error;

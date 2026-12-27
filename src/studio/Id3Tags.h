@@ -10,8 +10,11 @@
 //     TCON (genre), COMM (comment);
 //   * text values representable in Latin-1 are written with encoding 0
 //     (ISO-8859-1); anything else with encoding 1 (UTF-16LE + BOM);
-//   * synchsafe frame/tag sizes, no padding, no TSSE, no timestamps — the
-//     output depends ONLY on the input fields (byte-deterministic);
+//   * ID3v2.3 sizes: the TAG header size is synchsafe (7-bit bytes), while
+//     every FRAME size is a plain 32-bit big-endian integer (synchsafe frame
+//     sizes are ID3v2.4 only — a synchsafe frame size breaks any payload >=
+//     128 bytes for spec-compliant readers); no padding, no TSSE, no
+//     timestamps — the output depends ONLY on the input fields;
 //   * validation: empty fields are skipped, control characters are refused,
 //     each field is capped at 255 characters, the year is 4 ASCII digits and
 //     a track number may not exceed the track total;

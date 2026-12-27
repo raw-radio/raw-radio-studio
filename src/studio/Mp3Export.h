@@ -1,13 +1,23 @@
 // raw-radio-studio — stream a mastered WAV into a verified 320 kbps CBR MP3.
 //
 // `encodeFromWav` reads the rendered (mastered) 24-bit WAV through JUCE's
-// `WavAudioFormat` as float, encodes with the vendored LAME 3.100 (48 kHz,
-// 320 kbps CBR, joint stereo / mono, quality 2, no VBR tag, automatic ID3 off),
+// `WavAudioFormat` as float, encodes with the vendored LAME 3.100 (320 kbps
+// CBR, joint stereo / mono, quality 2, no VBR tag, automatic ID3 off),
 // prepends a deterministic ID3v2.3 tag (`Id3Tags`) and then VERIFIES the file:
 //
+//   * sample rate: 32 / 44.1 / 48 kHz follow the WAV; anything above 48 kHz is
+//     resampled by LAME to 48 kHz; below 32 kHz is rejected (320 kbps needs
+//     MPEG-1);
 //   * the ID3v2.3 tag parses back and matches the requested fields;
-//   * `juce::MP3AudioFormat` decodes the file: sample rate, channels and
-//     duration within one MPEG frame (1152 / 48000 s) of the WAV;
+//   * `juce::MP3AudioFormat` decodes the file: sample rate and channel count
+//     match, and the duration is verified against the codec's exact expected
+//     length: LAME adds a 576-sample encoder delay plus POSTDELAY flush padding
+//     (`endPadding` in [576, 1727] samples -> total excess in [1152, 2303],
+//     i.e. 1..2 MPEG frames). `juce::MP3AudioFormat` is gapless-unaware, so the
+//     decoded length is compared within ONE MPEG frame (1152 samples) of
+//     LAME's expected `N + 576 + endPadding` AND must lie inside the physical
+//     window [WAV, WAV + 2 frames] (resampled input adds LAME's 16-sample
+//     resampler delay);
 //   * every MPEG audio frame is MPEG-1 Layer III, CBR 320 kbps, same rate;
 //   * the decoded audio is measured with the engine's own meter (the same
 //     `te::LoudnessMeter` pass `WavExport::measureFile` uses) for the report.
@@ -18,6 +28,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -43,6 +54,37 @@ namespace rrs
         float samplePeakDb = 0.0f;
         juce::String measureError;
     };
+
+    /** True-peak warning evaluation for the report (pure, deterministic):
+        only an ACTIVE true-peak ceiling (`normaliseByLUFS && limitTruePeak`)
+        can be exceeded; a plain render / ceiling-off never warns. */
+    struct Mp3TruePeakStatus
+    {
+        double truePeakOverCeilingDb = 0.0;
+        juce::String warning;
+    };
+
+    inline Mp3TruePeakStatus evaluateMp3TruePeak (double truePeakDb, double ceilingDb,
+                                                  bool ceilingActive)
+    {
+        Mp3TruePeakStatus status;
+
+        if (! ceilingActive)
+            return status;
+
+        const double over = truePeakDb - ceilingDb;
+
+        if (std::isfinite (over) && over > 0.0)
+        {
+            status.truePeakOverCeilingDb = over;
+            status.warning = "MP3 true peak " + juce::String (truePeakDb, 2)
+                             + " dBTP exceeds the " + juce::String (ceilingDb, 2)
+                             + " dBTP ceiling by " + juce::String (over, 2)
+                             + " dB; the WAV is the reference.";
+        }
+
+        return status;
+    }
 
     namespace mp3export
     {

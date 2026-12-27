@@ -999,7 +999,9 @@ def parse_id3v23(path: str):
 
     while pos + 10 <= end:
         fid = data[pos:pos + 4].decode("ascii")
-        length = ((data[pos + 4] & 0x7F) << 21) | ((data[pos + 5] & 0x7F) << 14) | ((data[pos + 6] & 0x7F) << 7) | (data[pos + 7] & 0x7F)
+        # ID3v2.3: frame sizes are plain 32-bit big-endian (only the tag
+        # header size at offset 6 is synchsafe).
+        length = int.from_bytes(data[pos + 4:pos + 8], "big")
         payload = data[pos + 10:pos + 10 + length]
 
         if fid == "COMM" and len(payload) >= 4:
@@ -1161,6 +1163,7 @@ def check_mp3_export(binary: str, tmp: str) -> int:
         (["--export-session", "bad/c2.wav", "--no-mp3", "--mp3"], "conflict"),
         (["--export-session", "bad/c3.wav", "--mp3-tags", "{oops"], "bad json"),
         (["--export-session", "bad/c4.wav", "--mp3-tags", "{\"bogus\": \"x\"}"], "unknown key"),
+        (["--export-regions", "bad-regions", "--mp3-tags", "{\"title\": \"Nope\"}"], "regions title"),
         (["--verify", "--no-mp3"], "verify + no-mp3"),
         (["--verify", "--mp3-tags", "{}"], "verify + tags"),
         (["--no-mp3"], "no render"),

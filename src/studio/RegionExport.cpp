@@ -396,7 +396,13 @@ namespace rrs::regionexport
             return outcome;
         }
 
-        const int totalRegions = (int) plans.size();
+        // `plans` may be a single row (the Markup panel exports one region with
+        // its GLOBAL index N). The TRCK denominator must cover the highest index
+        // so a single region 2 exports as 2/2 instead of failing track<=total.
+        int totalRegions = (int) plans.size();
+
+        for (const auto& plan : plans)
+            totalRegions = juce::jmax (totalRegions, plan.index);
 
         // A transient monitoring bypass (A/B) is never part of a render.
         session.clearMonitoringBypass();

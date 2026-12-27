@@ -824,19 +824,16 @@ namespace rrs
                 mp3Report.measureError = mp3Result.measureError;
 
                 // WAV is the canon: a lossy-codec true-peak overshoot is a WARNING,
-                // never an error, and is reported relative to the render ceiling.
-                const double ceiling = (double) mastering.truePeakCeilingDb;
-                const double over = (double) mp3Result.truePeakDb - ceiling;
-
-                if (std::isfinite (over) && over > 0.0)
-                {
-                    mp3Report.truePeakOverCeilingDb = over;
-                    mp3Report.warning =
-                        "MP3 true peak " + juce::String (mp3Result.truePeakDb, 2)
-                        + " dBTP exceeds the " + juce::String (ceiling, 2)
-                        + " dBTP ceiling by " + juce::String (over, 2)
-                        + " dB; the WAV is the reference.";
-                }
+                // never an error, and only when a true-peak ceiling was actually
+                // active (normaliseByLUFS && limitTruePeak); a plain render or
+                // ceiling-off has nothing to exceed.
+                const bool ceilingActive =
+                    mastering.normaliseByLUFS && mastering.limitTruePeak;
+                const auto peakStatus = evaluateMp3TruePeak (
+                    (double) mp3Result.truePeakDb, (double) mastering.truePeakCeilingDb,
+                    ceilingActive);
+                mp3Report.truePeakOverCeilingDb = peakStatus.truePeakOverCeilingDb;
+                mp3Report.warning = peakStatus.warning;
             }
 
             // FR-MST-6 report (built and written off the message thread). A failed

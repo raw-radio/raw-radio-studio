@@ -119,12 +119,8 @@ if command -v readelf >/dev/null 2>&1; then
         exit 1
     fi
 fi
-if command -v nm >/dev/null 2>&1; then
-    if nm -D --undefined-only "${APPDIR}/usr/lib/libmp3lame.so.0" 2>/dev/null | grep -q 'mpg123_'; then
-        echo "error: libmp3lame references mpg123_* (GPL decoder must not be present)" >&2
-        exit 1
-    fi
-fi
+bash "${REPO_ROOT}/scripts/check-lame-bundle.sh" \
+    --lib "${APPDIR}/usr/lib/libmp3lame.so.0" --binary "${BIN}"
 
 LINUXDEPLOY="${TOOLS}/linuxdeploy"
 curl -fsSL -o "${LINUXDEPLOY}" "${LINUXDEPLOY_URL}"

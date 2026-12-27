@@ -54,9 +54,9 @@ namespace rrs
             return false;
         }
 
-        if (sampleRate <= 0)
+        if (sampleRate < 32000)
         {
-            error = "Invalid MP3 sample rate.";
+            error = "MP3 320 kbps export requires a sample rate of at least 32 kHz.";
             return false;
         }
 
@@ -70,7 +70,8 @@ namespace rrs
 
         impl->gf = gf;
 
-        // MPEG-1 (32/44.1/48 kHz). Higher rates are converted to 48 kHz.
+        // MPEG-1 (32/44.1/48 kHz). Higher rates are converted to 48 kHz;
+        // 32/44.1/48 kHz stay as the WAV's rate.
         const int outRate = sampleRate > 48000 ? 48000 : sampleRate;
         sampleRateOut = outRate;
 

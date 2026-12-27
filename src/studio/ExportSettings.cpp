@@ -50,6 +50,14 @@ namespace rrs::exportsettings
 
     bool validate (const ExportSettings& settings, juce::String& error)
     {
+        error.clear();
+
+        // Tags are written only when the MP3 companion is enabled: a session
+        // with damaged stored tags must still allow a WAV-only export
+        // (`--no-mp3`, or MP3 off) instead of blocking it.
+        if (! settings.mp3Enabled)
+            return true;
+
         return validateTags (settings.tags, error);
     }
 
@@ -173,11 +181,9 @@ namespace rrs::exportsettings
         }
 
         // Validate the values that were supplied (empty fields are fine).
+        // No flag prefix here: the caller adds `--mp3-tags: ` once.
         if (! validateTags (out.values, error))
-        {
-            error = "--mp3-tags: " + error;
             return false;
-        }
 
         return true;
     }

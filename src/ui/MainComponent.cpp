@@ -2858,12 +2858,19 @@ namespace rrs
         /** MP3 companion options for one GUI mix export: the session's export
             settings (MP3 on by default), whole-session metadata (title from the
             template or the WAV stem, track 1/1). */
-        Mp3ExportOptions mp3OptionsForExport (const Session& session,
-                                              const juce::File& destination)
+        struct GuiMp3Choice
+        {
+            Mp3ExportOptions options;
+            juce::String warning;
+        };
+
+        GuiMp3Choice mp3OptionsForExport (const Session& session,
+                                          const juce::File& destination)
         {
             const auto settings = session.getExportSettings();
+            GuiMp3Choice choice;
 
-            Mp3ExportOptions options;
+            auto& options = choice.options;
             options.enabled = settings.mp3Enabled;
             options.tags.title = nfc::normalize (settings.tags.title.trim());
             options.tags.artist = settings.tags.artist;
@@ -2880,15 +2887,20 @@ namespace rrs
 
             juce::String error;
 
-            if (! id3::validate (options.tags, error))
+            if (options.enabled && ! id3::validate (options.tags, error))
             {
                 options.tags.title = destination.getFileNameWithoutExtension();
 
                 if (! id3::validate (options.tags, error))
-                    options.enabled = false;   // invalid stored tags: keep WAV only
+                {
+                    // Never silently drop the MP3 companion: the WAV still
+                    // exports and the operator is told what was wrong.
+                    options.enabled = false;
+                    choice.warning = "MP3 skipped: invalid export tags: " + error;
+                }
             }
 
-            return options;
+            return choice;
         }
     }
 
@@ -2972,10 +2984,14 @@ namespace rrs
                                   if (lastDirectories != nullptr)
                                       lastDirectories->rememberFile (LastDirectoryStore::Kind::exportFile, file);
 
+                                  const auto mp3Choice = mp3OptionsForExport (session, file);
                                   beginWavExport (file, {},
                                                   tr (TextKey::Main_Exporting24Bit),
                                                   masteringForSession (session),
-                                                  mp3OptionsForExport (session, file));
+                                                  mp3Choice.options);
+
+                                  if (mp3Choice.warning.isNotEmpty())
+                                      showStatus (mp3Choice.warning, true);
                               });
     }
 
@@ -3039,10 +3055,14 @@ namespace rrs
                                   if (lastDirectories != nullptr)
                                       lastDirectories->rememberFile (LastDirectoryStore::Kind::exportFile, file);
 
+                                  const auto mp3Choice = mp3OptionsForExport (session, file);
                                   beginWavExport (file, { start, end },
                                                   tr (TextKey::Main_ExportingSelectedRegion),
                                                   masteringForSession (session),
-                                                  mp3OptionsForExport (session, file));
+                                                  mp3Choice.options);
+
+                                  if (mp3Choice.warning.isNotEmpty())
+                                      showStatus (mp3Choice.warning, true);
                               });
     }
 

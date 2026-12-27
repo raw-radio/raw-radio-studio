@@ -1,7 +1,9 @@
 // raw-radio-studio — RAII wrapper around the vendored LAME 3.100 encoder.
 //
-// No I/O here: the wrapper configures LAME (48 kHz, 320 kbps CBR, joint stereo
-// or mono, quality 2, no VBR tag, no automatic ID3) and appends encoded bytes
+// No I/O here: the wrapper configures LAME (sample rate follows the WAV for
+// 32 / 44.1 / 48 kHz; >48 kHz is resampled to 48 kHz; <32 kHz is rejected;
+// 320 kbps CBR, joint stereo or mono, quality 2, no VBR tag, no automatic ID3)
+// and appends encoded bytes
 // into caller-provided buffers. `LameEncoder` owns one `lame_global_flags` and
 // closes it in its destructor (`lame_close`) — every exit path frees it, so an
 // ASan/LSan run stays clean.
@@ -28,9 +30,10 @@ namespace rrs
         LameEncoder (const LameEncoder&) = delete;
         LameEncoder& operator= (const LameEncoder&) = delete;
 
-        /** Configures the encoder: `sampleRate` (48000), `numChannels` (1 or 2),
-            320 kbps CBR, quality 2, joint stereo (mono input -> MONO),
-            bWriteVbrTag=0, automatic ID3 off. Returns false + `error`. */
+        /** Configures the encoder: `sampleRate` (>= 32000; >48 kHz resampled
+            to 48 kHz), `numChannels` (1 or 2), 320 kbps CBR, quality 2, joint
+            stereo (mono input -> MONO), bWriteVbrTag=0, automatic ID3 off.
+            Returns false + `error`. */
         bool configure (int sampleRate, int numChannels, juce::String& error);
 
         bool isConfigured() const noexcept { return configured; }

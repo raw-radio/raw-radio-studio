@@ -35,6 +35,9 @@ cmake --build build --target raw_radio_lame --parallel
 ```
 
 The target is `raw_radio_lame` (OUTPUT_NAME `mp3lame`, SONAME 0, PIC).
+Encoding sample rate follows the WAV for 32 / 44.1 / 48 kHz; rates above
+48 kHz are resampled by LAME to 48 kHz; rates below 32 kHz are rejected
+(320 kbps requires MPEG-1).
 
 * Linux: `build/libmp3lame.so.0` (symlink to `libmp3lame.so.0.0.0`).
 * macOS: `build/libmp3lame.0.dylib` with install name
@@ -90,6 +93,20 @@ readelf -d squashfs-root/usr/bin/raw-radio-studio | grep NEEDED | grep libmp3lam
 ldd squashfs-root/usr/bin/raw-radio-studio | grep libmp3lame
 
 # 4. Repack (appimagetool or linuxdeploy --output appimage against squashfs-root).
+```
+
+## Packaged-artifact guard
+
+`scripts/check-lame-bundle.sh` verifies the legal/packaging invariants on a
+built artifact: the license texts exist, `NOTICE` names LAME/LGPL, the vendored
+tree contains no mpglib/frontend/i386/vector `*.c`, `HAVE_MPGLIB` is not
+defined, a `libmp3lame` library references no `mpg123_*` symbols, and a binary
+links libmp3lame dynamically (`LC_LOAD_DYLIB @rpath/libmp3lame` on macOS or
+`DT_NEEDED libmp3lame` on Linux). The `make-dmg.sh`, `make-deb.sh` and
+`make-appimage.sh` scripts call it during packaging:
+
+```bash
+scripts/check-lame-bundle.sh --lib <libmp3lame path> --binary <raw-radio-studio>
 ```
 
 ## Modification and redistribution
