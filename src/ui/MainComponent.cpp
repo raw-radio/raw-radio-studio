@@ -7,6 +7,8 @@
 #include "studio/MixRecipeApply.h"
 #include "ui/MixFileModel.h"
 #include "ui/MasteringSettingsDialog.h"
+#include "ui/ExportSettingsDialog.h"
+#include "studio/UnicodeNfc.h"
 #include "ui/ActionRowLayout.h"
 #include "ui/SessionStatusText.h"
 #include "ui/PluginTransferUiModel.h"
@@ -333,6 +335,7 @@ namespace rrs
         // inline edits go to the status line (the same channel the Inputs panel uses).
         markerListPanel.onClose = [this] { markerListPanel.setVisible (false); };
         markerListPanel.onOpenMasteringSettings = [this] { openMasteringSettings(); };
+        markerListPanel.onOpenExportSettings = [this] { openExportSettings(); };
         markerListPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
                                           { showStatus (message, isError); });
         markerListPanel.onMoveBegin = [this]
@@ -2850,6 +2853,84 @@ namespace rrs
             });
     }
 
+    namespace
+    {
+        /** MP3 companion options for one GUI mix export: the session's export
+            settings (MP3 on by default), whole-session metadata (title from the
+            template or the WAV stem, track 1/1). */
+        Mp3ExportOptions mp3OptionsForExport (const Session& session,
+                                              const juce::File& destination)
+        {
+            const auto settings = session.getExportSettings();
+
+            Mp3ExportOptions options;
+            options.enabled = settings.mp3Enabled;
+            options.tags.title = nfc::normalize (settings.tags.title.trim());
+            options.tags.artist = settings.tags.artist;
+            options.tags.albumArtist = settings.tags.albumArtist;
+            options.tags.album = settings.tags.album;
+            options.tags.genre = settings.tags.genre;
+            options.tags.year = settings.tags.year;
+            options.tags.comment = settings.tags.comment;
+            options.tags.track = 1;
+            options.tags.trackTotal = 1;
+
+            if (options.tags.title.isEmpty())
+                options.tags.title = destination.getFileNameWithoutExtension();
+
+            juce::String error;
+
+            if (! id3::validate (options.tags, error))
+            {
+                options.tags.title = destination.getFileNameWithoutExtension();
+
+                if (! id3::validate (options.tags, error))
+                    options.enabled = false;   // invalid stored tags: keep WAV only
+            }
+
+            return options;
+        }
+    }
+
+    void MainComponent::openExportSettings()
+    {
+        if (anyExportBusy() || session.getEdit() == nullptr)
+            return;
+
+        juce::Component::SafePointer<MainComponent> safe (this);
+        const int serialAtOpen = session.getSessionSerial();
+
+        ExportSettingsDialog::launch (
+            this, session.getExportSettings(),
+            [safe, serialAtOpen] (const ExportSettings& settings, juce::String& error) -> bool
+            {
+                auto* self = safe.getComponent();
+
+                if (self == nullptr)
+                    return false;
+
+                if (self->session.getSessionSerial() != serialAtOpen)
+                    return true;
+
+                if (self->session.getEdit() == nullptr)
+                {
+                    error = tr (TextKey::Common_NoOpenSession);
+                    return false;
+                }
+
+                if (! self->session.setExportSettings (settings, error))
+                {
+                    if (error.isNotEmpty())
+                        self->showStatus (error, true);
+
+                    return false;
+                }
+
+                self->showStatus (tr (TextKey::Exp_SavedStatus));
+                return true;
+            });
+    }
+
     void MainComponent::exportSession()
     {
         flushRegionScenes();
@@ -2893,7 +2974,8 @@ namespace rrs
 
                                   beginWavExport (file, {},
                                                   tr (TextKey::Main_Exporting24Bit),
-                                                  masteringForSession (session));
+                                                  masteringForSession (session),
+                                                  mp3OptionsForExport (session, file));
                               });
     }
 
@@ -2959,13 +3041,15 @@ namespace rrs
 
                                   beginWavExport (file, { start, end },
                                                   tr (TextKey::Main_ExportingSelectedRegion),
-                                                  masteringForSession (session));
+                                                  masteringForSession (session),
+                                                  mp3OptionsForExport (session, file));
                               });
     }
 
     void MainComponent::beginWavExport (const juce::File& file, WavExport::RenderRange range,
                                         const juce::String& statusText,
-                                        WavExport::Mastering mastering)
+                                        WavExport::Mastering mastering,
+                                        Mp3ExportOptions mp3)
     {
         if (anyExportBusy() || session.getEdit() == nullptr)
             return;
@@ -3017,7 +3101,7 @@ namespace rrs
                 self->finishWavExport (requestId, ! success && error == "Cancelled",
                                        success, result, error);
             },
-            true, range, mastering);
+            true, range, mastering, mp3);
 
         if (exportHandle == nullptr)
         {
@@ -4463,6 +4547,7 @@ namespace rrs
         {
             const auto stage = exportHandle->getStage();
             const bool measuring = stage == rrs::WavRenderStage::measuring;
+            const bool encodingMp3 = exportHandle->isEncodingMp3();
 
             wavExportProgressValue = (double) (measuring
                                                    ? exportHandle->getReportProgress()
@@ -4470,8 +4555,9 @@ namespace rrs
 
             if (wavExportProgressWindow != nullptr)
             {
-                const auto message = tr (measuring ? TextKey::Main_ExportMeasuring
-                                                   : TextKey::Main_ExportRendering);
+                const auto message = tr (encodingMp3 ? TextKey::Main_ExportEncodingMp3
+                                                     : (measuring ? TextKey::Main_ExportMeasuring
+                                                                  : TextKey::Main_ExportRendering));
 
                 if (message != wavExportStageMessage)
                 {

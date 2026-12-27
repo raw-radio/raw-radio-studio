@@ -973,6 +973,214 @@ def check_region_end_verify(binary: str, tmp: str) -> int:
     return 0
 
 
+
+def parse_id3v23(path: str):
+    """Minimal ID3v2.3 reader for the MP3 export CLI checks: returns a dict of
+    frame id -> decoded text, or None when no ID3v2.3 tag is present."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+
+    if len(data) < 10 or data[:3] != b"ID3" or data[3] != 3:
+        return None
+
+    size = ((data[6] & 0x7F) << 21) | ((data[7] & 0x7F) << 14) | ((data[8] & 0x7F) << 7) | (data[9] & 0x7F)
+    pos = 10
+    end = 10 + size
+    frames = {}
+
+    def decode(enc: int, raw: bytes) -> str:
+        if enc in (1, 2):
+            text = raw
+            if text[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                text = text[2:]
+            return text.decode("utf-16-le" if enc == 1 else "utf-16-be", errors="replace").rstrip("\x00")
+
+        return raw.decode("latin-1").rstrip("\x00")
+
+    while pos + 10 <= end:
+        fid = data[pos:pos + 4].decode("ascii")
+        length = ((data[pos + 4] & 0x7F) << 21) | ((data[pos + 5] & 0x7F) << 14) | ((data[pos + 6] & 0x7F) << 7) | (data[pos + 7] & 0x7F)
+        payload = data[pos + 10:pos + 10 + length]
+
+        if fid == "COMM" and len(payload) >= 4:
+            enc = payload[0]
+            cursor = 4
+            if enc in (0, 3):
+                while cursor < len(payload) and payload[cursor] != 0:
+                    cursor += 1
+                cursor += 1
+            else:
+                while cursor + 1 < len(payload) and payload[cursor:cursor + 2] != b"\x00\x00":
+                    cursor += 2
+                cursor += 2
+            frames[fid] = decode(enc, payload[cursor:])
+        elif payload:
+            frames[fid] = decode(payload[0], payload[1:])
+
+        pos += 10 + length
+
+    return frames
+
+
+def check_mp3_export(binary: str, tmp: str) -> int:
+    """Owner request: MP3 320 kbps CBR companion next to mix exports (on by
+    default; `--no-mp3`; `--mp3`; `--mp3-tags` overrides; report `mp3` block)."""
+    root = os.path.join(tmp, "mp3-export-project")
+    write_project(root, ["mic_1"], frames=24000, sine=True)
+
+    def run(*args):
+        return subprocess.run(
+            [binary, "--open-project", root, *args],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            cwd=tmp,
+        )
+
+    # 1. --export-session with --mp3-tags: WAV + MP3 + report, tags applied.
+    res = run("--export-session", "mp3-out/session.wav",
+              "--mp3-tags",
+              json.dumps({"title": "Session Title", "artist": "CLI Band", "year": "2026"}))
+    if res.returncode != 0:
+        print(f"mp3 export: --export-session failed ({res.returncode})", file=sys.stderr)
+        print(res.stdout, res.stderr, file=sys.stderr)
+        return 1
+
+    wav_path = os.path.join(tmp, "mp3-out", "session.wav")
+    mp3_path = os.path.join(tmp, "mp3-out", "session.mp3")
+    report_path = os.path.join(tmp, "mp3-out", "session.report.json")
+
+    for path in (wav_path, mp3_path, report_path):
+        if not os.path.isfile(path):
+            print(f"mp3 export: missing {path}", file=sys.stderr)
+            return 1
+
+    with open(report_path, encoding="utf-8") as handle:
+        report = json.load(handle)
+
+    block = report.get("mp3") or {}
+    if block.get("file") != mp3_path:
+        print(f"mp3 export: report file mismatch: {block}", file=sys.stderr)
+        return 1
+    if block.get("bitrateKbps") != 320 or block.get("cbr") is not True:
+        print(f"mp3 export: not 320 CBR: {block}", file=sys.stderr)
+        return 1
+    if block.get("tagVersion") != "ID3v2.3" or block.get("sampleRate") != 48000 or block.get("channels") != 2:
+        print(f"mp3 export: unexpected format block: {block}", file=sys.stderr)
+        return 1
+    if block.get("sizeBytes") != os.path.getsize(mp3_path):
+        print(f"mp3 export: size mismatch: {block}", file=sys.stderr)
+        return 1
+    measured = block.get("measured") or {}
+    if measured.get("valid") is not True or not isinstance(measured.get("integratedLufs"), (int, float)):
+        print(f"mp3 export: missing decoded measurement: {block}", file=sys.stderr)
+        return 1
+    if not isinstance(block.get("truePeakOverCeilingDb"), (int, float)):
+        print(f"mp3 export: missing truePeakOverCeilingDb: {block}", file=sys.stderr)
+        return 1
+
+    tags = parse_id3v23(mp3_path)
+    if tags is None:
+        print("mp3 export: no ID3v2.3 tag in MP3", file=sys.stderr)
+        return 1
+    if tags.get("TIT2") != "Session Title" or tags.get("TPE1") != "CLI Band" or tags.get("TYER") != "2026":
+        print(f"mp3 export: tag override mismatch: {tags}", file=sys.stderr)
+        return 1
+    if tags.get("TRCK") != "1/1":
+        print(f"mp3 export: whole-session track must be 1/1: {tags}", file=sys.stderr)
+        return 1
+
+    # 2. Default (no flag): MP3 is written; title falls back to the WAV stem.
+    res = run("--export-session", "mp3-default/default.wav")
+    if res.returncode != 0:
+        print("mp3 export: default session export failed", file=sys.stderr)
+        return 1
+    default_mp3 = os.path.join(tmp, "mp3-default", "default.mp3")
+    if not os.path.isfile(default_mp3):
+        print("mp3 export: default did not write the MP3 companion", file=sys.stderr)
+        return 1
+    default_tags = parse_id3v23(default_mp3)
+    if default_tags is None or default_tags.get("TIT2") != "default":
+        print(f"mp3 export: default title must be the WAV stem: {default_tags}", file=sys.stderr)
+        return 1
+    with open(os.path.join(tmp, "mp3-default", "default.report.json"), encoding="utf-8") as handle:
+        if not (json.load(handle).get("mp3")):
+            print("mp3 export: default report has no mp3 block", file=sys.stderr)
+            return 1
+
+    # 3. --no-mp3: WAV-only, report byte-compatible (no mp3 key).
+    res = run("--export-session", "mp3-plain/plain.wav", "--no-mp3")
+    if res.returncode != 0:
+        print("mp3 export: --no-mp3 session export failed", file=sys.stderr)
+        return 1
+    if os.path.exists(os.path.join(tmp, "mp3-plain", "plain.mp3")):
+        print("mp3 export: --no-mp3 still wrote an MP3", file=sys.stderr)
+        return 1
+    with open(os.path.join(tmp, "mp3-plain", "plain.report.json"), encoding="utf-8") as handle:
+        plain_report = json.load(handle)
+    if "mp3" in plain_report:
+        print(f"mp3 export: --no-mp3 report carries an mp3 block: {plain_report}", file=sys.stderr)
+        return 1
+
+    # 4. Regions: default WAV+MP3, --no-mp3 WAV-only; region title = label, track NN/total.
+    for folder, expect_mp3 in (("mp3-regions", True), ("mp3-regions-off", False)):
+        args = ["--export-regions", folder]
+        if not expect_mp3:
+            args.append("--no-mp3")
+        res = run(*args)
+        if res.returncode != 0:
+            print(f"mp3 export: {folder} failed ({res.returncode})", file=sys.stderr)
+            print(res.stdout, res.stderr, file=sys.stderr)
+            return 1
+        wavs = sorted(glob.glob(os.path.join(tmp, folder, "*.wav")))
+        mp3s = sorted(glob.glob(os.path.join(tmp, folder, "*.mp3")))
+        if len(wavs) != 1 or len(mp3s) != (1 if expect_mp3 else 0):
+            print(f"mp3 export: {folder} unexpected files {wavs} / {mp3s}", file=sys.stderr)
+            return 1
+        if expect_mp3:
+            if os.path.basename(mp3s[0])[:-4] != os.path.basename(wavs[0])[:-4]:
+                print(f"mp3 export: WAV/MP3 base names differ: {wavs} / {mp3s}", file=sys.stderr)
+                return 1
+            region_tags = parse_id3v23(mp3s[0])
+            if region_tags is None or region_tags.get("TIT2") != "Song A" or region_tags.get("TRCK") != "1/1":
+                print(f"mp3 export: region tag mismatch: {region_tags}", file=sys.stderr)
+                return 1
+
+    # 5. Stems stay WAV-only even with MP3 enabled.
+    res = run("--export-stems", "mp3-stems", "--region", "1")
+    if res.returncode != 0:
+        print("mp3 export: --export-stems failed", file=sys.stderr)
+        return 1
+    if glob.glob(os.path.join(tmp, "mp3-stems", "*.mp3")):
+        print("mp3 export: stems wrote an MP3", file=sys.stderr)
+        return 1
+
+    # 6. Usage errors (exit 2, before any render).
+    bad_cases = [
+        (["--export-session", "bad/c1.wav", "--mp3", "--no-mp3"], "conflict"),
+        (["--export-session", "bad/c2.wav", "--no-mp3", "--mp3"], "conflict"),
+        (["--export-session", "bad/c3.wav", "--mp3-tags", "{oops"], "bad json"),
+        (["--export-session", "bad/c4.wav", "--mp3-tags", "{\"bogus\": \"x\"}"], "unknown key"),
+        (["--verify", "--no-mp3"], "verify + no-mp3"),
+        (["--verify", "--mp3-tags", "{}"], "verify + tags"),
+        (["--no-mp3"], "no render"),
+        (["--mp3-tags", "{\"artist\": \"x\"}"], "tags without render"),
+    ]
+
+    for args, label in bad_cases:
+        res = run(*args)
+        if res.returncode != 2:
+            print(f"mp3 export: {label} expected exit 2, got {res.returncode}", file=sys.stderr)
+            print(res.stdout, res.stderr, file=sys.stderr)
+            return 1
+
+    if os.path.isdir(os.path.join(tmp, "bad")):
+        print("mp3 export: usage error still created the output folder", file=sys.stderr)
+        return 1
+
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: check_open_project_verify.py <raw-radio-studio binary>", file=sys.stderr)
@@ -1046,6 +1254,11 @@ def main() -> int:
 
         # R7-1: mentor context export (read-only, schema, repeatability, usage).
         status = check_mentor_context(binary, tmp)
+
+        if status != 0:
+            return status
+
+        status = check_mp3_export(binary, tmp)
 
         if status != 0:
             return status

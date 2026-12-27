@@ -23,6 +23,8 @@
 #include "studio/MixRecipeApply.h"
 #include "studio/ExportCli.h"
 #include "studio/ExportSelection.h"
+#include "studio/ExportSettings.h"
+#include "studio/UnicodeNfc.h"
 #include "studio/MentorContext.h"
 #include "studio/MentorContextExport.h"
 #include "studio/MultitrackExport.h"
@@ -825,7 +827,8 @@ namespace
     // into a dead stack frame).
     int renderSessionHeadless (rrs::Session& session, const juce::File& destination,
                                const rrs::WavExportMastering& mastering,
-                               const rrs::WavExportRange& range = {})
+                               const rrs::WavExportRange& range = {},
+                               const rrs::Mp3ExportOptions& mp3 = {})
     {
         if (session.getEdit() == nullptr)
         {
@@ -852,7 +855,7 @@ namespace
                 state->message = text;
                 state->finished.store (true);
             },
-            /*suppressMetronome*/ true, range, mastering);
+            /*suppressMetronome*/ true, range, mastering, mp3);
 
         if (handle == nullptr)
         {
@@ -890,6 +893,15 @@ namespace
         std::cout << "exported: session " << destination.getFullPathName() << " "
                   << juce::String (written.valid ? written.durationSeconds : duration, 3)
                   << "s" << std::endl;
+
+        if (mp3.enabled)
+        {
+            const auto mp3File = rrs::WavExport::mp3FileFor (destination);
+
+            if (mp3File.existsAsFile())
+                std::cout << "exported: mp3 " << mp3File.getFullPathName() << std::endl;
+        }
+
         return 0;
     }
 
@@ -1036,6 +1048,9 @@ namespace
         // `--export-context [<file>]` (R7-1): standalone read-only mentor context export.
         bool exportContext = false;
         juce::File contextFile;
+
+        // MP3 companion / tags override (`--mp3`, `--no-mp3`, `--mp3-tags`).
+        rrs::ExportSettingsOverride exportOverride;
     };
 
     int runOpenConcertProject (const juce::String& path, bool verify,
@@ -1426,6 +1441,21 @@ namespace
                 }
             }
 
+            // MP3 companion settings for this render: CLI override beats the
+            // open session's `rrsExportSettings`, which beats the default (on).
+            rrs::ExportSettings effectiveExport;
+            juce::String exportSettingsError;
+
+            if ((request.exportSessionFile != juce::File() || request.exportRegions)
+                && ! rrs::exportsettings::resolveSettings (session.getExportSettings(),
+                                                           request.exportOverride,
+                                                           effectiveExport,
+                                                           exportSettingsError))
+            {
+                std::cerr << "error: " << exportSettingsError << std::endl;
+                return 2;
+            }
+
             if (request.exportSessionFile != juce::File())
             {
                 rrs::WavExportRange sessionRange;
@@ -1436,9 +1466,37 @@ namespace
                     sessionRange.selectionTrackNumbers = request.trackNumbers;
                 }
 
+                // Whole-session metadata: title from the tag template (NFC) or
+                // the WAV stem; track is 1/1.
+                rrs::Mp3ExportOptions mp3Options;
+                mp3Options.enabled = effectiveExport.mp3Enabled;
+                mp3Options.tags.title = effectiveExport.tags.title.trim();
+                mp3Options.tags.artist = effectiveExport.tags.artist;
+                mp3Options.tags.albumArtist = effectiveExport.tags.albumArtist;
+                mp3Options.tags.album = effectiveExport.tags.album;
+                mp3Options.tags.genre = effectiveExport.tags.genre;
+                mp3Options.tags.year = effectiveExport.tags.year;
+                mp3Options.tags.comment = effectiveExport.tags.comment;
+                mp3Options.tags.track = 1;
+                mp3Options.tags.trackTotal = 1;
+
+                if (mp3Options.tags.title.isNotEmpty())
+                    mp3Options.tags.title = rrs::nfc::normalize (mp3Options.tags.title);
+                else
+                    mp3Options.tags.title =
+                        request.exportSessionFile.getFileNameWithoutExtension();
+
+                juce::String tagError;
+
+                if (mp3Options.enabled && ! rrs::id3::validate (mp3Options.tags, tagError))
+                {
+                    std::cerr << "error: " << tagError << std::endl;
+                    return 2;
+                }
+
                 const auto sessionResult = renderSessionHeadless (session, request.exportSessionFile,
                                                                   mastering,
-                                                                  sessionRange);
+                                                                  sessionRange, mp3Options);
 
                 if (sessionResult != 0)
                     return sessionResult;
@@ -1662,11 +1720,16 @@ namespace
                                       << done.sceneLabel << "\"";
 
                         std::cout << std::endl;
+
+                        if (done.mp3Destination != juce::File()
+                            && done.mp3Destination.existsAsFile())
+                            std::cout << "  mp3: " << done.mp3Destination.getFullPathName()
+                                      << std::endl;
                     },
                     /*timeoutMs*/ -1, mastering, request.applyScenes, {},
                     request.trackNumbers.empty() ? std::vector<int>{}
                                                  : selectedWithReturns,
-                    request.trackNumbers);
+                    request.trackNumbers, request.exportOverride);
 
                 for (auto& warning : outcome.warnings)
                     std::cout << "  " << warning << std::endl;
@@ -3323,7 +3386,8 @@ int main (int argc, char* argv[])
             "                [--add-marker <seconds>]... [--add-region <start:end>]... \n"
             "                [--apply-mix <file.json>] [--export-regions [<dir>]]\n"
             "                [--export-session <file.wav>] [--normalise-lufs <x>]\n"
-            "                [--true-peak <x>] [--plain-render]\n"
+            "                [--true-peak <x>] [--plain-render] [--mp3 | --no-mp3]\n"
+            "                [--mp3-tags <json>]\n"
             "                [--export-multitrack <dir>] [--export-stems <dir> [--include-master]]\n"
             "                [--region <n|label> | --range <a:b>] [--tracks 1,2,7] [--no-scenes]\n"
             "                [--export-context [<file>]]\n"
@@ -3334,8 +3398,16 @@ int main (int argc, char* argv[])
             "                               mute/solo, buses+sends, plugins, master gain,\n"
             "                               automation, plugin automation) after opening\n"
             "  --export-regions [<dir>]:    render every marked region to a 24-bit WAV\n"
+            "                               plus a 320 kbps MP3 (default) in <dir>\n"
             "                               (default <root>/studio/Renders; needs --open-project)\n"
             "  --export-session <file.wav>: render the WHOLE session to one 24-bit WAV\n"
+            "                               plus <file.mp3> (320 kbps CBR, default on)\n"
+            "  --mp3 / --no-mp3:            force the MP3 companion on / off for this render\n"
+            "                               (default: the session setting, on; WAV is canon)\n"
+            "  --mp3-tags <json>:           override ID3 tags for this render:\n"
+            "                               {\"title\",\"artist\",\"albumArtist\",\"album\",\n"
+            "                               \"genre\",\"year\",\"comment\"}; needs\n"
+            "                               --export-session or --export-regions (not --verify)\n"
             "  --normalise-lufs <x>:        integrated LUFS target (default -13.5);\n"
             "                               needs --export-session or --export-regions\n"
             "  --true-peak <x>:             true-peak ceiling in dBTP (default -1.0);\n"
@@ -3399,6 +3471,9 @@ int main (int argc, char* argv[])
         const bool plainRender = args.contains ("--plain-render");
         const bool hasNormalise = args.contains ("--normalise-lufs");
         const bool hasTruePeak = args.contains ("--true-peak");
+        const bool forceMp3 = args.contains ("--mp3");
+        const bool noMp3 = args.contains ("--no-mp3");
+        const bool hasMp3Tags = args.contains ("--mp3-tags");
         double normaliseValue = -13.5;
         double truePeakValue = -1.0;
 
@@ -3470,12 +3545,56 @@ int main (int argc, char* argv[])
                 contextFile = juce::File::getCurrentWorkingDirectory().getChildFile (path);
         }
 
-        if (verify && (exportSession || plainRender || hasNormalise || hasTruePeak))
+        if (forceMp3 && noMp3)
+        {
+            std::cerr << "error: --mp3 cannot be combined with --no-mp3\n" << usage;
+            return 2;
+        }
+
+        if (verify && (exportSession || plainRender || hasNormalise || hasTruePeak
+                       || forceMp3 || noMp3 || hasMp3Tags))
         {
             std::cerr << "error: --verify cannot be combined with a render/mastering flag "
-                         "(--export-session/--normalise-lufs/--true-peak/--plain-render)\n"
+                         "(--export-session/--normalise-lufs/--true-peak/--plain-render/"
+                         "--mp3/--no-mp3/--mp3-tags)\n"
                       << usage;
             return 2;
+        }
+
+        rrs::ExportSettingsOverride exportOverride;
+
+        if (forceMp3)
+            exportOverride.mp3Mode = rrs::ExportSettingsOverride::Mp3Mode::forceOn;
+        else if (noMp3)
+            exportOverride.mp3Mode = rrs::ExportSettingsOverride::Mp3Mode::forceOff;
+
+        if (hasMp3Tags)
+        {
+            const auto tagsJson = valueAfter ("--mp3-tags");
+
+            if (tagsJson.isEmpty())
+            {
+                std::cerr << "error: --mp3-tags needs a JSON object\n" << usage;
+                return 2;
+            }
+
+            if (! exportSession && ! exportRegions)
+            {
+                std::cerr << "error: --mp3-tags needs --export-session or --export-regions\n"
+                          << usage;
+                return 2;
+            }
+
+            juce::String parseError;
+
+            if (! rrs::exportsettings::parseTagsJson (tagsJson, exportOverride.tagsPatch,
+                                                      parseError))
+            {
+                std::cerr << "error: --mp3-tags: " << parseError << std::endl;
+                return 2;
+            }
+
+            exportOverride.hasTags = true;
         }
 
         if (plainRender && (hasNormalise || hasTruePeak))
@@ -3542,6 +3661,7 @@ int main (int argc, char* argv[])
         request.masteringOverrides = masteringOverrides;
         request.exportContext = exportContext;
         request.contextFile = contextFile;
+        request.exportOverride = exportOverride;
 
         const bool exportMultitrack = args.contains ("--export-multitrack");
         const bool exportStems = args.contains ("--export-stems");
