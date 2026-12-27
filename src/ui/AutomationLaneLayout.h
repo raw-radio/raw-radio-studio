@@ -600,6 +600,28 @@ namespace rrs::autolane
         return curveBandFor (lane);
     }
 
+    /** Hover-readout tooltip rectangle inside the curve band: clamped to the band
+        (width never exceeds the band width, x/y kept 2 px inside). Shared by the
+        paint and the hover-repaint path so a narrow lane cannot overflow right. */
+    inline juce::Rectangle<int> tooltipRectInBand (juce::Rectangle<int> band,
+                                                   juce::Point<int> anchor, int textWidth,
+                                                   int height = 16) noexcept
+    {
+        const int w = juce::jmin (juce::jmax (1, textWidth),
+                                  juce::jmax (1, band.getWidth() - 4));
+        const int x = juce::jlimit (band.getX() + 2,
+                                    juce::jmax (band.getX() + 2, band.getRight() - w - 2),
+                                    anchor.x - w / 2);
+        int y = anchor.y - height - 8;
+
+        if (y < band.getY() + 2)
+            y = anchor.y + 10;
+
+        y = juce::jlimit (band.getY() + 2,
+                          juce::jmax (band.getY() + 2, band.getBottom() - height - 2), y);
+        return { x, y, w, height };
+    }
+
     /** Left gutter (label / value axis) of the lane row: inert for clicks. */
     inline juce::Rectangle<int> laneGutter (juce::Rectangle<int> lane) noexcept
     {
@@ -1076,6 +1098,76 @@ namespace rrs::autolane
         const auto dx = x - (float) mouse.x;
         const auto dy = y - (float) mouse.y;
         return dx * dx + dy * dy <= hitRadius * hitRadius;
+    }
+
+    /** P2-1d fix: one curve-band hit-test with the documented priority
+        (point -> Bézier handle -> empty band), shared by hover, mouse-down and
+        double-click so they can never disagree. The handle belongs to the
+        `selectedPointIndex` that is effective at the START of the gesture (a
+        mouse-down must not clear the selection before testing the handle). */
+    struct CurveBandHit
+    {
+        int pointIndex = -1;     ///< point under the mouse (priority 1)
+        int shapeHandle = -1;    ///< selected point whose handle was hit (priority 2)
+    };
+
+    inline CurveBandHit hitTestCurveBand (
+        const std::vector<automation::Point>& points, ValueAxis axis, int selectedPointIndex,
+        juce::Point<int> mouse, timeline_view::Window window,
+        juce::Rectangle<int> trackLaneArea, juce::Rectangle<int> curveBand,
+        float pointRadius = (float) pointHitRadius,
+        float handleRadius = (float) shapeHandleHitRadius) noexcept
+    {
+        CurveBandHit hit;
+        hit.pointIndex = pointIndexAtAxis (points, axis, mouse, window, trackLaneArea,
+                                           curveBand, pointRadius);
+
+        if (hit.pointIndex >= 0)
+            return hit;
+
+        if (selectedPointIndex >= 0
+            && shapeHandleHitAxis (points, axis, selectedPointIndex, mouse, window,
+                                   trackLaneArea, curveBand, handleRadius))
+            hit.shapeHandle = selectedPointIndex;
+
+        return hit;
+    }
+
+    /** Pure mouse-down decision for the curve band with the given selection BEFORE
+        the click (point -> Bézier handle -> clear selection). Extracted so the
+        selection-clearing regression (handle hovered but not grabbable) is covered
+        without a GUI. */
+    enum class CurveBandMouseDownAction
+    {
+        clearSelection,
+        dragPoint,
+        dragHandle
+    };
+
+    struct CurveBandMouseDownDecision
+    {
+        CurveBandMouseDownAction action = CurveBandMouseDownAction::clearSelection;
+        int pointIndex = -1;   ///< dragged point (dragPoint) or selected handle owner (dragHandle)
+    };
+
+    inline CurveBandMouseDownDecision decideCurveBandMouseDown (
+        const std::vector<automation::Point>& points, ValueAxis axis, int selectedPointIndex,
+        juce::Point<int> mouse, timeline_view::Window window,
+        juce::Rectangle<int> trackLaneArea, juce::Rectangle<int> curveBand,
+        float pointRadius = (float) pointHitRadius,
+        float handleRadius = (float) shapeHandleHitRadius) noexcept
+    {
+        const auto hit = hitTestCurveBand (points, axis, selectedPointIndex, mouse, window,
+                                           trackLaneArea, curveBand, pointRadius,
+                                           handleRadius);
+
+        if (hit.pointIndex >= 0)
+            return { CurveBandMouseDownAction::dragPoint, hit.pointIndex };
+
+        if (hit.shapeHandle >= 0)
+            return { CurveBandMouseDownAction::dragHandle, hit.shapeHandle };
+
+        return {};
     }
 
     /** True when `mouse` is within `hitRadius` screen px of the selected point's

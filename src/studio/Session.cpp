@@ -13158,13 +13158,18 @@ namespace rrs
         }
     }
 
+    int Session::getLinkGroupIndexForTrack (int trackIndex) const
+    {
+        for (int i = 0; i < (int) linkGroups.size(); ++i)
+            if (linkGroups[(size_t) i].trackIndices.contains (trackIndex))
+                return i;
+
+        return -1;
+    }
+
     bool Session::isTrackInLinkGroup (int trackIndex) const
     {
-        for (auto& group : linkGroups)
-            if (group.trackIndices.contains (trackIndex))
-                return true;
-
-        return false;
+        return getLinkGroupIndexForTrack (trackIndex) >= 0;
     }
 
     bool Session::setTrackAutomation (int trackIndex, AutomationParameter parameter,
@@ -13688,6 +13693,77 @@ namespace rrs
         return true;
     }
 
+    bool Session::isPairOffsetGestureActiveFor (int groupIndex,
+                                                AutomationParameter parameter) const noexcept
+    {
+        return offsetGesture.active && offsetGesture.isPair
+               && offsetGesture.pairGroupIndex == groupIndex
+               && offsetGesture.parameter == parameter;
+    }
+
+    bool Session::beginPairAutomationOffsetGesture (int groupIndex, AutomationParameter parameter,
+                                                    juce::String& error)
+    {
+        if (rejectAbMeasurementMutation ("modify the session", &error))
+            return false;
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (isRecording())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded while a take is rolling.");
+
+        if (edit->isRendering())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded during an offline render.");
+
+        if (automationPass.active)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is active; finish it first.");
+
+        std::vector<PairAutomationTarget> targets;
+        int memberCount = 0;
+        const auto resolveError = resolvePairAutomationTargets (*this, groupIndex, parameter,
+                                                                targets, memberCount);
+
+        if (resolveError.isNotEmpty())
+            return setAutomationError (error, lastError, resolveError);
+
+        if (getPairAutomation (groupIndex, parameter).empty())
+            return setAutomationError (error, lastError, "This linked pair has no "
+                                                            + automationParameterLabel (parameter)
+                                                            + " automation to trim.");
+
+        if (offsetGesture.active)
+            endAutomationOffsetGesture();
+
+        const auto basePoints = getPairAutomation (groupIndex, parameter);
+
+        offsetGesture = {};
+        offsetGesture.active = true;
+        offsetGesture.isPair = true;
+        offsetGesture.pairGroupIndex = groupIndex;
+        offsetGesture.parameter = parameter;
+        offsetGesture.pairBasePoints = basePoints;
+        offsetGesture.pairRequestedDelta = 0.0f;
+
+        edit->getUndoManager().beginNewTransaction (
+            automationTransactionName ("Pair", parameter, "Offset"));
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::endPairAutomationOffsetGesture()
+    {
+        if (rejectAbMeasurementMutation ("modify the session"))
+            return false;
+        if (! offsetGesture.active || ! offsetGesture.isPair)
+            return false;
+        return endAutomationOffsetGesture();
+    }
+
     bool Session::offsetPairAutomation (int groupIndex, AutomationParameter parameter,
                                         float delta, juce::String& error, bool persist)
     {
@@ -13697,6 +13773,14 @@ namespace rrs
 
         if (edit == nullptr)
             return setAutomationError (error, lastError, "No open session.");
+
+        if (isRecording())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded while a take is rolling.");
+
+        if (edit->isRendering())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded during an offline render.");
 
         if (! std::isfinite (delta))
             return setAutomationError (error, lastError, "The offset is not a finite number.");
@@ -13719,6 +13803,90 @@ namespace rrs
                                                             + automationParameterLabel (parameter)
                                                             + " automation to trim.");
 
+        auto* um = &edit->getUndoManager();
+        const auto inGesture = isPairOffsetGestureActiveFor (groupIndex, parameter);
+
+        if (inGesture)
+        {
+            // M1: a mouse-move inside the pair drag updates the point VALUES IN PLACE
+            // (like the track gesture's `offsetCurvePoints`), computed from the curve
+            // snapshot taken at `beginPairAutomationOffsetGesture` + the total
+            // requested delta — no clear + re-add per move, and no clamp drift when
+            // the pointer moves into and back out of an edge.
+            offsetGesture.pairRequestedDelta += delta;
+            const auto totalDelta = offsetGesture.pairRequestedDelta;
+            const auto& base = offsetGesture.pairBasePoints;
+            const auto baseCount = (int) base.size();
+            bool moved = false;
+
+            bool samePointCounts = baseCount > 0;
+
+            if (samePointCounts)
+                for (auto& target : targets)
+                    if (target.parameter->getCurve().getNumPoints() != baseCount)
+                    {
+                        samePointCounts = false;
+                        break;
+                    }
+
+            if (samePointCounts)
+            {
+                for (auto& target : targets)
+                {
+                    auto& curve = target.parameter->getCurve();
+
+                    for (int i = 0; i < baseCount; ++i)
+                    {
+                        auto value = automation::clampValue (parameter,
+                                                             base[(size_t) i].value + totalDelta);
+
+                        if (parameter == AutomationParameter::Pan)
+                            value = automation::expandPairPan (value, target.memberIndex,
+                                                               memberCount);
+
+                        const auto newValue = automation::valueToCurveValue (parameter, value);
+                        const auto stored = curve.getPoint (i).value;
+
+                        if (std::abs (stored - newValue) <= 1.0e-7f)
+                            continue;
+
+                        curve.setPointValue (i, newValue, um);
+                        moved = true;
+                    }
+
+                    curve.bypass = false;
+                }
+            }
+            else
+            {
+                // Legacy/mismatched member point counts: fall back to the canonical
+                // clear + re-add from the gesture base (rare; keeps the pair valid).
+                std::vector<AutomationPoint> shifted = base;
+                shifted.reserve (base.size());
+
+                for (auto& point : shifted)
+                    point.value = automation::clampValue (parameter, point.value + totalDelta);
+
+                if (sameAutomationPoints (canonical, shifted))
+                {
+                    lastError.clear();
+                    return true;
+                }
+
+                for (auto& target : targets)
+                    writeAutomationCurve (*target.parameter, parameter, shifted,
+                                          target.memberIndex, memberCount,
+                                          parameter == AutomationParameter::Pan, um);
+                moved = true;
+            }
+
+            if (moved)
+                offsetGesture.changed = true;
+
+            lastError.clear();
+            return true;
+        }
+
         std::vector<AutomationPoint> shifted;
         shifted.reserve (canonical.size());
 
@@ -13739,15 +13907,14 @@ namespace rrs
             return true;
         }
 
-        auto* um = &edit->getUndoManager();
         um->beginNewTransaction (automationTransactionName ("Pair", parameter, "Offset"));
 
         for (auto& target : targets)
-        {
             writeAutomationCurve (*target.parameter, parameter, shifted, target.memberIndex,
                                   memberCount, parameter == AutomationParameter::Pan, um);
+
+        for (auto& target : targets)
             target.parameter->updateToFollowCurve (edit->getTransport().getPosition());
-        }
 
         edit->restartPlayback();
 
@@ -14414,8 +14581,8 @@ namespace rrs
     bool Session::isOffsetGestureActiveFor (AutomationScope scope, int trackIndex,
                                             AutomationParameter parameter) const noexcept
     {
-        if (! offsetGesture.active || offsetGesture.scope != scope
-            || offsetGesture.parameter != parameter)
+        if (! offsetGesture.active || offsetGesture.isPair
+            || offsetGesture.scope != scope || offsetGesture.parameter != parameter)
             return false;
 
         return scope == AutomationScope::master || offsetGesture.trackIndex == trackIndex;

@@ -88,6 +88,7 @@ namespace rrs
         void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
         bool keyPressed (const juce::KeyPress&) override;
         bool keyStateChanged (bool isKeyDown) override;
+        void modifierKeysChanged (const juce::ModifierKeys& modifiers) override;
 
         /** Hover cursor feedback over the arrangement: resize cursors on a clip's
             trim edges and corner-resize cursors on its fade handles, so the
@@ -335,6 +336,13 @@ namespace rrs
             bool fxActive = false;
             bool fxConfigured = false;    ///< raw setting is fx (even on fallback)
             bool fxMasterPlugin = false;  ///< master + fxActive (mode disabled/WR none)
+            /** P2-1d UX fix: current/static parameter level shown as the baseline
+                of an EMPTY lane (the fader level / pan / plugin value) and used as
+                the value magnet. Cached off the paint path. */
+            float baseValue = 0.0f;
+            bool hasBaseValue = false;
+            juce::String baseReadout;
+            int baseReadoutWidth = 0;
         };
 
         autolane::StackParams automationStackParams() const;
@@ -379,6 +387,13 @@ namespace rrs
         autolane::HeaderMetrics automationHeaderMetrics (const AutomationLaneCache& lane) const;
         autolane::HeaderLayout automationHeaderLayout (const AutomationLaneCache& lane) const;
         bool automationLaneHitTest (juce::Point<int> p, bool& master) const;
+        /** Selected point index for the given lane, or -1. */
+        int automationSelectedPointForLane (bool master) const noexcept;
+        /** Shared curve-band hit-test (point -> Bezier handle -> empty) for the
+            lane at `position` (hover, mouse-down, double-click, cursor, tooltip). */
+        autolane::CurveBandHit automationCurveHitAt (const AutomationLaneCache& lane,
+                                                     bool master,
+                                                     juce::Point<int> position) const;
         AutomationLaneCache& automationLaneForMouse (bool master);
         const AutomationLaneCache& automationLaneForMouse (bool master) const;
         void handleAutomationLaneMouseDown (bool master, const juce::MouseEvent&);
@@ -390,13 +405,13 @@ namespace rrs
         bool commitAutomationShapeDrag();
         bool deleteSelectedAutomationPoint();
         void addAutomationPointAt (bool master, double rawTimeSeconds, float value,
-                                   bool snapBypass = false);
+                                   bool snapBypass = false, bool fine = false);
         void clearAutomationCurveFor (bool master);
         void setAutomationPointCurveLinear (bool master, int pointIndex);
         void showAutomationRecordingLockStatus();
         void clearAutomationSelection();
         void preserveTrackSelectionForAutomationLaneAfterUndo();
-        void updateAutomationHover (juce::Point<int> position);
+        void updateAutomationHover (juce::Point<int> position, bool altDown, bool shiftDown);
         void syncMixerAutomationLaneState();
         void paintAutomationLane (juce::Graphics&, const AutomationLaneCache&,
                                   const rrs::timeline_view::Window& window);
@@ -955,6 +970,17 @@ namespace rrs
         autolane::HeaderPart automationHoverHeader = autolane::HeaderPart::none;
         int automationHoverPoint = -1;
         bool automationHoverShape = false;
+        /** P2-1d UX fix: cached value/time readout under the cursor in the curve
+            band (formatted on the message thread, painted as cached text). */
+        bool automationHoverReadout = false;
+        juce::String automationHoverReadoutText;
+        int automationHoverReadoutWidth = 0;
+        juce::Rectangle<int> automationHoverReadoutRect;
+        bool automationHoverReadoutHasKey = false;
+        double automationHoverReadoutTime = 0.0;
+        float automationHoverReadoutValue = 0.0f;
+        juce::Point<int> automationHoverLastPosition;
+        bool automationHoverHasLastPosition = false;
 
         /** JIT: the take-frozen timeline window (see `ui/TimelineWindowTracker.h`) and
             the ONE value this frame draws and hits with. */

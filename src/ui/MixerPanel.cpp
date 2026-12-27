@@ -79,6 +79,12 @@ namespace rrs
             wheelCurveGesture = false;
         }
 
+        if (wheelPairGesture)
+        {
+            session.endPairAutomationOffsetGesture();
+            wheelPairGesture = false;
+        }
+
         if (wheelOffsetGesture)
         {
             session.endAutomationOffsetGesture();
@@ -95,8 +101,13 @@ namespace rrs
 
         if (faderDragTrimsCurve)
         {
-            session.endTrackVolumeAutomationGesture();
+            if (faderDragPairGroup >= 0)
+                session.endPairAutomationOffsetGesture();
+            else
+                session.endTrackVolumeAutomationGesture();
+
             faderDragTrimsCurve = false;
+            faderDragPairGroup = -1;
         }
 
         endAutomationDragGesture (false);
@@ -153,6 +164,12 @@ namespace rrs
         if (strip.isMaster)
             return ! session.getMasterAutomation (param).empty();
 
+        // FR-MX-4: a linked-pair member's volume/pan curve IS the pair curve.
+        const int pairGroup = session.getLinkGroupIndexForTrack (strip.trackIndex);
+
+        if (pairGroup >= 0)
+            return ! session.getPairAutomation (pairGroup, param).empty();
+
         return ! session.getTrackAutomation (strip.trackIndex, param).empty();
     }
 
@@ -205,8 +222,14 @@ namespace rrs
         }
         else if (mode == AutomationDragMode::offset)
         {
-            session.endAutomationOffsetGesture();
+            if (automationDragIsPair)
+                session.endPairAutomationOffsetGesture();
+            else
+                session.endAutomationOffsetGesture();
         }
+
+        automationDragIsPair = false;
+        automationDragPairGroup = -1;
     }
 
     void MixerPanel::performSingleAutomationWrite (Session::AutomationScope scope, int trackIndex,
@@ -1262,6 +1285,8 @@ namespace rrs
         const auto scope = strip.isMaster ? Session::AutomationScope::master
                                           : Session::AutomationScope::track;
         const int trackIndex = strip.isMaster ? -1 : strip.trackIndex;
+        const int pairGroup = strip.isMaster ? -1
+                                             : session.getLinkGroupIndexForTrack (strip.trackIndex);
         const auto mode = stripAutomationMode (strip);
         const bool playing = session.isPlaying();
         const bool recording = session.isRecording();
@@ -1334,40 +1359,83 @@ namespace rrs
 
             if (! strip.isMaster)
             {
-                if (pendingWheel != PendingWheel::curveGesture && ! wheelCurveGesture)
+                // FR-MX-4: a linked-pair member trims the PAIR curve (one gesture
+                // for both members; the pair API keeps the pair together).
+                if (pairGroup >= 0)
                 {
-                    flushPendingWheel();
-                    // Generalized offset gesture: refuses a linked-pair member with a
-                    // clear message (a pair curve is trimmed only via the pair API).
-                    wheelCurveGesture = session.beginAutomationOffsetGesture (
-                        Session::AutomationScope::track, strip.trackIndex,
-                        Session::AutomationParameter::Volume, error);
-
-                    if (! wheelCurveGesture && onStatus != nullptr && error.isNotEmpty())
-                        reportStatus (error, true);
-                }
-
-                if (wheelCurveGesture)
-                {
-                    const auto deltaDb = (float) steps * faderdrag::stepDb;
-
-                    if (session.offsetTrackVolumeAutomation (strip.trackIndex, deltaDb, error,
-                                                             /*persist*/ false))
+                    if (pendingWheel != PendingWheel::curveGesture && ! wheelPairGesture)
                     {
-                        pendingWheel = PendingWheel::curveGesture;
-                        pendingWheelDeadlineMs = juce::Time::currentTimeMillis() + wheelFlushDelayMs;
-                        repaint();
-                    }
-                    else
-                    {
-                        wheelCurveGesture = false;
-                        session.endTrackVolumeAutomationGesture();
+                        flushPendingWheel();
+                        wheelPairGroup = pairGroup;
+                        wheelPairGesture = session.beginPairAutomationOffsetGesture (
+                            pairGroup, Session::AutomationParameter::Volume, error);
 
-                        if (onStatus != nullptr && error.isNotEmpty())
+                        if (! wheelPairGesture && onStatus != nullptr && error.isNotEmpty())
                             reportStatus (error, true);
                     }
 
-                    return;
+                    if (wheelPairGesture)
+                    {
+                        const auto deltaDb = (float) steps * faderdrag::stepDb;
+
+                        if (session.offsetPairAutomation (wheelPairGroup,
+                                                          Session::AutomationParameter::Volume,
+                                                          deltaDb, error, /*persist*/ false))
+                        {
+                            pendingWheel = PendingWheel::curveGesture;
+                            pendingWheelDeadlineMs = juce::Time::currentTimeMillis()
+                                                     + wheelFlushDelayMs;
+                            repaint();
+                        }
+                        else
+                        {
+                            wheelPairGesture = false;
+                            session.endPairAutomationOffsetGesture();
+
+                            if (onStatus != nullptr && error.isNotEmpty())
+                                reportStatus (error, true);
+                        }
+
+                        return;
+                    }
+                }
+                else
+                {
+                    if (pendingWheel != PendingWheel::curveGesture && ! wheelCurveGesture)
+                    {
+                        flushPendingWheel();
+                        // Legacy single-track volume trim gesture.
+                        wheelCurveGesture = session.beginAutomationOffsetGesture (
+                            Session::AutomationScope::track, strip.trackIndex,
+                            Session::AutomationParameter::Volume, error);
+
+                        if (! wheelCurveGesture && onStatus != nullptr && error.isNotEmpty())
+                            reportStatus (error, true);
+                    }
+
+                    if (wheelCurveGesture)
+                    {
+                        const auto deltaDb = (float) steps * faderdrag::stepDb;
+
+                        if (session.offsetTrackVolumeAutomation (strip.trackIndex, deltaDb, error,
+                                                                 /*persist*/ false))
+                        {
+                            pendingWheel = PendingWheel::curveGesture;
+                            pendingWheelDeadlineMs = juce::Time::currentTimeMillis()
+                                                     + wheelFlushDelayMs;
+                            repaint();
+                        }
+                        else
+                        {
+                            wheelCurveGesture = false;
+                            session.endTrackVolumeAutomationGesture();
+
+                            if (onStatus != nullptr && error.isNotEmpty())
+                                reportStatus (error, true);
+                        }
+
+                        return;
+                    }
                 }
                 // Gesture could not start: fall through to the plain fader path.
             }
@@ -1485,6 +1553,13 @@ namespace rrs
             {
                 session.endTrackVolumeAutomationGesture();
                 wheelCurveGesture = false;
+            }
+
+            if (wheelPairGesture)
+            {
+                session.endPairAutomationOffsetGesture();
+                wheelPairGesture = false;
+                wheelPairGroup = -1;
             }
 
             if (wheelOffsetGesture)
@@ -1797,8 +1872,11 @@ namespace rrs
                 dragIndex = (int) i;
 
                 automationDragMode = AutomationDragMode::none;
+                automationDragIsPair = false;
+                automationDragPairGroup = -1;
                 automationDragErrorReported = false;
                 faderDragTrimsCurve = false;
+                faderDragPairGroup = -1;
                 faderDragAppliedDeltaDb = 0.0f;
                 faderDragErrorReported = false;
                 faderDragDirty = false;
@@ -1806,6 +1884,9 @@ namespace rrs
                 const auto scope = strip.isMaster ? Session::AutomationScope::master
                                                   : Session::AutomationScope::track;
                 const int trackIndex = strip.isMaster ? -1 : strip.trackIndex;
+                const int pairGroup = strip.isMaster
+                                          ? -1
+                                          : session.getLinkGroupIndexForTrack (strip.trackIndex);
                 const auto mode = stripAutomationMode (strip);
                 const bool playing = session.isPlaying();
                 const bool recording = session.isRecording();
@@ -1889,23 +1970,30 @@ namespace rrs
                         return;
                     }
 
-                    faderDragTrimsCurve = true;
                     faderDragBaseDb = currentDb;
                     juce::String gestureError;
 
-                    // Generalized offset gesture: refuses a linked-pair member with a
-                    // clear message (a pair curve is trimmed only via the pair API).
-                    if (! session.beginAutomationOffsetGesture (Session::AutomationScope::track,
-                                                                strip.trackIndex,
-                                                                Session::AutomationParameter::Volume,
-                                                                gestureError))
+                    // FR-MX-4: a linked-pair member trims the PAIR curve (both
+                    // members together, one gesture/undo); a single track keeps
+                    // the legacy trim path.
+                    if (pairGroup >= 0)
+                        faderDragTrimsCurve = session.beginPairAutomationOffsetGesture (
+                            pairGroup, Session::AutomationParameter::Volume, gestureError);
+                    else
+                        faderDragTrimsCurve = session.beginAutomationOffsetGesture (
+                            Session::AutomationScope::track, strip.trackIndex,
+                            Session::AutomationParameter::Volume, gestureError);
+
+                    if (! faderDragTrimsCurve)
                     {
                         // No gesture -> no trim: fall back to the plain fader path and
                         // say why (never a silent no-op).
-                        faderDragTrimsCurve = false;
-
                         if (onStatus != nullptr && gestureError.isNotEmpty())
                             reportStatus (gestureError, true);
+                    }
+                    else
+                    {
+                        faderDragPairGroup = pairGroup;
                     }
 
                     if (faderDragTrimsCurve)
@@ -1918,9 +2006,16 @@ namespace rrs
                         if (std::abs (step) > 0.001f)
                         {
                             juce::String error;
+                            const bool ok = faderDragPairGroup >= 0
+                                                ? session.offsetPairAutomation (
+                                                      faderDragPairGroup,
+                                                      Session::AutomationParameter::Volume, step,
+                                                      error, /*persist*/ false)
+                                                : session.offsetTrackVolumeAutomation (
+                                                      strip.trackIndex, step, error,
+                                                      /*persist*/ false);
 
-                            if (session.offsetTrackVolumeAutomation (strip.trackIndex, step, error,
-                                                                     /*persist*/ false))
+                            if (ok)
                                 faderDragAppliedDeltaDb += step;
                             else if (! faderDragErrorReported)
                             {
@@ -1973,11 +2068,16 @@ namespace rrs
                 dragIndex = (int) i;
 
                 automationDragMode = AutomationDragMode::none;
+                automationDragIsPair = false;
+                automationDragPairGroup = -1;
                 automationDragErrorReported = false;
 
                 const auto scope = strip.isMaster ? Session::AutomationScope::master
                                                   : Session::AutomationScope::track;
                 const int trackIndex = strip.isMaster ? -1 : strip.trackIndex;
+                const int pairGroup = strip.isMaster
+                                          ? -1
+                                          : session.getLinkGroupIndexForTrack (strip.trackIndex);
                 const auto mode = stripAutomationMode (strip);
                 const bool playing = session.isPlaying();
                 const bool recording = session.isRecording();
@@ -2014,17 +2114,25 @@ namespace rrs
                 }
 
                 // Read + playing + curve: generalized offset gesture (relative delta).
+                // FR-MX-4: a linked-pair member shifts the PAIR pan curve.
                 if (playing && ! recording && mode == Session::AutomationMode::read && hasCurve)
                 {
                     juce::String error;
+                    const bool started = pairGroup >= 0
+                                             ? session.beginPairAutomationOffsetGesture (
+                                                   pairGroup, Session::AutomationParameter::Pan,
+                                                   error)
+                                             : session.beginAutomationOffsetGesture (
+                                                   scope, trackIndex,
+                                                   Session::AutomationParameter::Pan, error);
 
-                    if (session.beginAutomationOffsetGesture (scope, trackIndex,
-                                                              Session::AutomationParameter::Pan,
-                                                              error))
+                    if (started)
                     {
                         automationDragMode = AutomationDragMode::offset;
                         automationDragScope = scope;
                         automationDragTrack = trackIndex;
+                        automationDragIsPair = pairGroup >= 0;
+                        automationDragPairGroup = pairGroup;
                         automationDragParam = Session::AutomationParameter::Pan;
                         automationDragAnchor = e.getPosition();
                         automationDragAppliedDelta = 0.0f;
@@ -2091,10 +2199,16 @@ namespace rrs
                 if (std::abs (step) > 0.0001f)
                 {
                     juce::String error;
+                    const bool ok = automationDragIsPair
+                                        ? session.offsetPairAutomation (
+                                              automationDragPairGroup, automationDragParam, step,
+                                              error, /*persist*/ false)
+                                        : session.offsetAutomation (automationDragScope,
+                                                                    automationDragTrack,
+                                                                    automationDragParam, step,
+                                                                    error, /*persist*/ false);
 
-                    if (session.offsetAutomation (automationDragScope, automationDragTrack,
-                                                  automationDragParam, step, error,
-                                                  /*persist*/ false))
+                    if (ok)
                     {
                         automationDragAppliedDelta = wanted;
                     }
@@ -2128,9 +2242,16 @@ namespace rrs
                     if (std::abs (step) > 0.001f)
                     {
                         juce::String error;
+                        const bool ok = faderDragPairGroup >= 0
+                                            ? session.offsetPairAutomation (
+                                                  faderDragPairGroup,
+                                                  Session::AutomationParameter::Volume, step,
+                                                  error, /*persist*/ false)
+                                            : session.offsetTrackVolumeAutomation (
+                                                  strip.trackIndex, step, error,
+                                                  /*persist*/ false);
 
-                        if (session.offsetTrackVolumeAutomation (strip.trackIndex, step, error,
-                                                                 /*persist*/ false))
+                        if (ok)
                         {
                             faderDragAppliedDeltaDb += step;
                         }
@@ -2193,10 +2314,16 @@ namespace rrs
                 if (std::abs (step) > 1.0e-6f)
                 {
                     juce::String error;
+                    const bool ok = automationDragIsPair
+                                        ? session.offsetPairAutomation (
+                                              automationDragPairGroup, automationDragParam, step,
+                                              error, /*persist*/ false)
+                                        : session.offsetAutomation (automationDragScope,
+                                                                    automationDragTrack,
+                                                                    automationDragParam, step,
+                                                                    error, /*persist*/ false);
 
-                    if (session.offsetAutomation (automationDragScope, automationDragTrack,
-                                                  automationDragParam, step, error,
-                                                  /*persist*/ false))
+                    if (ok)
                     {
                         automationDragAppliedDelta = wanted;
                     }
@@ -2270,13 +2397,21 @@ namespace rrs
             && automationDragMode != AutomationDragMode::none)
             endAutomationDragGesture (true);
         else if (dragTarget == DragTarget::Fader && faderDragTrimsCurve)
-            session.endTrackVolumeAutomationGesture();
+        {
+            if (faderDragPairGroup >= 0)
+                session.endPairAutomationOffsetGesture();
+            else
+                session.endTrackVolumeAutomationGesture();
+        }
         else if (dragTarget == DragTarget::Fader && faderDragDirty)
             session.save(); // one write per drag (FR-MX-9)
 
         faderDragDirty = false;
         faderDragTrimsCurve = false;
+        faderDragPairGroup = -1;
         automationDragMode = AutomationDragMode::none;
+        automationDragIsPair = false;
+        automationDragPairGroup = -1;
         automationDragErrorReported = false;
         dragTarget = DragTarget::None;
         dragIndex = -1;

@@ -16920,6 +16920,196 @@ TEST_CASE ("automation lane model: point edits clamp, keep order and respect min
     CHECK_FALSE (autolane::laneSnapEnabled (state));
 }
 
+// P2-1d UX fix (owner bug report): mouse value placement must be able to hit the
+// displayed level (e.g. -5.0 dB): value grid (0.5 dB / Shift 0.1 dB) + a magnetic
+// snap to the current/static level baseline; Alt bypasses both.
+TEST_CASE ("automation lane: value placement snaps to grid and base-level magnet")
+{
+    using namespace rrs;
+
+    const juce::Rectangle<int> band { 120, 34, 488, 38 };
+    const auto volume = autolane::ValueAxis::volume;
+    const auto pan = autolane::ValueAxis::pan;
+    const auto norm = autolane::ValueAxis::normalized;
+
+    CHECK (autolane::valueSnapStep (volume, false) == doctest::Approx (0.5f));
+    CHECK (autolane::valueSnapStep (volume, true) == doctest::Approx (0.1f));
+    CHECK (autolane::valueSnapStep (pan, false) == doctest::Approx (0.05f));
+    CHECK (autolane::valueSnapStep (pan, true) == doctest::Approx (0.01f));
+    CHECK (autolane::valueSnapStep (norm, false) == doctest::Approx (0.01f));
+    CHECK (autolane::valueSnapStep (norm, true) == doctest::Approx (0.001f));
+
+    // Volume: grid 0.5 dB rounds -4.8 to -5.0 and clamps the lane range.
+    CHECK (autolane::snapValueToGrid (volume, -4.8f, false) == doctest::Approx (-5.0f));
+    CHECK (autolane::snapValueToGrid (volume, -4.73f, true) == doctest::Approx (-4.7f));
+    CHECK (autolane::snapValueToGrid (volume, 99.0f, false)
+           == doctest::Approx (autolane::laneMaxVolumeDb));
+    CHECK (autolane::snapValueToGrid (volume, -999.0f, false)
+           == doctest::Approx (automation::minVolumeDb));
+
+    // Base magnet: one pixel off the baseline (pixel resolution ~1.2 dB) still
+    // lands exactly on the displayed -5.0 dB; far away keeps the grid value.
+    const float baseDb = -5.0f;
+    const auto baseY = autolane::yForValue (volume, baseDb, band);
+    const auto onePxOffRaw = autolane::valueForY (volume, baseY + 1.0f, band);
+    CHECK (std::abs (onePxOffRaw - baseDb) < 2.0f);
+    CHECK (autolane::resolveLaneValue (volume, onePxOffRaw, baseDb, true, false, false, band)
+           == doctest::Approx (baseDb));
+    CHECK (autolane::resolveLaneValue (volume, -12.0f, baseDb, true, false, false, band)
+           == doctest::Approx (-12.0f));
+    // Grid alone also lands on integer/half dB values (-4.8 -> -5.0).
+    CHECK (autolane::resolveLaneValue (volume, -4.8f, baseDb, false, false, false, band)
+           == doctest::Approx (-5.0f));
+
+    // Shift fine mode: 0.1 dB grid and NO magnet (so -4.8 stays free next to base).
+    CHECK (autolane::resolveLaneValue (volume, -4.8f, baseDb, true, false, true, band)
+           == doctest::Approx (-4.8f));
+    CHECK (autolane::resolveLaneValue (volume, onePxOffRaw, baseDb, true, false, true, band)
+           == doctest::Approx (std::round (onePxOffRaw * 10.0f) / 10.0f).epsilon (0.001));
+
+    // Alt bypasses both the grid and the magnet (raw value only clamped).
+    CHECK (autolane::resolveLaneValue (volume, -4.83f, baseDb, true, true, false, band)
+           == doctest::Approx (-4.83f));
+    CHECK (autolane::resolveLaneValue (volume, 50.0f, baseDb, true, true, false, band)
+           == doctest::Approx (autolane::laneMaxVolumeDb));
+
+    // Pan: 0.05 grid, magnet to 0.20, fine 0.01; normalized 0.01 / 0.001.
+    const float basePan = 0.2f;
+    const auto panBaseY = autolane::yForValue (pan, basePan, band);
+    const auto panOnePxOff = autolane::valueForY (pan, panBaseY + 1.0f, band);
+    CHECK (autolane::resolveLaneValue (pan, panOnePxOff, basePan, true, false, false, band)
+           == doctest::Approx (basePan));
+    CHECK (autolane::resolveLaneValue (pan, 0.42f, basePan, true, false, false, band)
+           == doctest::Approx (0.4f));
+    CHECK (autolane::resolveLaneValue (pan, 0.423f, basePan, false, false, true, band)
+           == doctest::Approx (0.42f).epsilon (0.001));
+
+    const float baseNorm = 0.37f;
+    CHECK (autolane::resolveLaneValue (norm, 0.374f, baseNorm, true, false, false, band)
+           == doctest::Approx (0.37f));
+    CHECK (autolane::resolveLaneValue (norm, 0.9f, baseNorm, true, false, false, band)
+           == doctest::Approx (0.9f));
+    CHECK (autolane::resolveLaneValue (norm, 0.1234f, baseNorm, false, false, true, band)
+           == doctest::Approx (0.123f).epsilon (0.0005f));
+    CHECK (autolane::resolveLaneValue (norm, 2.0f, baseNorm, false, false, false, band)
+           == doctest::Approx (1.0f));
+
+    // The empty-lane baseline draws at the base y inside the band and formats via
+    // the existing readout helpers.
+    CHECK (baseY > (float) band.getY());
+    CHECK (baseY < (float) band.getBottom());
+    CHECK (autolane::formatPointValue (automation::Parameter::Volume, baseDb) == "-5.0 dB");
+}
+
+// P2-1d UX fix (owner bug: the Bézier handle hovered but could not be grabbed):
+// the shared curve-band hit-test must return the selected handle when the mouse
+// is on it, and a point always wins over the handle.
+TEST_CASE ("automation lane: curve band hit-test returns the selected Bézier handle")
+{
+    using namespace rrs;
+
+    const juce::Rectangle<int> area { 0, 0, 800, 400 };
+    const juce::Rectangle<int> lane { 8, 20, 784, 64 };
+    const auto band = autolane::curveBandFor (lane);
+    const auto window = timeline_view::fromLength (100.0);
+    const auto axis = autolane::ValueAxis::volume;
+
+    const std::vector<automation::Point> points {
+        { 10.0, -6.0f, 0.0f }, { 30.0, 0.0f, 0.0f } };
+
+    const auto handlePx = autolane::shapeHandlePixel (points, axis, 0, window, area, band);
+    const juce::Point<int> handleMouse ((int) std::lround (handlePx.x),
+                                        (int) std::lround (handlePx.y));
+    const auto pointPx = autolane::pointPixel (points[0], axis, window, area, band);
+    const juce::Point<int> pointMouse ((int) std::lround (pointPx.x),
+                                       (int) std::lround (pointPx.y));
+
+    // Selected point 0 (has a right neighbour) -> handle hit, no point hit.
+    auto hit = autolane::hitTestCurveBand (points, axis, 0, handleMouse, window, area, band);
+    CHECK (hit.pointIndex == -1);
+    CHECK (hit.shapeHandle == 0);
+
+    // Point hit has priority over the handle.
+    hit = autolane::hitTestCurveBand (points, axis, 0, pointMouse, window, area, band);
+    CHECK (hit.pointIndex == 0);
+    CHECK (hit.shapeHandle == -1);
+
+    // Nothing selected -> no handle hit (only a selected point owns its handle).
+    hit = autolane::hitTestCurveBand (points, axis, -1, handleMouse, window, area, band);
+    CHECK (hit.pointIndex == -1);
+    CHECK (hit.shapeHandle == -1);
+
+    // The last point has no right neighbour -> no handle.
+    hit = autolane::hitTestCurveBand (points, axis, 1, handleMouse, window, area, band);
+    CHECK (hit.pointIndex == -1);
+    CHECK (hit.shapeHandle == -1);
+
+    // Far from both -> empty band.
+    hit = autolane::hitTestCurveBand (points, axis, 0, { (int) band.getX() + 2,
+                                                         (int) band.getY() + 2 },
+                                      window, area, band);
+    CHECK (hit.pointIndex == -1);
+    CHECK (hit.shapeHandle == -1);
+
+    // A bent segment moves the handle; the hit-test follows the engine position.
+    auto bent = points;
+    bent[0].curve = 0.4f;
+    const auto bentHandlePx = autolane::shapeHandlePixel (bent, axis, 0, window, area, band);
+    const juce::Point<int> bentMouse ((int) std::lround (bentHandlePx.x),
+                                      (int) std::lround (bentHandlePx.y));
+    hit = autolane::hitTestCurveBand (bent, axis, 0, bentMouse, window, area, band);
+    CHECK (hit.pointIndex == -1);
+    CHECK (hit.shapeHandle == 0);
+
+    // Drag math still moves `curve` within -1..+1 (fine drag = 0.1 dB grid nearby
+    // does not affect curve shape).
+    const auto dragged = autolane::curveForHandleDrag (axis, points, 0, 0.0f, 10.0, band);
+    CHECK (dragged < 0.0f);
+    CHECK (std::abs (dragged) <= 1.0f);
+
+    // M-review: pure mouse-down decision with the selection BEFORE the click —
+    // handle hit -> dragHandle (the bug was clearing the selection first), point
+    // wins over the handle, nothing selected / empty band -> clearSelection.
+    {
+        auto decision = autolane::decideCurveBandMouseDown (points, axis, 0, handleMouse,
+                                                            window, area, band);
+        CHECK (decision.action == autolane::CurveBandMouseDownAction::dragHandle);
+        CHECK (decision.pointIndex == 0);
+
+        decision = autolane::decideCurveBandMouseDown (points, axis, 0, pointMouse, window,
+                                                       area, band);
+        CHECK (decision.action == autolane::CurveBandMouseDownAction::dragPoint);
+        CHECK (decision.pointIndex == 0);
+
+        decision = autolane::decideCurveBandMouseDown (points, axis, -1, handleMouse, window,
+                                                       area, band);
+        CHECK (decision.action == autolane::CurveBandMouseDownAction::clearSelection);
+
+        decision = autolane::decideCurveBandMouseDown (points, axis, 0,
+                                                       { (int) band.getX() + 2,
+                                                         (int) band.getY() + 2 },
+                                                       window, area, band);
+        CHECK (decision.action == autolane::CurveBandMouseDownAction::clearSelection);
+    }
+
+    // Hover-readout tooltip stays inside the band even when the text is wider.
+    {
+        const auto normal = autolane::tooltipRectInBand (band, { band.getCentreX(),
+                                                                 band.getCentreY() }, 120);
+        CHECK (normal.getX() >= band.getX() + 2);
+        CHECK (normal.getRight() <= band.getRight() - 2);
+        CHECK (normal.getY() >= band.getY() + 2);
+        CHECK (normal.getBottom() <= band.getBottom() - 2);
+
+        const auto wide = autolane::tooltipRectInBand (band, { band.getCentreX(),
+                                                               band.getCentreY() },
+                                                       band.getWidth() + 100);
+        CHECK (wide.getWidth() == juce::jmax (1, band.getWidth() - 4));
+        CHECK (wide.getX() == band.getX() + 2);
+        CHECK (wide.getRight() <= band.getRight() - 2);
+    }
+}
+
 // P2-2d: plugin-parameter lane model — persist codec, normalized axis, lane target
 // converter, fallback and master-plugin mode rules (all pure).
 TEST_CASE ("automation lane model: plugin target clamp 0..1, persist round-trip, converter to AutomationCurveTarget")
