@@ -132,6 +132,53 @@ add_library(rrs_signalsmith_stretch INTERFACE)
 target_include_directories(rrs_signalsmith_stretch INTERFACE
     "${RAW_RADIO_STUDIO_SIGNALSMITH_STRETCH_DIR}")
 
+# -----------------------------------------------------------------------------
+# Vendored LAME 3.100 encoder (LGPL-2.0-or-later; gain_analysis.c is
+# LGPL-2.1-or-later) — `third_party/lame/` (libmp3lame/ + include/lame.h + a
+# portable config.h). Only the MP3 ENCODER sources are vendored: no mpglib/
+# (GPL decoder), no frontend/, no i386/, no vector/*.c; HAVE_MPGLIB is NOT
+# defined (mpglib_interface.c compiles to an empty object).
+#
+# Built as its OWN SHARED library (`libmp3lame`, SONAME 0, as upstream) and
+# linked DYNAMICALLY by the app and the test binaries — never statically, never
+# through juce_add_binary_data. macOS: installed in the .app bundle's
+# Contents/Frameworks with install_name `@rpath/libmp3lame.0.dylib`; Linux:
+# a private library under /usr/lib/raw-radio-studio (rpath
+# `$ORIGIN/../lib/raw-radio-studio`). See docs/REBUILD_WITH_LAME.md.
+# -----------------------------------------------------------------------------
+set(RAW_RADIO_STUDIO_LAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lame")
+if(NOT EXISTS "${RAW_RADIO_STUDIO_LAME_DIR}/libmp3lame/lame.c")
+    message(FATAL_ERROR
+        "Vendored LAME sources are missing: ${RAW_RADIO_STUDIO_LAME_DIR}")
+endif()
+
+file(GLOB RAW_RADIO_LAME_SOURCES CONFIGURE_DEPENDS
+    "${RAW_RADIO_STUDIO_LAME_DIR}/libmp3lame/*.c")
+
+add_library(raw_radio_lame SHARED ${RAW_RADIO_LAME_SOURCES})
+set_target_properties(raw_radio_lame PROPERTIES
+    OUTPUT_NAME mp3lame
+    VERSION 0.0.0
+    SOVERSION 0
+    POSITION_INDEPENDENT_CODE ON
+    C_STANDARD 99
+    C_STANDARD_REQUIRED ON)
+target_include_directories(raw_radio_lame
+    PUBLIC "${RAW_RADIO_STUDIO_LAME_DIR}/include"
+    PRIVATE "${RAW_RADIO_STUDIO_LAME_DIR}" "${RAW_RADIO_STUDIO_LAME_DIR}/libmp3lame")
+target_compile_definitions(raw_radio_lame PRIVATE HAVE_CONFIG_H=1 LAME_LIBRARY_BUILD=1)
+target_compile_options(raw_radio_lame PRIVATE -w)
+
+if(APPLE)
+    # Upstream SONAME-style name: @rpath/libmp3lame.0.dylib.
+    set_target_properties(raw_radio_lame PROPERTIES
+        INSTALL_NAME_DIR "@rpath"
+        MACOSX_RPATH ON)
+elseif(UNIX)
+    set_target_properties(raw_radio_lame PROPERTIES
+        INSTALL_RPATH "$ORIGIN")
+endif()
+
 # Tracktion Engine: skip its examples/tests; we only need the module targets.
 set(TE_ADD_EXAMPLES OFF CACHE BOOL "Add the Tracktion Engine example targets" FORCE)
 
@@ -233,6 +280,10 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/RegionSceneController.cpp
     src/studio/AbReference.cpp
     src/studio/AbReferencePlugin.cpp
+    src/studio/ExportSettings.cpp
+    src/studio/Id3Tags.cpp
+    src/studio/LameEncoder.cpp
+    src/studio/Mp3Export.cpp
     src/studio/RenderReport.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp
@@ -242,6 +293,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/WavExport.cpp
     src/studio/WavRepair.cpp
     src/ui/ConcertRecordDialog.cpp
+    src/ui/ExportSettingsDialog.cpp
     src/ui/InputsTracksPanel.cpp
     src/ui/MeterPanel.cpp
     src/ui/DevicePanel.cpp
@@ -292,6 +344,34 @@ if(APPLE)
                 "Set :CFBundleIconFile AppIcon.icns"
                 "$<TARGET_BUNDLE_CONTENT_DIR:raw_radio_studio>/Info.plist"
         VERBATIM)
+
+    # LAME is a SEPARATE shared library inside the app bundle's Frameworks
+    # directory (LGPL dynamic-link / relink obligation): copy the SONAME file
+    # (`libmp3lame.0.dylib`) next to the executable's bundle.
+    add_custom_command(TARGET raw_radio_studio POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_BUNDLE_CONTENT_DIR:raw_radio_studio>/Frameworks"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_SONAME_FILE:raw_radio_lame>"
+                "$<TARGET_BUNDLE_CONTENT_DIR:raw_radio_studio>/Frameworks/libmp3lame.0.dylib"
+        VERBATIM)
+
+    # The bundle finds libmp3lame via @executable_path/../Frameworks in the
+    # build tree too (post-build copies it there); no absolute build path leaks
+    # into the shipped RUNPATH.
+    set_target_properties(raw_radio_studio PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        BUILD_RPATH "@executable_path/../Frameworks"
+        INSTALL_RPATH "@executable_path/../Frameworks")
+elseif(UNIX)
+    # Debian ships libmp3lame in the PRIVATE /usr/lib/raw-radio-studio directory
+    # (rpath $ORIGIN/../lib/raw-radio-studio); AppImage's linuxdeploy rewrites
+    # rpath for its bundled usr/lib. $ORIGIN/../.. resolves the library in the
+    # CMake build tree (artefacts/Release -> build root).
+    set_target_properties(raw_radio_studio PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        BUILD_RPATH "$ORIGIN:$ORIGIN/../lib/raw-radio-studio:$ORIGIN/../lib:$ORIGIN/../.."
+        INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib/raw-radio-studio:$ORIGIN/../lib:$ORIGIN/../..")
 endif()
 
 juce_generate_juce_header(raw_radio_studio)
@@ -325,6 +405,7 @@ endif()
 
 target_link_libraries(raw_radio_studio PRIVATE
     RawRadioStudioAssets
+    raw_radio_lame
     rrs_signalsmith_stretch
     tracktion::tracktion_engine
     tracktion::tracktion_graph
@@ -368,6 +449,8 @@ juce_add_console_app(raw_radio_studio_tests
 
 target_sources(raw_radio_studio_tests PRIVATE
     tests/test_studio.cpp
+    src/studio/ExportSettings.cpp
+    src/studio/Id3Tags.cpp
     src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
     src/studio/InputLevels.cpp
@@ -402,6 +485,7 @@ target_compile_definitions(raw_radio_studio_tests PRIVATE
 target_link_libraries(raw_radio_studio_tests PRIVATE
     raw_radio_studio_doctest
     RawRadioStudioAssets
+    raw_radio_lame
     rrs_signalsmith_stretch
     juce::juce_audio_formats
     juce::juce_cryptography
@@ -449,6 +533,10 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/RegionSceneController.cpp
     src/studio/AbReference.cpp
     src/studio/AbReferencePlugin.cpp
+    src/studio/ExportSettings.cpp
+    src/studio/Id3Tags.cpp
+    src/studio/LameEncoder.cpp
+    src/studio/Mp3Export.cpp
     src/studio/RenderReport.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp
@@ -470,6 +558,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/ui/MixerStripMeter.cpp
     src/ui/ReferenceAbPanel.cpp
     src/ui/MasteringSettingsDialog.cpp
+    src/ui/ExportSettingsDialog.cpp
     # The ruler is rendered offscreen by the marker test (a cm import must actually
     # light its markers up — a pixel assertion, not just the pure placement maths).
     src/ui/Timeline.cpp
@@ -511,6 +600,7 @@ endif()
 target_link_libraries(raw_radio_studio_integration_tests PRIVATE
     raw_radio_studio_doctest
     RawRadioStudioAssets
+    raw_radio_lame
     rrs_signalsmith_stretch
     tracktion::tracktion_engine
     tracktion::tracktion_graph

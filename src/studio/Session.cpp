@@ -610,6 +610,10 @@ namespace rrs
         // recipes/scenes/notes.json/app settings.
         const juce::Identifier idMasteringTargets { "rrsMasteringTargets" };
 
+        // Per-session export settings: MP3 companion toggle + ID3 tag fields
+        // (JSON, see ExportSettings.h). Not mix data: never in recipes/scenes/notes.
+        const juce::Identifier idExportSettings { "rrsExportSettings" };
+
         // When an input track is deliberately converted to a MIDI track (legacy
         // sessions, or the fallback path when a fresh MIDI track cannot be
         // created), the original input mapping is snapshotted here so removing
@@ -4671,6 +4675,80 @@ namespace rrs
 
             // Use the engine's fresh reason when it produced one for THIS attempt;
             // otherwise a fixed static text (never a stale/empty message).
+            error = (lastError.isNotEmpty() && lastError != priorError)
+                        ? lastError
+                        : juce::String ("Could not save the session.");
+            lastError = error;
+            return false;
+        }
+
+        notifyChanged();
+        return true;
+    }
+
+    //==============================================================================
+    // Per-session export settings (MP3 companion + ID3 tags)
+    ExportSettings Session::getExportSettings() const
+    {
+        if (edit == nullptr)
+            return exportsettings::defaultSettings();
+
+        const auto value = edit->state.getProperty (idExportSettings);
+        juce::String text;
+
+        if (value.isString())
+            text = value.toString();
+        else if (value.getDynamicObject() != nullptr)
+            text = juce::JSON::toString (value, false);
+
+        return exportsettings::fromJson (text);
+    }
+
+    bool Session::setExportSettings (const ExportSettings& settings, juce::String& error)
+    {
+        if (rejectAbMeasurementMutation ("change export settings", &error))
+            return false;
+
+        error.clear();
+
+        if (! exportsettings::validate (settings, error))
+        {
+            lastError = error;
+            return false;
+        }
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (exportsettings::sameSettings (getExportSettings(), settings))
+        {
+            clearLastError();
+            return true;   // no change: no transaction, no save
+        }
+
+        const bool wasDirty = edit->hasChangedSinceSaved();
+        const auto previous = edit->state.getProperty (idExportSettings);
+        const auto priorError = lastError;
+        const auto json = exportsettings::toJson (settings);
+
+        beginUndoTransaction ("Export settings");
+        edit->state.setProperty (idExportSettings, json, &edit->getUndoManager());
+
+        const bool saved = saveInternalQuietLiftingTransients();
+
+        if (! saved)
+        {
+            const bool rolledBack = edit->getUndoManager().undoCurrentTransactionOnly();
+
+            if (! rolledBack)
+                edit->state.setProperty (idExportSettings, previous, nullptr);
+
+            if (! wasDirty)
+                edit->resetChangedStatus();
+
             error = (lastError.isNotEmpty() && lastError != priorError)
                         ? lastError
                         : juce::String ("Could not save the session.");
@@ -24626,7 +24704,8 @@ namespace rrs
 
                 state->cv.notify_all();
             },
-            /*suppressMetronome*/ true, range, WavExportMastering {});
+            /*suppressMetronome*/ true, range, WavExportMastering {},
+            Mp3ExportOptions { false, {} });
 
         if (state->exportHandle == nullptr)
         {

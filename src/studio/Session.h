@@ -31,6 +31,7 @@
 #include "LoopRangeMath.h"
 #include "RoutingModel.h"
 #include "AbReference.h"
+#include "ExportSettings.h"
 #include "MasteringTargets.h"
 #include "MonitorLimiter.h"
 #include "InputGrouping.h"
@@ -574,6 +575,21 @@ namespace rrs
         {
             return setMasteringSettings (settings, error);
         }
+
+        //==============================================================================
+        // Per-session export settings (MP3 companion + ID3 tags)
+        //
+        // Stored in one root state property `rrsExportSettings` (JSON:
+        // `{ mp3Enabled, tags: { title, artist, albumArtist, album, genre, year,
+        // comment } }`). The Edit is the source of truth: values survive
+        // save/open; a session WITHOUT the property reads `mp3Enabled=true` with
+        // empty tags (MP3 is on by default). Never part of recipes/scenes/notes.
+        ExportSettings getExportSettings() const;
+
+        /** Validates first (control chars, <=255, year 4 digits), then stores
+            the settings in ONE undo transaction ("Export settings") + one save.
+            Equal values are a no-op (no transaction, no save). */
+        bool setExportSettings (const ExportSettings& settings, juce::String& error);
 
         /** Removes the region's scene (one undo transaction) and deletes its audit
             file. Clearing a region that has no scene succeeds as a no-op. */

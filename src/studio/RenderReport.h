@@ -42,6 +42,31 @@ namespace rrs::render_report
         bool builtin = false;
     };
 
+    /** MP3 companion block of the report (present only when an MP3 was written;
+        a WAV-only render's report carries no `mp3` key and stays byte-compatible
+        with the pre-MP3 format). */
+    struct Mp3ReportFields
+    {
+        bool present = false;
+        juce::String file;
+        int bitrateKbps = 320;
+        bool cbr = true;
+        double sampleRate = 48000.0;
+        int channels = 2;
+        juce::String tagVersion = "ID3v2.3";
+        juce::int64 sizeBytes = 0;
+        double durationSeconds = 0.0;
+
+        bool measuredValid = false;
+        float integratedLufs = 0.0f;
+        float truePeakDb = 0.0f;
+        float samplePeakDb = 0.0f;
+        juce::String measureError;
+
+        double truePeakOverCeilingDb = 0.0;
+        juce::String warning;
+    };
+
     /** Fields of the report. `measuredValid == false` means the engine
         measurement failed: the report carries `ok:false`, `measured:null` and
         `measureError` instead of omitting the report. */
@@ -89,6 +114,9 @@ namespace rrs::render_report
             Empty = the full mix (no `selection` object is written, so reports of
             an unselected render are byte-compatible with the pre-P4-2 ones). */
         std::vector<int> selectionTrackNumbers;
+
+        /** Optional MP3 companion block (`mp3` key written only when present). */
+        Mp3ReportFields mp3;
     };
 
     /** Builds the report value tree as a `juce::var` (a DynamicObject). */
@@ -138,9 +166,29 @@ namespace rrs::render_report
                                 const juce::File& tempB, const juce::File& destinationB,
                                 juce::String& error);
 
+    /** One temp -> destination entry for `installFilesAtomically`. */
+    struct InstallEntry
+    {
+        juce::File temp;
+        juce::File destination;
+    };
+
+    /** Transactional install of N files (N >= 1): preflights every temp and
+        destination, backs up every existing destination to `*.bak-<uuid>`,
+        installs all files, and rolls ALL of them back if any single install
+        fails. On success the backups are deleted. `installPairAtomically` is
+        the two-file wrapper (same behaviour as before); the P1 MP3 export uses
+        the three-file form (WAV + report + MP3). */
+    bool installFilesAtomically (const std::vector<InstallEntry>& entries,
+                                 juce::String& error);
+
    #if RRS_STUDIO_TEST_HOOKS
-    /** Test hook: makes `installPairAtomically` fail after the first file was
-        installed (exercises the rollback path). Compiled in test targets only. */
+    /** Test hook: makes `installPairAtomically` (or the equivalent 2-entry
+        install) fail after the first file was installed (rollback path). */
     void setFailSecondInstallForTests (bool shouldFail);
+
+    /** Test hook: makes the N-file install fail after the THIRD file was
+        installed (0-based index 2) — exercises the MP3 rollback path. */
+    void setFailThirdInstallForTests (bool shouldFail);
    #endif
 }

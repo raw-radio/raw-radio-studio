@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "studio/AbReference.h"
+#include "studio/Id3Tags.h"
 #include "studio/MasteringTargets.h"
 #include "studio/WavRenderStage.h"
 
@@ -73,6 +74,20 @@ namespace rrs
         ab_reference::AbReportSnapshot abReport;
 
         bool isFullSession() const noexcept  { return endSeconds <= startSeconds; }
+    };
+
+    /** MP3 companion output of a mix render (owner decision: MP3 is always
+        written next to the WAV unless disabled; WAV stays the canon).
+
+        `enabled` defaults to TRUE so every mix render (GUI and CLI) produces
+        `<name>.mp3` beside `<name>.wav` unless the session setting or
+        `--no-mp3` turns it off. `tags` is written as ID3v2.3; the caller fills
+        title/track for its scope (region label + NN/total, whole-session title
+        or file stem + 1/1). */
+    struct Mp3ExportOptions
+    {
+        bool enabled = true;
+        id3::Id3Tags tags;
     };
 
     /** What the engine's own meter (`te::LoudnessMeter`, EBU R128/BS.1770) reported for
@@ -160,6 +175,10 @@ namespace rrs
                 left as-is (0 if the measurement never started). */
             float getReportProgress() const noexcept;
 
+            /** True while the background worker is encoding the MP3 companion
+                (after the WAV measurement, before the atomic install). */
+            bool isEncodingMp3() const noexcept;
+
             /** Internal shared control block (defined in WavExport.cpp). */
             struct State;
 
@@ -170,6 +189,7 @@ namespace rrs
                     std::shared_ptr<State> sharedState,
                     std::shared_ptr<juce::File> tempWavFile,
                     std::shared_ptr<juce::File> tempReportFile,
+                    std::shared_ptr<juce::File> tempMp3File,
                     std::function<void()> workerBody);
 
             void joinWorker();
@@ -179,6 +199,7 @@ namespace rrs
             std::shared_ptr<State> state;
             std::shared_ptr<juce::File> tempWav;
             std::shared_ptr<juce::File> tempReport;
+            std::shared_ptr<juce::File> tempMp3;
             std::thread worker;
             std::once_flag workerJoinOnce;
 
@@ -230,7 +251,7 @@ namespace rrs
         static std::shared_ptr<Handle>
             start (tracktion::Edit& edit, const juce::File& destination, CompletionCallback,
                    bool suppressMetronome = true, RenderRange range = {},
-                   Mastering mastering = {});
+                   Mastering mastering = {}, Mp3ExportOptions mp3 = {});
 
         /** Suggested default export path for a session file. */
         static juce::File defaultDestinationFor (const juce::File& editFile);
@@ -238,10 +259,19 @@ namespace rrs
         /** `<name>.report.json` next to `wavFile` (FR-MST-6). */
         static juce::File reportFileFor (const juce::File& wavFile);
 
+        /** `<name>.mp3` next to `wavFile` (MP3 companion). When `wavFile` itself
+            already ends in `.mp3`, `.mp3` is appended to the file name so the
+            MP3 companion can never collide with the WAV destination. */
+        static juce::File mp3FileFor (const juce::File& wavFile);
+
         /** Streams a WAV through the engine's `te::LoudnessMeter` (the same loop the
             engine's own renderer uses) and returns its readings. Reads the file: call
             it off the audio callback. WAV only. */
         static Measurements measureFile (const juce::File& file);
+
+        /** Same engine meter pass on a decoded MP3 (`juce::MP3AudioFormat`): the
+            verification measurement for the exported MP3 companion. */
+        static Measurements measureMp3File (const juce::File& file);
 
        #if RRS_STUDIO_TEST_HOOKS
         /** Test hooks (integration tests only; not compiled into the app):

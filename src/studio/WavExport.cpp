@@ -14,6 +14,7 @@
 #include "BuiltinEffects.h"
 #include "LoudnessMeterPlugin.h"
 #include "MonoSum.h"
+#include "Mp3Export.h"
 #include "RenderReport.h"
 #include "UnicodeNfc.h"
 
@@ -71,7 +72,7 @@ namespace rrs
         /** Shared measurement loop (engine `te::LoudnessMeter`, EBU R128/BS.1770)
             with progress + cooperative cancel. The engine's meter is the ONLY
             analyser (NG9 / FR-MST-1). */
-        MeasureOutcome measureFileControlled (const juce::File& file,
+        MeasureOutcome measureFileControlled (const juce::File& file, bool asMp3,
                                               const std::function<void (float)>& onProgress,
                                               const std::function<bool()>& shouldCancel)
         {
@@ -85,12 +86,16 @@ namespace rrs
             }
 
             juce::WavAudioFormat wav;
+            juce::MP3AudioFormat mp3;
             std::unique_ptr<juce::AudioFormatReader> reader (
-                wav.createReaderFor (new juce::FileInputStream (file), true));
+                asMp3 ? mp3.createReaderFor (new juce::FileInputStream (file), true)
+                      : wav.createReaderFor (new juce::FileInputStream (file), true));
 
             if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
             {
-                result.error = "Could not read the WAV file: " + file.getFullPathName();
+                result.error = (asMp3 ? juce::String ("Could not read the MP3 file: ")
+                                      : juce::String ("Could not read the WAV file: "))
+                               + file.getFullPathName();
                 return outcome;
             }
 
@@ -225,7 +230,12 @@ namespace rrs
     //==============================================================================
     WavExport::Measurements WavExport::measureFile (const juce::File& file)
     {
-        return measureFileControlled (file, {}, {}).measurements;
+        return measureFileControlled (file, false, {}, {}).measurements;
+    }
+
+    WavExport::Measurements WavExport::measureMp3File (const juce::File& file)
+    {
+        return measureFileControlled (file, true, {}, {}).measurements;
     }
 
     //==============================================================================
@@ -242,6 +252,7 @@ namespace rrs
         std::atomic<RenderStage> stage { RenderStage::rendering };
         std::atomic<float> reportProgress { 0.0f };
         std::atomic<bool> cancelRequested { false };
+        std::atomic<bool> encodingMp3 { false };
         /** Handle still alive (cleared in ~Handle only — NOT by cancel()). */
         std::atomic<bool> alive { true };
     };
@@ -250,11 +261,13 @@ namespace rrs
                                std::shared_ptr<State> sharedState,
                                std::shared_ptr<juce::File> tempWavFile,
                                std::shared_ptr<juce::File> tempReportFile,
+                               std::shared_ptr<juce::File> tempMp3File,
                                std::function<void()> workerBody)
         : renderer (std::move (rendererHandle)),
           state (std::move (sharedState)),
           tempWav (std::move (tempWavFile)),
-          tempReport (std::move (tempReportFile))
+          tempReport (std::move (tempReportFile)),
+          tempMp3 (std::move (tempMp3File))
     {
         if (workerBody != nullptr && state != nullptr)
             worker = std::thread (std::move (workerBody));
@@ -322,6 +335,14 @@ namespace rrs
 
         if (tempReport != nullptr && tempReport->existsAsFile())
             tempReport->deleteFile();
+
+        if (tempMp3 != nullptr && tempMp3->existsAsFile())
+            tempMp3->deleteFile();
+    }
+
+    bool WavExport::Handle::isEncodingMp3() const noexcept
+    {
+        return state != nullptr && state->encodingMp3.load (std::memory_order_acquire);
     }
 
     float WavExport::Handle::getProgress() const
@@ -378,9 +399,18 @@ namespace rrs
         return wavFile.getSiblingFile (wavFile.getFileNameWithoutExtension() + ".report.json");
     }
 
+    juce::File WavExport::mp3FileFor (const juce::File& wavFile)
+    {
+        if (wavFile.hasFileExtension ("mp3"))
+            return wavFile.getSiblingFile (wavFile.getFileName() + ".mp3");
+
+        return wavFile.withFileExtension (".mp3");
+    }
+
     std::shared_ptr<WavExport::Handle>
         WavExport::start (te::Edit& edit, const juce::File& destination, CompletionCallback callback,
-                          bool suppressMetronome, RenderRange range, Mastering mastering)
+                          bool suppressMetronome, RenderRange range, Mastering mastering,
+                          Mp3ExportOptions mp3Options)
     {
         // Shared control block + liveness token. The returned Handle owns it;
         // DESTROYING the handle clears the token, so a queued metronome restore
@@ -427,8 +457,12 @@ namespace rrs
         const juce::File reportFile = reportFileFor (destination);
         auto tempReportFile = std::make_shared<juce::File> (
             render_report::tempSiblingFor (reportFile));
+        const juce::File mp3File = mp3FileFor (destination);
+        auto tempMp3File = std::make_shared<juce::File> (
+            render_report::tempSiblingFor (mp3File));
 
-        const auto fail = [callback, destination, restoreMetronome, state, tempFile, tempReportFile]
+        const auto fail = [callback, destination, restoreMetronome, state, tempFile, tempReportFile,
+                           tempMp3File]
                           (const juce::String& message)
         {
             if (tempFile->existsAsFile())
@@ -436,6 +470,9 @@ namespace rrs
 
             if (tempReportFile->existsAsFile())
                 tempReportFile->deleteFile();
+
+            if (tempMp3File->existsAsFile())
+                tempMp3File->deleteFile();
 
             state->stage.store (RenderStage::failed);
 
@@ -450,7 +487,7 @@ namespace rrs
             // Still hand back a Handle so the caller can invalidate the queued
             // restore by destroying/cancelling it during teardown.
             return std::shared_ptr<Handle> (new Handle (nullptr, state, tempFile,
-                                                        tempReportFile, nullptr));
+                                                        tempReportFile, tempMp3File, nullptr));
         };
 
         // P4-2 / FR-MST-3: resolve the selected-track render scope BEFORE any
@@ -604,12 +641,15 @@ namespace rrs
 
         const auto destinationCopy = destination;
         const auto reportFileCopy = reportFile;
+        const auto mp3FileCopy = mp3File;
 
-        // Background worker: measures the temp WAV off the message thread, builds
-        // and writes the report atomically, then installs the WAV and the report
-        // with atomic renames. The completion is delivered via callAsync.
-        auto workerBody = [state, destinationCopy, reportFileCopy, tempFile, tempReportFile,
-                           range, mastering, masterChain, callback, restoreMetronome]()
+        // Background worker: measures the temp WAV off the message thread, encodes
+        // the MP3 companion from the SAME mastered temp WAV, builds and writes the
+        // report atomically, then installs the WAV + report (+ MP3) transactionally.
+        // The completion is delivered via callAsync.
+        auto workerBody = [state, destinationCopy, reportFileCopy, mp3FileCopy, tempFile,
+                           tempReportFile, tempMp3File, range, mastering, mp3Options,
+                           masterChain, callback, restoreMetronome]()
         {
             const auto finishOnMessageThread = [destinationCopy, callback, restoreMetronome]
                                                (bool success, const juce::String& message)
@@ -627,13 +667,16 @@ namespace rrs
                     });
             };
 
-            auto deleteTempsNow = [&tempFile, &tempReportFile]
+            auto deleteTempsNow = [&tempFile, &tempReportFile, &tempMp3File]
             {
                 if (tempFile->existsAsFile())
                     tempFile->deleteFile();
 
                 if (tempReportFile->existsAsFile())
                     tempReportFile->deleteFile();
+
+                if (tempMp3File->existsAsFile())
+                    tempMp3File->deleteFile();
             };
 
             // Wait for the engine render to finish (the renderer ALWAYS invokes its
@@ -700,7 +743,7 @@ namespace rrs
            #endif
             {
                 const auto outcome = measureFileControlled (
-                    *tempFile,
+                    *tempFile, false,
                     [state] (float progress)
                     {
                         state->reportProgress.store (juce::jlimit (0.0f, 1.0f, progress));
@@ -727,6 +770,73 @@ namespace rrs
                 deleteTempsNow();
                 finishOnMessageThread (false, "Cancelled");
                 return;
+            }
+
+            // MP3 companion: encoded from the SAME mastered temp WAV, after the WAV
+            // measurement and BEFORE the report/install. A codec/verify failure
+            // installs NOTHING (the WAV/report stay as they were).
+            render_report::Mp3ReportFields mp3Report;
+
+            if (mp3Options.enabled)
+            {
+                state->encodingMp3.store (true, std::memory_order_release);
+
+                Mp3ExportResult mp3Result;
+                juce::String mp3Error;
+
+                if (! encodeFromWav (*tempFile, *tempMp3File, mp3Options.tags, mp3Result,
+                                     mp3Error))
+                {
+                    state->encodingMp3.store (false, std::memory_order_release);
+                    state->stage.store (RenderStage::failed);
+                    deleteTempsNow();
+                    finishOnMessageThread (false,
+                                           "MP3 export failed: "
+                                               + (mp3Error.isNotEmpty()
+                                                      ? mp3Error
+                                                      : juce::String ("unknown error")));
+                    return;
+                }
+
+                state->encodingMp3.store (false, std::memory_order_release);
+
+                if (state->cancelRequested.load (std::memory_order_acquire))
+                {
+                    state->stage.store (RenderStage::cancelled);
+                    deleteTempsNow();
+                    finishOnMessageThread (false, "Cancelled");
+                    return;
+                }
+
+                mp3Report.present = true;
+                mp3Report.file = mp3FileCopy.getFullPathName();
+                mp3Report.bitrateKbps = mp3Result.bitrateKbps;
+                mp3Report.cbr = mp3Result.cbr;
+                mp3Report.sampleRate = mp3Result.sampleRate;
+                mp3Report.channels = mp3Result.channels;
+                mp3Report.tagVersion = mp3Result.tagVersion;
+                mp3Report.sizeBytes = mp3Result.sizeBytes;
+                mp3Report.durationSeconds = mp3Result.durationSeconds;
+                mp3Report.measuredValid = mp3Result.measuredValid;
+                mp3Report.integratedLufs = mp3Result.integratedLufs;
+                mp3Report.truePeakDb = mp3Result.truePeakDb;
+                mp3Report.samplePeakDb = mp3Result.samplePeakDb;
+                mp3Report.measureError = mp3Result.measureError;
+
+                // WAV is the canon: a lossy-codec true-peak overshoot is a WARNING,
+                // never an error, and is reported relative to the render ceiling.
+                const double ceiling = (double) mastering.truePeakCeilingDb;
+                const double over = (double) mp3Result.truePeakDb - ceiling;
+
+                if (std::isfinite (over) && over > 0.0)
+                {
+                    mp3Report.truePeakOverCeilingDb = over;
+                    mp3Report.warning =
+                        "MP3 true peak " + juce::String (mp3Result.truePeakDb, 2)
+                        + " dBTP exceeds the " + juce::String (ceiling, 2)
+                        + " dBTP ceiling by " + juce::String (over, 2)
+                        + " dB; the WAV is the reference.";
+                }
             }
 
             // FR-MST-6 report (built and written off the message thread). A failed
@@ -778,6 +888,7 @@ namespace rrs
                 fields.abReport = range.abReport.toReportVar();
             fields.studioVersion = RAW_RADIO_STUDIO_VERSION;
             fields.utcDate = render_report::currentUtcDate();
+            fields.mp3 = mp3Report;
 
             const auto reportText =
                 juce::JSON::toString (render_report::buildRenderReport (fields), true);
@@ -802,13 +913,19 @@ namespace rrs
                 return;
             }
 
-            // Install the WAV + report as ONE transaction: both old files are
-            // backed up first, then installed; if the report install fails after
-            // the WAV install, BOTH are rolled back (old destination/report restored,
-            // new WAV removed) — never a new WAV paired with a stale report.
-            if (! render_report::installPairAtomically (*tempFile, destinationCopy,
-                                                        *tempReportFile, reportFileCopy,
-                                                        ioError))
+            // Install the WAV + report (+ MP3) as ONE transaction: every old file
+            // is backed up first, then installed; any failure rolls ALL of them
+            // back (old files restored, newly installed files removed) — never a
+            // new WAV paired with a stale report or an orphan MP3.
+            std::vector<render_report::InstallEntry> installEntries {
+                { *tempFile, destinationCopy },
+                { *tempReportFile, reportFileCopy },
+            };
+
+            if (mp3Report.present)
+                installEntries.push_back ({ *tempMp3File, mp3FileCopy });
+
+            if (! render_report::installFilesAtomically (installEntries, ioError))
             {
                 state->stage.store (RenderStage::failed);
                 deleteTempsNow();
@@ -836,6 +953,7 @@ namespace rrs
         };
 
         return std::shared_ptr<Handle> (
-            new Handle (rendererHandle, state, tempFile, tempReportFile, std::move (workerBody)));
+            new Handle (rendererHandle, state, tempFile, tempReportFile, tempMp3File,
+                        std::move (workerBody)));
     }
 }
