@@ -11,6 +11,9 @@ delivered in code**; автоматизация P2-1/P2-2 доставлена; 
 
 ## 0. Снимок 2026-12-27 (новый) — 0.1.7 (`bdafaf5`, тег `v0.1.7-alpha`) собрана, dmg/AppImage выпущены, 0.1.7 установлена; приёмка MP3 — владельцу
 
+> **Knowledge hub (EN):** [`AUDIO_PLAYBOOK.md`](AUDIO_PLAYBOOK.md) (sound: workflows, chains, XR18, pitfalls) · [`DEV_PLAYBOOK.md`](DEV_PLAYBOOK.md) (build/tests/process/repo gotchas) · [`SOURCES.md`](SOURCES.md) (external sources/research) · [`presets/`](presets/README.md) (machine-readable presets) · `scripts/ops-audio/` (pipeline scripts) · skills `audio-playbook`/`studio-dev` (`docs/skills/` + `.opencode/skills/`).
+> **Next session:** read `AUDIO_PLAYBOOK.md` + `DEV_PLAYBOOK.md` + this §0 first (token economy; playbooks are EN).
+
 | Что | Значение |
 |---|---|
 | Ветка / HEAD | **`main` HEAD `bdafaf5`** — `chore(release): bump version to 0.1.7 and add changelog entry` (тег `v0.1.7-alpha` запушен; CMake VERSION 0.1.7); содержит merge `fe4632f` (`merge: MP3 export in the studio — LAME 3.100 (LGPL, shared lib), ID3v2.3, verified 320 kbps companion for mix renders`; ветка `feat/mp3-export` от `a9415cd`: `25f56aa` (build: vendor LAME + лицензии + упаковка + REBUILD guide) + `f13d01a` (feat: ID3v2.3, `LameEncoder`, `Mp3Export`, `ExportSettings`) + `ac9902d` (feat: `RegionExport`/CLI/GUI) + `ef4bff4` (review fix); **90 файлов, +33122/−118**); далее docs-коммит установки 0.1.7 (локально, не запушен) |

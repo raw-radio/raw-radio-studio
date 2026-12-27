@@ -545,6 +545,7 @@ warm-ccache run (`49495080809`) took macOS **1m47s**, Linux **5m17s**, ASan **5m
 - **[`docs/RECORDING_SOAK.md`](docs/RECORDING_SOAK.md)** — the two soak protocols
   (2 h × 18 ch, 3 h × 32 ch), what to measure, the `kill -9` and RF64 drills, and
   the gate sign-off table.
+- Agent/knowledge playbooks: docs/AUDIO_PLAYBOOK.md, docs/DEV_PLAYBOOK.md, docs/SOURCES.md (EN)
 - [`docs/README.md`](docs/README.md) — documentation index.
 
 ## Contributing

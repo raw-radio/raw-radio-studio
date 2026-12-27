@@ -34,6 +34,12 @@ licensing/corresponding-source section).
 - [`MANUAL_TEST_MP3.md`](MANUAL_TEST_MP3.md) — manual acceptance checklist for the MP3
   export (settings dialog, GUI/CLI renders, tags, duration, true-peak warning, library in
   the artifacts).
+- [`AUDIO_PLAYBOOK.md`](AUDIO_PLAYBOOK.md) — audio processing playbook (EN): workflows, chains, XR18, pitfalls, verified numbers.
+- [`DEV_PLAYBOOK.md`](DEV_PLAYBOOK.md) — repo work playbook (EN): build/tests/process/repo gotchas.
+- [`SOURCES.md`](SOURCES.md) — registry of external sources and research behind audio decisions (EN).
+- [`presets/`](presets/README.md) — machine-readable presets (concert mix, rap vocal, XR18 chains).
+- [`../scripts/ops-audio/`](../scripts/ops-audio/README.md) — audio-pipeline ops scripts (analysis, recipes, measurement, release).
+- [`skills/`](skills/) — agent skills `audio-playbook` and `studio-dev` (mirrored in `.opencode/skills/`).
 - [`../CONTRIBUTING.md`](../CONTRIBUTING.md) — DCO sign-off and PR flow.
 - [`DEVELOPMENT.md`](DEVELOPMENT.md) — the gate order for any change package (local
   Release + ASan `ctest` → CI → **mandatory code review `approve`** → owner
