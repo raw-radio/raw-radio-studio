@@ -11,6 +11,109 @@ reconstructed from the corresponding GitHub Releases; the product roadmap and
 the "what is delivered / still open" status live in
 [`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md) and the `docs/EPIC*_GAPS.md` files.
 
+## [0.1.7-alpha] - 2026-12-27
+
+Eighth alpha — **MP3 export in the studio**: every mix render (whole session or region) now writes
+a verified **320 kbps CBR MP3 with ID3v2.3** tags next to the 24-bit WAV (on by default, opt-out).
+`docs/STUDIO_SPEC.md` is **1.46.0** (NG11 rewritten, FR-MM-13/FR-MST-7 revised, new FR-MST-8,
+NFR-L-6, D35, ADR 0007); live status stays in `docs/EPIC9_GAPS.md` §5.4z13.
+
+### Added
+
+- **MP3 companion of mix renders (`fe4632f`, FR-MST-8, D35, ADR 0007)** — merge `fe4632f`
+  (`feat/mp3-export` from `a9415cd`: `25f56aa` build/vendor + `f13d01a` ID3v2.3/LAME/export +
+  `ac9902d` region/CLI/GUI + `ef4bff4` review fix; 90 files, +33122/−118):
+  - **320 kbps CBR** joint stereo (mono source → mono), quality 2, no Xing/Info header, LAME
+    auto-ID3 off; encoded from the **mastered** temp WAV (master chain + R6 `normaliseByLUFS` /
+    `limitTruePeak`; the monitor limiter is not in the render); sample rate follows the WAV at
+    32/44.1/48 kHz, >48 kHz is resampled to 48 kHz, <32 kHz refused;
+  - **ID3v2.3** writer/reader of our own (`Id3Tags`): `TIT2, TPE1, TPE2, TALB, TRCK, TYER, TCON,
+    COMM`; Latin-1 (enc 0) for ASCII, UTF-16LE+BOM (enc 1) otherwise; tag header synchsafe,
+    **frame sizes plain uint32 BE (v2.3)**; empty fields skipped, no padding/`TSSE`/time;
+    validation (≤255 chars, no control chars, 4-digit year, track ≤ total); deterministic;
+  - **fail-closed verification**: decode with `juce::MP3AudioFormat`, every frame must be
+    MPEG-1 Layer III CBR 320 at the same rate, duration inside `[WAV, WAV + 2 frames]` + LAME
+    formula (576 + padding), tag round-trip; any failure → the MP3 is not installed;
+  - **default ON** — per-session `rrsExportSettings` `{mp3Enabled, tags{…}}` in `.tracktionedit`
+    (missing property → on); one undo `Export settings` + save; tags validated only when enabled;
+  - **`Export settings…` dialog** (Markup menu, 440×384): toggle `Also write MP3 (320 kbps) with
+    mix exports` (default ON) + Title, Artist, Album artist, Album, Genre, Year, Comment; Reset /
+    Cancel / OK; disabled while busy or without an Edit;
+  - **CLI** `--mp3` / `--no-mp3` / `--mp3-tags <json>` (needs `--export-session` or
+    `--export-regions`; `title` refused with `--export-regions`; not combinable with `--verify`;
+    bad JSON/year → exit 2 before render; `--mp3` + `--no-mp3` → exit 2); precedence
+    **CLI > session > default(true)**;
+  - **render report**: optional `mp3 {file, bitrateKbps:320, cbr:true, sampleRate, channels,
+    tagVersion:"ID3v2.3", sizeBytes, durationSeconds, measured{valid, integratedLufs,
+    truePeakDb, samplePeakDb, error}, truePeakOverCeilingDb, warning?}`; a WAV-only report has
+    no `mp3` key and stays byte-compatible; atomic WAV+report+MP3 install with rollback; cancel
+    cleans temp files; names `<name>.wav` + `<name>.mp3`, regions `<NN>_<label>.wav/.mp3`
+    (single GUI region №2+ → `TRCK N/N`);
+  - **true-peak warning** (not an error): when the ceiling is active (`normaliseByLUFS &&
+    limitTruePeak`) and the MP3 true peak exceeds it, the report carries
+    `truePeakOverCeilingDb` + `warning` — the WAV stays the reference;
+  - **stems, multitrack, `--selftest-midi` and the A/B measurement stay WAV only**;
+  - tests: unit (`Id3Tags` golden plain-size payloads, round-trip, validation,
+    `evaluateMp3TruePeak`, `ExportSettings`, `ExportCli`, `Mp3Export` 44.1/96/22050 kHz,
+    decode/CBR/duration/mono/broken) + integration (WAV+MP3 mastered source, WAV-only report,
+    rollback, cancel, collisions, single region №2 `TRCK 2/2`, batch default, `--no-mp3`,
+    `--mp3-tags`, exit 2/`--verify`, GUI dialog/menu/broken tags).
+
+### Changed
+
+- **NG11 rewritten** (`STUDIO_SPEC.md` 1.46.0): no distribution / upload / checksums / packaging
+  in-app; WAV is the canon, a mix render may write a 320 kbps MP3 + ID3v2.3 companion; stems and
+  multitrack WAV only.
+- **FR-MM-13 / FR-MST-7 revised**, **FR-MST-8** added (contract of the MP3 companion),
+  **NFR-L-6** added (LGPL only as a separate shared library + relink guide + texts),
+  **D28 revised by D35** (ADR 0007 Accepted).
+- GUI `Export mix` / `Export WAV` / `Export region` write WAV + report + MP3 per the session
+  setting; new status `Encoding MP3...`; invalid saved tags skip the MP3 with a status warning
+  `MP3 skipped: invalid export tags: ...` (never a silent drop).
+- `PLUGIN_SET.md` §6: MP3 320 + ID3 is now in the studio; the external `cm`/ffmpeg path stays
+  for packaging, checksums and distribution.
+
+### Fixed
+
+- Review fixes (`ef4bff4`): ID3v2.3 frame sizes use **plain uint32 BE** (not synchsafe, which
+  was the v2.3 bug caught in round 1); a single GUI region export for region №2+ now sets
+  `TRCK N/N` from all regions (was `1/1`); `--mp3-tags title` with `--export-regions` is refused
+  (exit 2) instead of being ignored.
+
+### Licensing
+
+- **LAME 3.100 vendored** (`third_party/lame/`, encoder only: `libmp3lame/`, `include/lame.h`,
+  portable `config.h`; `mpglib/` (GPL), `frontend/`, `i386/`, `vector/*.c` excluded;
+  `HAVE_MPGLIB` undefined — no `mpg123_*` symbols). Built as a **separate shared library**
+  `raw_radio_lame` (SONAME 0): macOS `@rpath/libmp3lame.0.dylib` in
+  `.app/Contents/Frameworks` (`LC_RPATH @executable_path/../Frameworks`), `.deb`
+  `/usr/lib/raw-radio-studio/libmp3lame.so.0`, AppImage `usr/lib/`; dynamically linked only,
+  bundle guard `scripts/check-lame-bundle.sh` wired into make-dmg/deb/appimage.
+- Licence texts `LICENSES/LAME-LGPL-2.0.txt` (LGPL-2.0-or-later), `LICENSES/LGPL-2.1.txt`
+  (`libmp3lame/gain_analysis.c/.h` — LGPL-2.1-or-later), `LICENSES/LAME-LICENSE-NOTE.txt`,
+  `LICENSES/README.md`; `NOTICE` block; `DEPENDENCIES.md` (vendored 3.100, sha256, composition);
+  relink/replace guide `docs/REBUILD_WITH_LAME.md`; About (EN/RU) shows
+  `LAME 3.100 (LGPL-2.0-or-later, https://lame.sourceforge.io/)`. Lawyer verdict GO with
+  conditions — all closed.
+
+### Notes
+
+- Review `code-reviewer`: round 1 `changes requested` (B1 synchsafe frame size instead of plain
+  v2.3; B2 GUI single region №2+ `trackTotal`; M1 `--mp3-tags title` with `--export-regions`;
+  minors) → `ef4bff4` → delta **`approve`** (residual minors: USAGE/CHANGELOG — docs commit;
+  AppImage rebuild before release). Gates: Mac fast-set 3/3 (build 1120 s), dmg smoke OK;
+  `python3 tools/check_ui_ascii.py src --i18n` OK; `add_test=12`; Linux 105 Release full `ctest`
+  **12/12** (529.46 s), unit **322 / 280 794**, integration **500**; ASan full `ctest` **12/12**
+  (637.80 s, 0 ASan/LSan), targeted 6/6+6/6; deb+guard OK; AppImage smoke predates guard wiring
+  (rebuild before release); mutagen 1.46.0 on 105 confirmed the ID3 tags (lengths 64/130,
+  `TRCK 1/1`).
+- Known limitations: MP3 duration = WAV + 1..2 MPEG frames (LAME encoder delay 576 + POSTDELAY
+  padding, ≈24..48 ms at 48 kHz); a true-peak warning is not repaired (WAV is the reference);
+  stems/multitrack stay WAV only; checksums/packaging/distribution stay outside the studio
+  (NG11); closed-free distribution is not part of this release; installed 0.1.6 does not
+  contain MP3 export — a 0.1.7 build/reinstall is required; manual acceptance —
+  `docs/MANUAL_TEST_MP3.md` (owner-pending).
+
 ## [0.1.6-alpha] - 2026-12-27
 
 Seventh alpha — fixes the automation-lane UX bugs reported on 0.1.5 (`c0e30bd`) and lets a
@@ -485,7 +588,8 @@ for macOS 12+ and Ubuntu 24.04+, built on Tracktion Engine + JUCE (C++20).
 - **Build/CI** (Epic 0): C++20 + pinned JUCE/Tracktion submodules; macOS +
   Ubuntu CI producing unsigned `.dmg` / `.deb` / `AppImage`.
 
-[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.6-alpha...HEAD
+[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.7-alpha...HEAD
+[0.1.7-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.6-alpha...v0.1.7-alpha
 [0.1.6-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.5-alpha...v0.1.6-alpha
 [0.1.5-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.4-alpha...v0.1.5-alpha
 [0.1.4-alpha]: https://github.com/raw-radio/raw-radio-studio/releases/tag/v0.1.4-alpha

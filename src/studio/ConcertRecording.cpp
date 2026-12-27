@@ -27,7 +27,7 @@
 #endif
 
 #ifndef RAW_RADIO_STUDIO_VERSION
- #define RAW_RADIO_STUDIO_VERSION "0.1.6-dev"
+ #define RAW_RADIO_STUDIO_VERSION "0.1.7-dev"
 #endif
 
 namespace rrs
