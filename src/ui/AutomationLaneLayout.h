@@ -989,6 +989,117 @@ namespace rrs::autolane
                                    p1.curve);
     }
 
+    //--------------------------------------------------------------------------
+    // Two Bezier handles ("whiskers") per SELECTED point in the TE model.
+    //
+    // Tracktion's `AutomationCurve` stores ONE scalar `curve` per point describing
+    // the segment to the NEXT point (`i -> i+1`). A selected point therefore owns:
+    //   * an out-handle (if `i+1 < size`) that edits `points[i].curve`
+    //     (the segment to the right), and
+    //   * an in-handle (if `i > 0`) that edits `points[i-1].curve`
+    //     (the segment to the left).
+    // Both are the same engine shape handle of their segment (`shapeHandleAxis`
+    // with the segment's left point), so dragging either end changes the one scalar
+    // of that segment and the drawn diamond reflects it. Edge points have only the
+    // handle of the segment they actually touch; a single point has none.
+    enum class ShapeHandleSide
+    {
+        incoming,
+        outgoing
+    };
+
+    inline const char* shapeHandleSideName (ShapeHandleSide side) noexcept
+    {
+        return side == ShapeHandleSide::incoming ? "in" : "out";
+    }
+
+    struct ShapeHandleReference
+    {
+        int selectedPointIndex = -1;   ///< selected point the handle is drawn for
+        int curvePointIndex = -1;      ///< point whose `curve` the handle edits
+        ShapeHandleSide side = ShapeHandleSide::outgoing;
+    };
+
+    /** Curve-owner point index for the selected point's `side` handle, or -1 when
+        that handle does not exist (first point has no in-handle, last has no
+        out-handle, out-of-range index/none points -> -1). */
+    inline int shapeHandleCurvePointIndex (int selectedPointIndex, int pointCount,
+                                           ShapeHandleSide side) noexcept
+    {
+        if (selectedPointIndex < 0 || selectedPointIndex >= pointCount)
+            return -1;
+
+        if (side == ShapeHandleSide::incoming)
+            return selectedPointIndex > 0 ? selectedPointIndex - 1 : -1;
+
+        return selectedPointIndex + 1 < pointCount ? selectedPointIndex : -1;
+    }
+
+    /** All handles visible for the selected point (incoming first, then outgoing). */
+    inline std::vector<ShapeHandleReference> shapeHandleReferences (int selectedPointIndex,
+                                                                    int pointCount)
+    {
+        std::vector<ShapeHandleReference> out;
+
+        for (const auto side : { ShapeHandleSide::incoming, ShapeHandleSide::outgoing })
+        {
+            const auto curveIndex = shapeHandleCurvePointIndex (selectedPointIndex, pointCount,
+                                                                side);
+
+            if (curveIndex >= 0)
+                out.push_back ({ selectedPointIndex, curveIndex, side });
+        }
+
+        return out;
+    }
+
+    inline std::vector<ShapeHandleReference> shapeHandleReferences (
+        const std::vector<automation::Point>& points, int selectedPointIndex)
+    {
+        return shapeHandleReferences (selectedPointIndex, (int) points.size());
+    }
+
+    /** Engine handle position for the selected point's incoming segment (edits
+        `selected-1.curve`); invalid at the first point / empty / single curve. */
+    inline autocurve::HandlePosition incomingShapeHandleAxis (
+        const std::vector<automation::Point>& points, ValueAxis axis,
+        int selectedIndex) noexcept
+    {
+        return shapeHandleAxis (
+            points, axis,
+            shapeHandleCurvePointIndex (selectedIndex, (int) points.size(),
+                                        ShapeHandleSide::incoming));
+    }
+
+    /** Engine handle position for the selected point's outgoing segment (edits
+        `selected.curve`); invalid at the last point. */
+    inline autocurve::HandlePosition outgoingShapeHandleAxis (
+        const std::vector<automation::Point>& points, ValueAxis axis,
+        int selectedIndex) noexcept
+    {
+        return shapeHandleAxis (
+            points, axis,
+            shapeHandleCurvePointIndex (selectedIndex, (int) points.size(),
+                                        ShapeHandleSide::outgoing));
+    }
+
+    inline autocurve::HandlePosition shapeHandleForSelectionAxis (
+        const std::vector<automation::Point>& points, ValueAxis axis, int selectedIndex,
+        ShapeHandleSide side) noexcept
+    {
+        return side == ShapeHandleSide::incoming
+                   ? incomingShapeHandleAxis (points, axis, selectedIndex)
+                   : outgoingShapeHandleAxis (points, axis, selectedIndex);
+    }
+
+    inline autocurve::HandlePosition shapeHandleForSelectionAxis (
+        const std::vector<automation::Point>& points, automation::Parameter parameter,
+        int selectedIndex, ShapeHandleSide side) noexcept
+    {
+        return shapeHandleForSelectionAxis (points, axisForParameter (parameter),
+                                            selectedIndex, side);
+    }
+
     //==========================================================================
     // Point / shape-handle hit zones (screen pixels, independent of zoom)
 
@@ -1078,6 +1189,87 @@ namespace rrs::autolane
                                  trackLaneArea, curveBand);
     }
 
+    inline juce::Point<float> shapeHandlePixelForSelection (
+        const std::vector<automation::Point>& points, ValueAxis axis, int selectedIndex,
+        ShapeHandleSide side, timeline_view::Window window,
+        juce::Rectangle<int> trackLaneArea, juce::Rectangle<int> curveBand) noexcept
+    {
+        const auto handle = shapeHandleForSelectionAxis (points, axis, selectedIndex, side);
+
+        if (! handle.valid)
+            return {};
+
+        return { (float) autolane::xForTime (handle.timeSeconds, window, trackLaneArea),
+                 yForValue (axis, handle.value, curveBand) };
+    }
+
+    inline juce::Point<float> shapeHandlePixelForSelection (
+        const std::vector<automation::Point>& points, automation::Parameter parameter,
+        int selectedIndex, ShapeHandleSide side, timeline_view::Window window,
+        juce::Rectangle<int> trackLaneArea, juce::Rectangle<int> curveBand) noexcept
+    {
+        return shapeHandlePixelForSelection (points, axisForParameter (parameter),
+                                             selectedIndex, side, window, trackLaneArea,
+                                             curveBand);
+    }
+
+    struct ShapeHandleHitInfo
+    {
+        bool hit = false;
+        int selectedPointIndex = -1;   ///< selected point the handle belongs to
+        int curvePointIndex = -1;      ///< point whose `curve` a drag edits (segment start)
+        ShapeHandleSide side = ShapeHandleSide::outgoing;
+        float distanceSq = 0.0f;
+    };
+
+    /** Nearest of the selected point's in/out handles within `hitRadius` screen px.
+        In-handle edits the previous point's curve (segment i-1 -> i), out-handle
+        edits the selected point's curve (segment i -> i+1). */
+    inline ShapeHandleHitInfo shapeHandleHitInfoAxis (
+        const std::vector<automation::Point>& points, ValueAxis axis, int selectedIndex,
+        juce::Point<int> mouse, timeline_view::Window window,
+        juce::Rectangle<int> trackLaneArea, juce::Rectangle<int> curveBand,
+        float hitRadius = (float) shapeHandleHitRadius) noexcept
+    {
+        ShapeHandleHitInfo best;
+        const auto radiusSq = hitRadius * hitRadius;
+
+        for (const auto side : { ShapeHandleSide::incoming, ShapeHandleSide::outgoing })
+        {
+            const auto curveIndex = shapeHandleCurvePointIndex (
+                selectedIndex, (int) points.size(), side);
+
+            if (curveIndex < 0)
+                continue;
+
+            const auto handle = shapeHandleAxis (points, axis, curveIndex);
+
+            if (! handle.valid)
+                continue;
+
+            const auto x = (float) autolane::xForTime (handle.timeSeconds, window,
+                                                      trackLaneArea);
+            const auto y = yForValue (axis, handle.value, curveBand);
+            const auto dx = x - (float) mouse.x;
+            const auto dy = y - (float) mouse.y;
+            const auto distSq = dx * dx + dy * dy;
+
+            if (distSq > radiusSq)
+                continue;
+
+            if (! best.hit || distSq < best.distanceSq)
+            {
+                best.hit = true;
+                best.selectedPointIndex = selectedIndex;
+                best.curvePointIndex = curveIndex;
+                best.side = side;
+                best.distanceSq = distSq;
+            }
+        }
+
+        return best;
+    }
+
     inline bool shapeHandleHitAxis (const std::vector<automation::Point>& points, ValueAxis axis,
                                     int selectedIndex, juce::Point<int> mouse,
                                     timeline_view::Window window,
@@ -1085,30 +1277,23 @@ namespace rrs::autolane
                                     juce::Rectangle<int> curveBand,
                                     float hitRadius = (float) shapeHandleHitRadius) noexcept
     {
-        if (selectedIndex < 0 || selectedIndex + 1 >= (int) points.size())
-            return false;
-
-        const auto handle = shapeHandleAxis (points, axis, selectedIndex);
-
-        if (! handle.valid)
-            return false;
-
-        const auto x = (float) autolane::xForTime (handle.timeSeconds, window, trackLaneArea);
-        const auto y = yForValue (axis, handle.value, curveBand);
-        const auto dx = x - (float) mouse.x;
-        const auto dy = y - (float) mouse.y;
-        return dx * dx + dy * dy <= hitRadius * hitRadius;
+        return shapeHandleHitInfoAxis (points, axis, selectedIndex, mouse, window,
+                                       trackLaneArea, curveBand, hitRadius)
+            .hit;
     }
 
     /** P2-1d fix: one curve-band hit-test with the documented priority
         (point -> Bézier handle -> empty band), shared by hover, mouse-down and
-        double-click so they can never disagree. The handle belongs to the
+        double-click so they can never disagree. The handles belong to the
         `selectedPointIndex` that is effective at the START of the gesture (a
-        mouse-down must not clear the selection before testing the handle). */
+        mouse-down must not clear the selection before testing the handle). Both
+        the selected point's in and out handles are tested. */
     struct CurveBandHit
     {
-        int pointIndex = -1;     ///< point under the mouse (priority 1)
-        int shapeHandle = -1;    ///< selected point whose handle was hit (priority 2)
+        int pointIndex = -1;       ///< point under the mouse (priority 1)
+        int shapeHandle = -1;      ///< point whose `curve` the hit handle edits (priority 2)
+        int shapeSelectedPoint = -1;   ///< selected point whose in/out handle was hit
+        ShapeHandleSide shapeSide = ShapeHandleSide::outgoing;
     };
 
     inline CurveBandHit hitTestCurveBand (
@@ -1125,10 +1310,16 @@ namespace rrs::autolane
         if (hit.pointIndex >= 0)
             return hit;
 
-        if (selectedPointIndex >= 0
-            && shapeHandleHitAxis (points, axis, selectedPointIndex, mouse, window,
-                                   trackLaneArea, curveBand, handleRadius))
-            hit.shapeHandle = selectedPointIndex;
+        const auto info = shapeHandleHitInfoAxis (points, axis, selectedPointIndex, mouse,
+                                                  window, trackLaneArea, curveBand,
+                                                  handleRadius);
+
+        if (info.hit)
+        {
+            hit.shapeHandle = info.curvePointIndex;
+            hit.shapeSelectedPoint = info.selectedPointIndex;
+            hit.shapeSide = info.side;
+        }
 
         return hit;
     }
@@ -1147,7 +1338,9 @@ namespace rrs::autolane
     struct CurveBandMouseDownDecision
     {
         CurveBandMouseDownAction action = CurveBandMouseDownAction::clearSelection;
-        int pointIndex = -1;   ///< dragged point (dragPoint) or selected handle owner (dragHandle)
+        int pointIndex = -1;   ///< dragged point (dragPoint) or handle's curve owner (dragHandle)
+        int selectedPointIndex = -1;   ///< selected point owning the dragged handle
+        ShapeHandleSide handleSide = ShapeHandleSide::outgoing;
     };
 
     inline CurveBandMouseDownDecision decideCurveBandMouseDown (
@@ -1162,16 +1355,28 @@ namespace rrs::autolane
                                            handleRadius);
 
         if (hit.pointIndex >= 0)
-            return { CurveBandMouseDownAction::dragPoint, hit.pointIndex };
+        {
+            CurveBandMouseDownDecision decision;
+            decision.action = CurveBandMouseDownAction::dragPoint;
+            decision.pointIndex = hit.pointIndex;
+            return decision;
+        }
 
         if (hit.shapeHandle >= 0)
-            return { CurveBandMouseDownAction::dragHandle, hit.shapeHandle };
+        {
+            CurveBandMouseDownDecision decision;
+            decision.action = CurveBandMouseDownAction::dragHandle;
+            decision.pointIndex = hit.shapeHandle;
+            decision.selectedPointIndex = hit.shapeSelectedPoint;
+            decision.handleSide = hit.shapeSide;
+            return decision;
+        }
 
         return {};
     }
 
-    /** True when `mouse` is within `hitRadius` screen px of the selected point's
-        Bézier handle (only a selected point with a right neighbour has one). */
+    /** True when `mouse` is within `hitRadius` screen px of either of the selected
+        point's Bézier handles (incoming / outgoing segment). */
     inline bool shapeHandleHit (const std::vector<automation::Point>& points,
                                 automation::Parameter parameter, int selectedIndex,
                                 juce::Point<int> mouse, timeline_view::Window window,

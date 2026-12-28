@@ -962,6 +962,8 @@ namespace rrs
         double automationDragStartTime = 0.0;
         float automationDragStartValue = 0.0f;
         float automationDragStartCurve = 0.0f;
+        autolane::ShapeHandleSide automationDragHandleSide =
+            autolane::ShapeHandleSide::outgoing;
         double automationDragPreviewTime = 0.0;
         float automationDragPreviewValue = 0.0f;
         float automationDragPreviewCurve = 0.0f;
@@ -973,7 +975,9 @@ namespace rrs
         bool automationHoverMaster = false;
         autolane::HeaderPart automationHoverHeader = autolane::HeaderPart::none;
         int automationHoverPoint = -1;
-        bool automationHoverShape = false;
+        int automationHoverShapeCurvePoint = -1;
+        autolane::ShapeHandleSide automationHoverShapeSide =
+            autolane::ShapeHandleSide::outgoing;
         /** P2-1d UX fix: cached value/time readout under the cursor in the curve
             band (formatted on the message thread, painted as cached text). */
         bool automationHoverReadout = false;
