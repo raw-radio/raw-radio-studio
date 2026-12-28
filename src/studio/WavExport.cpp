@@ -19,7 +19,7 @@
 #include "UnicodeNfc.h"
 
 #ifndef RAW_RADIO_STUDIO_VERSION
- #define RAW_RADIO_STUDIO_VERSION "0.1.7-dev"
+ #define RAW_RADIO_STUDIO_VERSION "0.1.8-dev"
 #endif
 
 namespace rrs
