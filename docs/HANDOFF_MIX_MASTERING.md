@@ -1,5 +1,19 @@
 # HANDOFF — эпик 9: разметка концерта → сведение и мастеринг
 
+> **Снимок на 2026-12-28 (новый): automation lane Bézier handles fix (0.1.8, merge
+> `3b8f2a5`) доставлен в `main`; 0.1.8 установлена — awaiting owner acceptance.**
+> `main` HEAD **`3b8f2a5`** (`merge: automation lane Bezier handles — incoming + outgoing per
+> point (TE single-scalar segment shape)`; ветка `fix/automation-bezier-handles` от `main`
+> `97e0e59`: `53bac24` `fix(ui): two Bezier handles (in/out) per selected automation point`;
+> **6 файлов, +691/−58**; ревью `approve with comments` — блокеров/мажоров нет; Mac fast-set 3/3
+> (unit 323 / 280 851); Linux Release `ctest` 12/12 (501.98 s), ASan 12/12 (635.41 s),
+> `automation:*` 45/2480; `add_test=12`; `--i18n` OK). Спека **1.47.0** (FR-AUT-6 note; changelog
+> `[1.47.0]`). **Решения владельца (2026-12-27/28):** 0.1.6 и 0.1.7 **приняты** на установленных
+> сборках; **Epic 10 / внешние устройства отложены** (FR-RTM-15 остаётся отменённым); **loop-record
+> отложен**; XR18 — **two-pass** (4 FX при записи + 4 FX при работе/экспорте). Очередь: приёмка
+> 0.1.8 (`MANUAL_TEST_P2.md` §3d `[2-1d]` «Два уса Безье») → хвосты (FR-MX-4 pair, 5c N1–N6,
+> automation-ниты) → Epic 10 отложен.
+>
 > **Снимок на 2026-12-27 (новый): 0.1.7 (`bdafaf5`, тег `v0.1.7-alpha`) собрана, dmg/AppImage
 > выпущены, 0.1.7 установлена — приёмка `MANUAL_TEST_MP3.md` у владельца.** `main` HEAD
 > `bdafaf5` (`chore(release): bump version to 0.1.7 and add changelog entry`; содержит merge
@@ -646,9 +660,10 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | **`main` HEAD `bdafaf5`** (`chore(release): bump version to 0.1.7 and add changelog entry`, тег `v0.1.7-alpha`; содержит merge `fe4632f` — `merge: MP3 export in the studio — LAME 3.100 (LGPL, shared lib), ID3v2.3, verified 320 kbps companion for mix renders`; ветка `feat/mp3-export` от `a9415cd`: `25f56aa` + `f13d01a` + `ac9902d` + `ef4bff4`; **90 файлов, +33122/−118**; ревью раунд 1 `changes requested` → дельта `approve`; Linux Release/ASan `ctest` 12/12, unit 322 / 280 794, integration 500) + docs-коммит и release-bump **0.1.7** (локально, не запушены); ранее **`main` HEAD `a9415cd`** (`chore(release): bump version to 0.1.6 and add changelog entry`, тег `v0.1.6-alpha` запушен; содержит merge `8b836d4`) (`merge: automation lane UX fix (baseline/readout, value snap, Bezier handle drag, linked-pair fader trim)`; ветка `fix/automation-lane-ux` от `main` `bf29413`: `53f274e` (lane UX) + `0dce37b` (pair fader trim, FR-MX-4) + `44ef266` (review fix); **10 файлов, +1480/−165**; ревью раунд 1 `changes requested` → дельта `approve`; ASan на `44ef266` `ctest` 12/12 `612.06 s`, unit 318 / 278 962, `automation:*` 44/44) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `c0e30bd`** (`chore(release): bump version to 0.1.5 and add changelog entry`, тег `v0.1.5-alpha`), ранее **`main` HEAD `7577cca`** (`merge: recording-session reopen fix — clip offsets, stale input model, legacy rails (reconcile/remap)`; ветка `fix/recording-session-reopen` от `main` `3409c12`: `0a4f7cc` + `259d1fa` + `e348ba7`; **8 файлов, +2541/−146**) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `e7781fd`** (`merge: Epic 8 phase 5c — punch-in/out (plan, Session API, recording, auto-stop, loop-band UI)`; `--no-ff --signoff`; ветка `feat/e8-5c-punch` от `main` `415d04f`: `b02a3f0` (probe E8-5c.0) + `9cf3210` + `6a4c58e` + `cf3b768` + `6b0f693`; **10 файлов, +4401/−17**; новый `src/studio/PunchPlan.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`cc9cc0c`** (`merge: Epic 8 phase 5b — loop band gestures/UI and record-while-looping guard (E8-5b)`; `--no-ff --signoff`; ветка `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`; **11 файлов, +2038/−54**; новый `src/ui/TimelineLoopBand.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`116a4dd`** (5a; `feat/e8-5a-loop-core` от `main` `7b58035`: `0bdd55c` + фикс `6d69c9c`; **8 файлов, +1825/−8**; `src/studio/LoopRangeMath.h`), merge **`e82514c`** (4; `feat/e8-4-timeline` от `main` `7cc1c11`: `0c521f6`; **12 файлов, +1272/−46**; `src/ui/TimeGridSnap.h`, `src/ui/TimelineRulerControls.h`), далее merge **`6a80bec`** (3b; ветка `feat/e8-3b-input-meters` от `678374a`: `9949f5e`; **4 файла, +648/−51**; `src/ui/InputMeterPairs.h`), merge **`678374a`** (3a; `feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; **11 файлов, +1463/−8**; `src/ui/RuntimeDiagnostics.h`), docs `e319528`, merge R7 `338ca03`. Ранее в строке: `main` HEAD `338ca03` (R7 mentor v1; ветка `feat/r7-mentor` от `2a525b6`: `5d190fd` + фикс `130db15`; 17 файлов, +3 445/−4); ранее: docs `a1dbdf4` (`9dc75ca` + docs Epic 8), код `a922bbe` (P0.5b-3), `bcf2837` (P0.5b-1), `5c937d1` (P0.5b-2), `3f0acce` (P5-3.1), `45054a5` (P5-0 docs), `fdf16e6` (P2-1e), `804fac8` (P4-4), `f52f156` (P2-1d), `1fdc21e` (P2-1b), `08f37c4` (P2-1c), `f95bbd2` (P2-1a), `76cbf02` (P3), `4f71621` (concert-prep), `061a89e` (retake/collapse), `5bec73a` (recorder hotfix) — **P4 (P4-1..P4-4), P2-1 (1a–1e), P2-2 (2a–2e), P0.5b (1/2/3), P5-3.1, R7 — доставлены в коде; Epic 8 фазы 1a/1b/2/input/3a/3b/4/5a/5b/5c — доставлены в коде** [git] |
+| Ветка / HEAD кода | **`main` HEAD `3b8f2a5`** (`merge: automation lane Bezier handles — incoming + outgoing per point (TE single-scalar segment shape)`; ветка `fix/automation-bezier-handles` от `main` `97e0e59`: `53bac24` `fix(ui): two Bezier handles (in/out) per selected automation point`; **6 файлов, +691/−58**: `src/ui/AutomationLaneLayout.h`, `AutomationLaneModel.h`, `MainComponent.{h,cpp}`, `tests/test_studio.cpp`, `tests/test_integration.cpp`; ревью `approve with comments`; Mac fast-set 3/3 (unit 323 / 280 851); Linux Release 12/12 (501.98 s), ASan 12/12 (635.41 s), `automation:*` 45/2480; `add_test=12`; `--i18n` OK) + docs-коммит и release-bump **0.1.8** (локально, не запушены); ранее **`main` HEAD `bdafaf5`** (`chore(release): bump version to 0.1.7 and add changelog entry`, тег `v0.1.7-alpha`; содержит merge `fe4632f` — `merge: MP3 export in the studio — LAME 3.100 (LGPL, shared lib), ID3v2.3, verified 320 kbps companion for mix renders`; ветка `feat/mp3-export` от `a9415cd`: `25f56aa` + `f13d01a` + `ac9902d` + `ef4bff4`; **90 файлов, +33122/−118**; ревью раунд 1 `changes requested` → дельта `approve`; Linux Release/ASan `ctest` 12/12, unit 322 / 280 794, integration 500) + docs-коммит и release-bump **0.1.7** (локально, не запушены); ранее **`main` HEAD `a9415cd`** (`chore(release): bump version to 0.1.6 and add changelog entry`, тег `v0.1.6-alpha` запушен; содержит merge `8b836d4`) (`merge: automation lane UX fix (baseline/readout, value snap, Bezier handle drag, linked-pair fader trim)`; ветка `fix/automation-lane-ux` от `main` `bf29413`: `53f274e` (lane UX) + `0dce37b` (pair fader trim, FR-MX-4) + `44ef266` (review fix); **10 файлов, +1480/−165**; ревью раунд 1 `changes requested` → дельта `approve`; ASan на `44ef266` `ctest` 12/12 `612.06 s`, unit 318 / 278 962, `automation:*` 44/44) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `c0e30bd`** (`chore(release): bump version to 0.1.5 and add changelog entry`, тег `v0.1.5-alpha`), ранее **`main` HEAD `7577cca`** (`merge: recording-session reopen fix — clip offsets, stale input model, legacy rails (reconcile/remap)`; ветка `fix/recording-session-reopen` от `main` `3409c12`: `0a4f7cc` + `259d1fa` + `e348ba7`; **8 файлов, +2541/−146**) + текущий docs-коммит (локально, не запушен); ранее **`main` HEAD `e7781fd`** (`merge: Epic 8 phase 5c — punch-in/out (plan, Session API, recording, auto-stop, loop-band UI)`; `--no-ff --signoff`; ветка `feat/e8-5c-punch` от `main` `415d04f`: `b02a3f0` (probe E8-5c.0) + `9cf3210` + `6a4c58e` + `cf3b768` + `6b0f693`; **10 файлов, +4401/−17**; новый `src/studio/PunchPlan.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`cc9cc0c`** (`merge: Epic 8 phase 5b — loop band gestures/UI and record-while-looping guard (E8-5b)`; `--no-ff --signoff`; ветка `feat/e8-5b-loop-band` от `main` `2ebc069`: `2d86720` + фикс `831676a`; **11 файлов, +2038/−54**; новый `src/ui/TimelineLoopBand.h`) + текущий docs-коммит (локально, не запушен); ранее merge **`116a4dd`** (5a; `feat/e8-5a-loop-core` от `main` `7b58035`: `0bdd55c` + фикс `6d69c9c`; **8 файлов, +1825/−8**; `src/studio/LoopRangeMath.h`), merge **`e82514c`** (4; `feat/e8-4-timeline` от `main` `7cc1c11`: `0c521f6`; **12 файлов, +1272/−46**; `src/ui/TimeGridSnap.h`, `src/ui/TimelineRulerControls.h`), далее merge **`6a80bec`** (3b; ветка `feat/e8-3b-input-meters` от `678374a`: `9949f5e`; **4 файла, +648/−51**; `src/ui/InputMeterPairs.h`), merge **`678374a`** (3a; `feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; **11 файлов, +1463/−8**; `src/ui/RuntimeDiagnostics.h`), docs `e319528`, merge R7 `338ca03`. Ранее в строке: `main` HEAD `338ca03` (R7 mentor v1; ветка `feat/r7-mentor` от `2a525b6`: `5d190fd` + фикс `130db15`; 17 файлов, +3 445/−4); ранее: docs `a1dbdf4` (`9dc75ca` + docs Epic 8), код `a922bbe` (P0.5b-3), `bcf2837` (P0.5b-1), `5c937d1` (P0.5b-2), `3f0acce` (P5-3.1), `45054a5` (P5-0 docs), `fdf16e6` (P2-1e), `804fac8` (P4-4), `f52f156` (P2-1d), `1fdc21e` (P2-1b), `08f37c4` (P2-1c), `f95bbd2` (P2-1a), `76cbf02` (P3), `4f71621` (concert-prep), `061a89e` (retake/collapse), `5bec73a` (recorder hotfix) — **P4 (P4-1..P4-4), P2-1 (1a–1e), P2-2 (2a–2e), P0.5b (1/2/3), P5-3.1, R7 — доставлены в коде; Epic 8 фазы 1a/1b/2/input/3a/3b/4/5a/5b/5c — доставлены в коде** [git] |
 | MP3 export in the studio (delivered) | **Merge `fe4632f`** (`feat/mp3-export` от `a9415cd`: `25f56aa` + `f13d01a` + `ac9902d` + `ef4bff4`; **90 files, +33122/−118**; новые `Id3Tags`, `LameEncoder`, `Mp3Export`, `ExportSettings`, `ExportSettingsDialog`, `third_party/lame`, `scripts/check-lame-bundle.sh`; FR-MST-8, D35, ADR 0007, NFR-L-6). **LAME 3.100 encoder-only** (LGPL-2.0-or-later, `gain_analysis` LGPL-2.1-or-later) отдельной shared-библиотекой (`raw_radio_lame`: `libmp3lame.0.dylib` в `.app/Contents/Frameworks`, `.deb` `/usr/lib/raw-radio-studio/`, AppImage `usr/lib/`), dynamic link, `mpglib/`/`frontend/` исключены; лицензии `LICENSES/LAME-*` + `LGPL-2.1.txt`, `NOTICE`, `DEPENDENCIES.md`, `docs/REBUILD_WITH_LAME.md`, guard, About-строка; lawyer GO (все условия закрыты). **ID3v2.3** свой writer/reader (`TIT2,TPE1,TPE2,TALB,TRCK,TYER,TCON,COMM`; Latin-1/UTF-16LE+BOM; заголовок synchsafe, размеры кадров plain BE). **MP3 320 kbps CBR** joint stereo, quality 2, без Xing/Info, из mastered WAV; verify = decode `juce::MP3AudioFormat` + скан всех фреймов + окно длительности `[WAV, WAV+2 кадра]` + round-trip тега; ошибка → ничего не ставится; WAV+report+MP3 атомарно с rollback. **`rrsExportSettings`** (`mp3Enabled` default true + 7 тегов), `Export settings…` (Markup, 440×384, тумблер default ON), CLI `--mp3`/`--no-mp3`/`--mp3-tags` (title только session), отчёт `mp3{…}` + TP-warning при активном потолке; stems/multitrack/A-B WAV only. Ревью: раунд 1 `changes requested` (B1 synchsafe frame size; B2 GUI одиночный регион №2+; M1 `--mp3-tags title` с `--export-regions`; миноры) → `ef4bff4` → дельта **`approve`**. Гейты: Mac fast-set 3/3; Linux Release 12/12 (529.46 s), unit 322 / 280 794, integration 500; ASan 12/12 (637.80 s); deb+guard OK; AppImage smoke до wiring guard (пересборка до релиза — `devops`). **Installed 0.1.6 lacks MP3 export — build 0.1.7 + reinstall required.** §7.46 |
 | Automation lane UX fix + pair fader trim (delivered) | **Merge `8b836d4`** (`fix/automation-lane-ux` от `main` `bf29413`: `53f274e` `fix(ui): automation lane baseline, value snap/readout and Bezier handle drag` + `0dce37b` `fix(mixer): trim linked-pair curve from member fader/pan/wheel (FR-MX-4)` + `44ef266` `fix(review): pair gesture in-place from base, lane hover/readout and hit-test cleanups`; `--no-ff --signoff`; **10 files, +1480/−165**). Owner bugs on 0.1.5: (1) empty lane → dashed baseline of the current static level + value pill (track/master/pair/plugin, cached, hidden while busy/target missing, `Auto_EmptyLane` kept); (2) value snap volume 0.5 dB / `Shift` 0.1 dB, pan 0.05 / 0.01, normalized 0.01 / 0.001, baseline magnet ±2 px, `Alt` disables grid+snap+magnet, `Shift` drag ×0.1, horizontal-only drag keeps value; cached hover-readout `time  value`; (3) Bézier handle drag fixed (`selectTrack` only on track change, hit test against the selection before the click, shared `hitTestCurveBand`/`automationCurveHitAt`, pure `decideCurveBandMouseDown`; handle drag `c` −1…+1 one undo `Curve shape`, double-click Linear, `Esc` cancels; one point — no handle); (4) pair fader/pan/wheel in Read+play trims the pair curve (`beginPairAutomationOffsetGesture`/`offsetPairAutomation`/`endPairAutomationOffsetGesture`, in-place `setPointValue` from `pairBasePoints` + `pairRequestedDelta`, one undo `Offset pair volume|pan automation`, one save, empty gesture no-op; refusals recording/rendering/open pass/no group/no curve; without a curve static path stays; generic track API still refuses; write-on-move for a pair member still refused; FR-MX-4 partial). Review round 1 `changes requested` (M1 clear+add per move → in-place; minors) → `44ef266` → delta `approve` (residual nits: double `getPairAutomation`, readout cache key identity, double hit-test, clamped-pan fallback, docs). Gates on `44ef266`: Mac fast-set 3/3 (build 569 s); `check_ui_ascii.py src --i18n` OK; `add_test=12`; ASan 105 full `ctest` **12/12** `612.06 s`; unit **318 / 278 962**; `automation:*` **44/44 (2423)** ×3; unit `automation*` 13/13; pair gesture 118/118, lane mouse flow 33/33. Flake: one `automation:*` run 43/44 (case name not recovered, log truncated) → 3×44/44 after; `playback_selftest` known flake. **Installed 0.1.5 lacks the fix — build 0.1.6 + reinstall required.** §7.45 |
+| Automation lane Bezier handles (delivered) | **Merge `3b8f2a5`** (`fix/automation-bezier-handles` от `main` `97e0e59`: `53bac24`; **6 файлов, +691/−58**; ревью `approve with comments` — ниты: мёртвый `shapeHandleSideName`, вакуумные координаты «1 точка» в integration, проводка `MainComponent` без теста, hover-подсветка не сверяет selectedPoint, tie-break in/out = incoming). Баг владельца 0.1.7: у выбранной точки один ус, правую точку нельзя согнуть → **два уса (in/out) у выбранной точки**: in правит `curve` предыдущей точки (сегмент слева), out — своей (справа); first — только out, last — только in, 1 точка — усов нет; позиция = движковый `getBezierHandle` сегмента; `shapeHandleHitInfoAxis` (ближайший in/out), `hitTestCurveBand`/`decideCurveBandMouseDown` несут `shapeSelectedPoint`/`shapeSide`, приоритет точка → ус → полоса (hover/mouse-down/double-click/cursor/tooltip); `curveForShapeHandleDrag` (50 px = 1.0, −1…+1); одна undo `Curve shape`, double-click по любому усу = Linear; `Esc`/клик-вне/смена выделения чистят drag; pair/plugin/master лейны — общим путём. **Ограничение движка:** TE `AutomationCurve` — один скаляр `curve` на точку; усы одного сегмента синхронны (независимых in/out-касательных нет). Тесты: unit (1/2/3 точки, края, hit-приоритеты, drag-маппинг, симметрия/клэмп, синхронность, Linear) + integration (3 точки: выделение правой/средней, in-drag меняет `curve` предыдущей, `valueAt`, Linear, undo/redo, 1 точка — усов нет). Гейты на `53bac24`: Mac fast-set **3/3** (unit **323 / 280 851**); Linux 105 Release **12/12** (501.98 s); ASan **12/12** (635.41 s), targeted `automation:*` 45/2480, новый integration ASan 56/56; `check_ui_ascii.py src --i18n` OK (новых строк нет — `Auto_ShapeHandleTip`). **Installed 0.1.8 — awaiting owner acceptance.** §7.47 |
 | P0.5b engine error localisation (delivered) | Ветка `feat/p0-5b-engine-i18n` от `main` `1dc1682`: `17c2f65` → **merge `bcf2837`** (P0.5b-1: `src/ui/EngineStatusText.{h,cpp}` — `localizeEngineMessage`/`localizeEngineMessages`/`sessionStatusText(String)`; inline `sessionStatusText(Session)` в `SessionStatusText.h`, алиас `sessionRefusalText`, `isConcertChannelLockRefusal` по EN, `Concert_ChannelLockedStatus` сохранён; `RRS_ENGINE_TEXT_KEYS` первым в `RRS_UI_TEXT_KEYS`; 13 пилотных `Engine_*`; `applyPlaceholders` single-pass; `check_ui_ascii.py` раскрывает вложенные key-макросы; `EngineStatusText.cpp` в CMake app/unit/integration; 7 unit-тестов; ревью `approve with comments` (m1–m5); ASan на `17c2f65`: сборка 1 394 s, `ctest` 12/12, `526.00 s`). Ветка `feat/p0-5b-engine-coverage` от `bcf2837`: `8434a64` → **merge `5c937d1`** (P0.5b-2; 17 файлов, +1 202/−85; +177 `Engine_*` = 190; Session guards/inputs/MIDI/clips/submix/cue/insert/presets/warnings, A/B, mastering, automation, export/render (`Cancelled` → «Отменено» классификацией по EN), plugins/FX; проводка `MainComponent`/`FxPanel`/`MarkerListPanel`/`MixerPanel`/`InputsTracksPanel`/`PluginBrowser`/`RoutingPanel`/`AbReferenceUiModel`/`MasteringSettingsDialog`/`MixFileModel.h`/`PluginTransferUiModel.h`; classifiers до локализации; `lastError`/out-`error`/JSON/CLI/логи EN; unit 281 / 228 727 (`ui engine text:*` 8/8), integration `engine status i18n` (57); ревью `approve with comments`; ASan на `8434a64`: сборка 1 386 s, `ctest` 12/12, `526.64 s`, targeted `ui engine text*,ui text*` 16/98 062, `engine status i18n*,automation:*` 43/2 329). Ветка `feat/p0-5b-engine-rest` от `5c937d1`: `e78bde0` + фикс `2af7021` → **merge `a922bbe`** (P0.5b-3; 14 файлов, +1 354/−29; +205 `Engine_*` = 395, всего `RRS_UI_TEXT_KEYS` 1 347; trim-шаблоны, `No mix scene for this region.`, `No input assigned…`/`No input device is open…`/`Arm a track before recording.`, `RenderReport`/`WavExport`/`Stems` (`Could not remove the new destination file: {path}`/`Backup is missing: {path}`/…), `\n`-шаблоны, `Engine_CouldNotStartOfflineRender`, Device (`AudioEngine`/`DeviceError.h` + `DevicePanel`), `ConcertRecordDialog`, `MixRecipe` ~55 частых причин + where-путь verbatim, `PluginSettingsTransfer`, `StudioProject` (ошибки + 15 warnings), `AudioImport`, `ConcertRecordSetup`, `ConcertRecording` UI-warnings, `InputTrackModel`/`InputGrouping`, A/B measure, WAV export; RU-словарь аргументов `localizeEngineArgument`/`russianEngineArgument` (`{parameter}`/`{label}` volume/pan, `{action}` 23/23, `{owner}`, `{inputs}`, `{limit}` вкл. 1..9 мин, `{scope}`), where-гард идемпотентности, `Engine_NotEnoughDiskForTake` «({n} кан.)»; ревью `approve with comments` (m1–m6) → `2af7021` закрыл m1/m2/m4/m6; m3/m5 — follow-up; числа: unit **282 / 272 100**, `engine status i18n` 1/1 (98), targeted 63/63 (2 543), Mac fast-set 3/3, `--i18n` OK, `add_test=12`; ASan на `2af7021`: сборка 1 403 s, `ctest` 12/12, `531.32 s` (integration 476.40 s), targeted ASan `ui engine text*,ui text*` 17/17 (141 422), integration `engine status i18n*` 1/1 (98)). **Ручная приёмка `MANUAL_TEST_I18N.md` §8 — pending у владельца** (нужна сборка из `main` `a922bbe`+). §7.34 |
 | R7 mentor v1 (out-of-app) (delivered) | **Доставлено merge `338ca03`** (`feat/r7-mentor` от `main` `2a525b6`: `5d190fd` `feat(studio): R7-1/R7-2/R7-3 mentor v1 — context.json export, opencode skill/agent, verifier` + фикс `130db15` → merge `338ca03`; `--no-ff --signoff`; **17 файлов, +3 445/−4**; новые `src/studio/MentorContext.h`, `MentorContextExport.{h,cpp}`, `src/studio/ExportCli.h`, `mentor/opencode/{skills/studio-mentor/SKILL.md,agents/studio-mentor.md,README.md}`, `scripts/check-mentor-context.py`, `mentor/acceptance/{README.md,sample-context.json,test_verifier.py}`; `.gitignore` + `.opencode/`/`__pycache__/`/`*.pyc`). Ревью `code-reviewer`: 1-й раунд `changes requested` (M1 canonical ordering `compareNatural`+ignore-case vs Python code-point — `Bus 2/Bus 10`, `Song 2/Song 10`, mixed-case warnings; M2 verifier `-60..12` vs движок `-100`; M3 `guide.sha256` пуст у установленной сборки/абс. путь docs в бинаре; миноры: конфликты с headless-флагами, скраб всех абс. путей, verifier-паттерны, тесты buses/sends/return/warnings, deny `execute`/`.env*` + `.opencode/` в `.gitignore`, README v2-пути, CLI-ошибки) → `130db15` → дельта **`approve with comments`** (блокеров/мажоров нет). **ASan на `130db15` (105, инкрементально):** сборка **1 637 s**, `ctest` **12/12**, **539.44 s** (unit 11.49 s, integration 477.93 s); targeted ASan `mentor context*,concert session:*` **12/12 (310)**. **Числа:** Mac fast-set **3/3**; unit Mac **285 / 272 291**, 105 **285 / 272 304**; targeted `mentor context*,export CLI*` **4/235**; integration 105 `mentor context*,concert session:*` **12/12 (310)**; `mentor/acceptance/test_verifier.py` **21 tests OK**; CLI `check_mentor_context` Mac+105 **rc 0** (fresh/repeat/custom/write-fail exit 1/raw-guard exit 2/early-flag exit 2/buses+sends+verifier/compiled guide hash); `--i18n` OK; `add_test=12`. **Что вошло:** R7-1 `context.json` схема v1 (`session`/`tracks[]` `gainDb` −100..12, плагины без `state`/base64, return-треки исключены/`buses[]`/`sends[]`/`master{gainDb,plugins[],masteringTargets}` `dither=false`/`regions[]`+`hasScene`/`markers[]`/`metrics[]` только `measured` из `studio/Renders/**/*.report.json`, без LRA/`warnings[]` со скрабом абс. путей/`guide{path,sha256}`; plain code-point порядок; повтор байт-в-байт кроме `generatedAt`; read-only `persist=false`; атомарная запись), `--open-project <dir> --export-context [<file>]` (конфликты → exit 2 до `--version`; guard `raw/`/`audiofiles/`/`record.json`/`journal.jsonl`/`report/` → exit 2; ошибка записи → exit 1, старый файл цел), compile-time `RAW_RADIO_STUDIO_GUIDE_SHA256` (`file(SHA256 docs/MIXING_GUIDE.md)`); R7-2 `mentor/opencode/` (skill `SKILL.md`, read-only агент v2 permissions deny `edit`/`shell`/`execute`/`subagent`/`webfetch`/`websearch`/read `.env*`/`*.env*`, README v2-пути/placeholder/`ollama list|pull`); R7-3 `scripts/check-mentor-context.py` (stdlib, без сети; схема/типы/диапазоны/порядок/дубли/запрещённые ключи и значения; `guide.sha256`; **21 unittest**), `mentor/acceptance/` (5 кейсов A1–A5 — pending, `sample-context.json` sha `840f92b4…bc0c9` = реальный SHA256 `docs/MIXING_GUIDE.md`), `tests/check_open_project_verify.py` → `check_mentor_context`. **Решения:** v1 = R7 out-of-app; in-app Assistant/`--agent` — отдельным решением (NG12); `JUCE_USE_CURL=0`; на 105 `qwen2.5vl:7b` без tool-calling — модель/адрес вне репо, выбирает владелец. **Ручной прогон 5 acceptance с реальной моделью — pending у владельца** (`MANUAL_TEST_AGENT.md`). Follow-up'ы — §7.37. §7.37 |
 | Epic 8 фаза 3 (3a/3b) (delivered) | **3a — merge `678374a`** (`feat/e8-3a-runtime-diagnostics` от `e319528`: `ab6ed79` + фикс `05aaa7b`; **11 файлов, +1463/−8**; новый `src/ui/RuntimeDiagnostics.h`): триада LAT/XRUN/CPU + статус-строка **28 px** + компактный вход-метр; `AudioEngine::getCpuUsagePercent()` и **`getXRunCount()`** (JUCE `getCurrentAudioDevice()->getXRunCount()`, CoreAudio/ALSA, без патча Tracktion; `<0`/нет устройства → `-1` → `--`); CPU пороги на квантованном int `<70 ok / 70–90 warn / >90 overload`; XRUN окно **2 с** (0 / 1–9 / ≥10, re-baseline, cap 9999); offline ≠ 0; blink 1 Гц; 9 ключей `Diag_*`; ревью 1-й раунд `changes requested` (M1 CPU/`diagState`, M2 XRUN не подключён, m1–m10) → `05aaa7b` → дельта `approve with comments`; **ASan на `05aaa7b`: сборка 1477 s, `ctest` 12/12, 538.47 s**; unit Mac 293 / 273 037, 105 293 / 273 050; `runtime diagnostics*` 8/8 (384); 105 targeted 1/15 и `compact meters*,master meter*,runtime diagnostics*` 3/3 (88); Mac fast-set 3/3, `--i18n` OK, `add_test=12`. **3b — merge `6a80bec`** (`feat/e8-3b-input-meters` от `678374a`: `9949f5e`; **4 файла, +648/−51**; новый `src/ui/InputMeterPairs.h`): `MeterPanel` IN на фиксированных аппаратных парах (активные = `enabled + (track-bound || armed)` в пределах `activeChannelCount`, fallback на `enabledInputs()`, оба активны → stereo L/R, один → mono, неактивные скрыты, стабильные id `(h-1)/2`); XR18 14/15/16 → mono `14` + stereo `15/16`; ревью `approve with comments` (блокеров/мажоров нет); **ASan на `9949f5e`: сборка 1473 s, `ctest` 12/12, 533.89 s** (unit 7.53 s, integration 476.21 s); unit **296 / 273 162** (`input meters*` 3/112); 105 targeted integration 4/4 (95) + 5/5 (107); targeted ASan unit 11/496, integration 4/95. **Статус:** код доставлен; ручная приёмка `MANUAL_TEST_EPIC8.md` `[3]` — pending у владельца; живой XRUN под нагрузкой headless не проверялся; per-phase dmg нет. §7.38 |
@@ -4126,6 +4141,88 @@ apply-предупреждений в статус; reorder треков/clip dr
   (C8/R6-7/§9), `PLAN_STUDIO_LEVEL.md` §10, `HANDOFF_NEXT_SESSION.md` §0, `docs/README.md`,
   `CHANGELOG.md` `[0.1.7-alpha]`.
 
+### 7.47 2026-12-28 Automation lane — два уса Безье (in/out) у выбранной точки — **delivered (merge `3b8f2a5`); review `approve with comments`; installed 0.1.8 — awaiting owner acceptance**
+
+- **Баг владельца (0.1.7):** «у обеих точек должно быть по 2 уса (Bézier-ручки касательных),
+  сейчас при выделении точки слева показывает один ус, при выделении правой точки кривую
+  изменить невозможно — базовый функционал Bézier-кривых».
+- **Root cause:** TE `AutomationCurve` хранит **один** скаляр `curve` (−1…+1) на точку — форму
+  сегмента к следующей точке; UI рисовал и хитался только исходящий ус выбранной точки
+  (`index+1 < size`), у правой точки входящего сегмента ручки не было.
+- **Ветка/коммиты:** `fix/automation-bezier-handles` от `main` `97e0e59`: `53bac24`
+  (`fix(ui): two Bezier handles (in/out) per selected automation point`) → **merge `3b8f2a5`**
+  (`merge: automation lane Bezier handles — incoming + outgoing per point (TE single-scalar
+  segment shape)`; **6 файлов, +691/−58**: `src/ui/AutomationLaneLayout.h`,
+  `AutomationLaneModel.h`, `MainComponent.{h,cpp}`, `tests/test_studio.cpp`,
+  `tests/test_integration.cpp`).
+- **Фикс:**
+  - `AutomationLaneLayout.h`: `ShapeHandleSide {incoming, outgoing}`, `shapeHandleReferences`,
+    `shapeHandleCurvePointIndex`, `incomingShapeHandleAxis`/`outgoingShapeHandleAxis`/
+    `shapeHandleForSelectionAxis`; `shapeHandleHitInfoAxis` (ближайший in/out ус); `CurveBandHit`
+    + `shapeSelectedPoint`/`shapeSide`; `hitTestCurveBand`/`decideCurveBandMouseDown` различают
+    in/out (приоритет точка → ус → полоса, общий hit-test для hover/mouse-down/double-click/
+    cursor/tooltip); позиция усов — движковый `getBezierHandle` соответствующего сегмента.
+  - `AutomationLaneModel.h`: `curveForShapeHandleDrag` — in-ус правит `curve` **предыдущей**
+    точки (сегмент слева), out — собственной (сегмент справа); sign/scale/клэмп как раньше
+    (50 px = 1.0, −1…+1).
+  - `MainComponent.{h,cpp}`: paint рисует **до 2 ромбов** у выбранной точки; drag берёт
+    owner/side из hit-теста (in → owner = prev.curve, preview синхронен с кривой); **одна undo
+    `Curve shape`**; double-click по in-усу → Linear (owner = prev-точка); `Esc`/клик-вне/смена
+    выделения/lane switch чистят drag-state; курсор/тултип через общий hit-тест; pair/plugin/
+    master лейны идут общим путём.
+- **Семантика:** interior-точка — 2 уса (in+out); first — только out; last — только in; 1 точка
+  — усов нет. Усы одного сегмента (out левой / in правой) отражают **один и тот же** скаляр и
+  синхронны — независимых in/out-тангентов TE не хранит (ограничение движка, задокументировано
+  в `UX_AUTOMATION.md` §8.3 и `USAGE*`).
+- **Тесты:** unit «in/out shape handles…» (1/2/3 точки, края, hit-приоритеты и оба уса,
+  drag-маппинг, симметрия/клэмп, синхронность отображения, Linear; старые ожидания обновлены —
+  last-точка теперь имеет in-ус); integration (`test_integration.cpp`): headless 3 точки —
+  выделение правой/средней, drag in-хэндла меняет `curve` предыдущей точки, `valueAt` меняется,
+  double-click Linear, undo/redo, удаление до 1 точки → усов нет.
+- **Ревью `code-reviewer`: `approve with comments`** (блокеров/мажоров нет; миноры-ниты — не
+  блокеры: мёртвый `shapeHandleSideName`; в integration-проверке «1 точка → усов нет» координата
+  от старых точек (вакуумно, перекрыто unit); проводка `MainComponent` (selectedPoint =
+  dragPoint+1 для in, preview) тестами не покрыта; hover-подсветка не сверяет selectedPoint
+  (косметика); tie-break in/out при совпадении позиций всегда incoming (не задокументировано)).
+- **Гейты на `53bac24`:** Mac fast-set **3/3** (unit **323 / 280 851**); Linux 105 Release
+  **12/12** (501.98 s); ASan **12/12** (635.41 s), targeted `automation:*` 45/2480, новый
+  integration ASan 56/56; `add_test=12`; `check_ui_ascii.py src --i18n` OK (новых строк нет —
+  используется `Auto_ShapeHandleTip`).
+- **Решения/статусы владельца (2026-12-27/28):** **0.1.6 принята** (auto-lane baseline/снап/усы/
+  readout + pair fader/pan/wheel — «кривые ок») и **0.1.7 принята** (MP3-экспорт — «проверил, всё
+  ок») на установленных сборках → статус accepted; 0.1.8 установлена — awaiting acceptance.
+  **Epic 10 / внешние устройства (XR18 devices) — отложено** (FR-RTM-15 остаётся отменённым;
+  при старте Epic 10 обновить спеку: D36/ADR 0008, `xr18_wet_pass.py` TODO, курируемый
+  плагин-сет + closed freeware — отложены вместе с Epic 10). **XR18 схема:** two-pass — **4 FX
+  при записи + 4 FX при работе над треком/экспорте**; multi-pass reamping (N раундов) —
+  опционально позже; зафиксировано в `docs/AUDIO_PLAYBOOK.md` + `docs/presets/xr18-master-chain.json`.
+  **loop-record — отложено** (владелец пишет дубли клипами/тейками: в обычной сессии `Record` с
+  курсора = новый клип-тейк `<сессия>_<трек>_Take_<n>.wav`, прежние целы, список в подсказке
+  имени трека/notes.json; `dupe`-трек с того же входа; loop-record — позже). **Knowledge hub
+  (EN, для экономии контекста):** `docs/AUDIO_PLAYBOOK.md` (103), `docs/DEV_PLAYBOOK.md` (63),
+  `docs/SOURCES.md` (70), `docs/presets/` (`concert-mix-v8.json`, `rap-vocal-v2.json`,
+  `xr18-vocal-chain.json`, `xr18-master-chain.json`, README), `scripts/ops-audio/` (22 скрипта +
+  README), skills `audio-playbook`/`studio-dev` (`docs/skills/` + `.opencode/skills/`, gitignored);
+  `2e98495` — EN-перевод/сжатие (−35% строк); **решение: остаёмся на md-файлах, без БД**; правило
+  CAPTURE в playbook (3–10 строк в конце аудио-сессии).
+- **Очистка (2026-12-27):** удалены `~/concerts/concert-19-12-2026` (11 ГБ, аварийная исходная),
+  `concert-19-12-2026-full/delivery/` (старый v2-рендер), `studio.before-fix/mix`,
+  `.bak-20261226T192153Z`, probe-рендеры (v6/v7-probe, retagtest), temp `recording-reopen-repro`/
+  `concert-recover-015`, rollback 0.1.4. Позже созданы новые delivery:
+  `~/concerts/concert-19-12-2026-full/delivery/mp3/` (БИ, 15 MP3 v8),
+  `~/concerts/rap-061226-delivery/` (25 MP3 V2+fade, пересобраны).
+- **Открытые follow-up'ы (не блокеры):** automation-ниты (двойной `getPairAutomation`, ключ кэша
+  readout, двойной hit-test, fallback на клампнутом pan, `shapeHandleSideName`, tie-break in/out,
+  покрытие MainComponent-проводки); FR-MX-4 pair write-on-move/mode/стрип; 5c N1–N6 + playback
+  continues/hotkey/MIDI punch/pre-roll; 5a/5b ниты, `pendingTakeFiles`, `stopRecording` teardown,
+  `-Wshadow`; reopen-fix 5 миноров; MP3 мелочи (двойной `REPO_ROOT` в make-deb, `showStatus`-
+  перетирание, условный TP-warning integration тест); `check-lame-bundle.sh` не в CI workflow;
+  macOS sign/notarization; Epic 6 (позже), Epic 7 (железо), NG12 Assistant (решение); temp
+  cleanup (`rrs-01x-clean`, smoke, `final*-wav`, `v8-final-*`).
+- **Доки:** `STUDIO_SPEC.md` 1.47.0, `UX_AUTOMATION.md` §8.3, `MANUAL_TEST_P2.md` §3d `[2-1d]`,
+  `USAGE.md`/`USAGE_RU.md` §13, `EPIC9_GAPS.md` §5.4z14, `HANDOFF_NEXT_SESSION.md` §0,
+  `docs/README.md`, `CHANGELOG.md` `[0.1.8-alpha]`.
+
 ## 8. Сборка, гейты, установка
 
 > **Решение владельца 2026-12-22 (процесс, ускорение без ущерба качеству).** Release-сборки и
@@ -4299,6 +4396,62 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
   счётчики кейсов после C8–C12 (`grep -c add_test` = 12, бинари не пересобирались).
 
 ## 11. Стартовый промпт для следующей сессии (сведение/мастеринг)
+
+```text
+Repo: raw-radio-studio, main HEAD 3b8f2a5 (merge: automation lane Bezier handles — incoming +
+outgoing per point (TE single-scalar segment shape); branch fix/automation-bezier-handles from
+main 97e0e59: 53bac24 fix(ui): two Bezier handles (in/out) per selected automation point; 6
+files, +691/-58: AutomationLaneLayout.h, AutomationLaneModel.h, MainComponent.{h,cpp},
+tests/test_studio.cpp, tests/test_integration.cpp) + docs commit + release-bump 0.1.8 (local,
+not pushed). Owner bug on 0.1.7 (automation lane showed one handle; right point's curve not
+editable). Root cause: TE AutomationCurve stores ONE scalar curve (-1..+1) per point (segment
+shape to the next point); UI drew/hit-tested only the selected point's outgoing handle. Fix:
+ShapeHandleSide {incoming, outgoing}, shapeHandleReferences/shapeHandleCurvePointIndex;
+in-handle edits previous point's curve (segment left), out-handle its own (segment right);
+first point out only, last in only, single point none; both ends of a segment are the same TE
+scalar and sync (engine limitation — no independent in/out tangents); handle position = engine
+getBezierHandle of the segment; shapeHandleHitInfoAxis (nearest in/out), CurveBandHit with
+shapeSelectedPoint/shapeSide; hitTestCurveBand/decideCurveBandMouseDown distinguish in/out
+(priority point -> handle -> band, shared hover/mouse-down/double-click/cursor/tooltip);
+curveForShapeHandleDrag (50 px = 1.0, -1..+1); MainComponent paints up to 2 diamonds, drag
+owner/side from hit test (in -> prev.curve, preview synced), ONE undo "Curve shape",
+double-click in-handle = Linear (owner = previous point), Esc/outside click/selection change/
+lane switch clear drag; pair/plugin/master lanes use the common path. Tests: unit in/out shape
+handles (1/2/3 points, edge, hit priority both handles, drag mapping, clamp, sync, Linear) +
+integration 3 points (right/middle select, in-handle drag changes previous curve, valueAt,
+double-click Linear, undo/redo, delete to 1 point -> no handles). Review code-reviewer:
+APPROVE WITH COMMENTS (no blockers/majors; nits: dead shapeHandleSideName, vacuous 1-point
+integration coords, MainComponent wiring uncovered, hover highlight cosmetics, in/out
+tie-break always incoming). Gates on 53bac24: Mac fast-set 3/3 (unit 323 / 280 851); Linux 105
+Release ctest 12/12 501.98 s; ASan 12/12 635.41 s, targeted automation:* 45/2480, new
+integration ASan 56/56; add_test=12; check_ui_ascii.py src --i18n OK (no new strings,
+Auto_ShapeHandleTip). Spec 1.47.0 (FR-AUT-6 note only). Installed 0.1.8 — awaiting owner
+acceptance. Owner decisions (2026-12-27/28): 0.1.6 ACCEPTED (auto-lane baseline/snap/handles/
+readout + pair fader/pan/wheel), 0.1.7 ACCEPTED (MP3 export); Epic 10 / external devices
+postponed (FR-RTM-15 stays cancelled; on Epic 10 start update spec: D36/ADR 0008,
+xr18_wet_pass.py TODO, curated plugin set + closed freeware postponed with Epic 10);
+loop-record deferred (takes as clips: Record from cursor = new clip-take
+<session>_<track>_Take_<n>.wav, previous kept, list in track name tooltip/notes.json; dupe
+track from same input); XR18 two-pass — 4 FX on record + 4 FX on work/export, multi-pass
+reamping optional later (AUDIO_PLAYBOOK.md, presets/xr18-master-chain.json); knowledge hub EN
+markdown files, no DB (AUDIO_PLAYBOOK 103, DEV_PLAYBOOK, SOURCES, presets, ops-audio, skills).
+NEEDED NOW: (1) build 0.1.8 (scripts/local-macos-build.sh --jobs 4 --test; full dmg via
+packaging/macos/make-dmg.sh; AppImage/deb on 105) -> install/dmg swap + quarantine, verify
+installed sha256 + --version 0.1.8; (2) hand 0.1.8 to the owner: MANUAL_TEST_P2.md 3d [2-1d]
+"Два уса Безье (0.1.8)" — interior point 2 handles, right point in-handle bends left segment,
+first out only, single point none, sync of same-segment handles, double-click any handle
+Linear, Esc no undo, undo restores, Vol/Pan/FX/pair/master lanes, delete point/no dangling
+handles, 2 points left-out/right-in. Queue after: FR-MX-4 pair write-on-move/mode/strip; 5c
+N1-N6 + playback continues/hotkey/MIDI punch/pre-roll; 5a/5b nits, pendingTakeFiles,
+stopRecording teardown, -Wshadow; reopen-fix 5 minors; MP3 minors (double REPO_ROOT in make-deb,
+showStatus overwrite, conditional TP-warning integration test); check-lame-bundle.sh not in CI;
+macOS sign/notarization; Epic 6 later, Epic 7 hardware, NG12 Assistant (decision); temp cleanup
+(rrs-01x-clean, smoke, final*-wav, v8-final-*). Details: HANDOFF_MIX_MASTERING.md 7.47/1/11,
+HANDOFF_NEXT_SESSION.md §0, EPIC9_GAPS.md §5.4z14, STUDIO_SPEC.md 1.47.0, CHANGELOG.md
+[0.1.8-alpha], docs/README.md.
+```
+
+Earlier prompt (MP3 export / 0.1.7, 2026-12-27 — history):
 
 ```text
 Repo: raw-radio-studio, main HEAD fe4632f (merge: MP3 export in the studio — LAME 3.100 (LGPL,

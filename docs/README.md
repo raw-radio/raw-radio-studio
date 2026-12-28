@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.46.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.47.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -144,7 +144,14 @@ licensing/corresponding-source section).
   quarantine removed (`xattr -lr` empty), GUI not launched; rollback `…20261227T180830Z/` =
   0.1.6 `83e48d44…`; headless MP3 smoke on the installed binary: `mix.mp3` 9 257 445 B, mp3
   48 kHz stereo 320 kbps 231.432 s, ID3v2.3 tags, LUFS −14.1 / TP −1.0 dBFS)** — installed,
-  awaiting owner acceptance; **AppImage 0.1.7 (105)** —
+  awaiting owner acceptance; **0.1.6 and 0.1.7 accepted by the owner on the installed builds;
+  automation lane Bézier handles fix (0.1.8, merge `3b8f2a5` — two in/out handles per selected
+  point, TE single-scalar segment limitation) delivered, 0.1.8 installed — awaiting owner
+  acceptance** (`UX_AUTOMATION.md` §8.3, `MANUAL_TEST_P2.md` §3d `[2-1d]`, `EPIC9_GAPS.md`
+  §5.4z14; review `approve with comments`; Mac fast-set 3/3 unit 323 / 280 851, Linux
+  Release/ASan `ctest` 12/12, `automation:*` 45/2480; spec **1.47.0**); **owner decisions
+  (2026-12-27/28): Epic 10 / external devices postponed (FR-RTM-15 stays cancelled), loop-record
+  deferred, XR18 two-pass scheme** (`AUDIO_PLAYBOOK.md`); **AppImage 0.1.7 (105)** —
   `raw-radio-studio-0.1.7-x86_64.AppImage` 17 418 744 B sha256 `dc71aee7…`, `--version` 0.1.7,
   `usr/lib/libmp3lame.so.0` + `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` inside, built with
   guard; `.deb` 14 023 146 B sha256 `52660c9a…` (both in `~/projects/raw-radio/artifacts/`);
@@ -390,8 +397,10 @@ licensing/corresponding-source section).
   (planned/in progress: Open without starting the take, faders 0.1 dB wheel/fine drag, mono VU
   bars, stereo-width via an external plugin once P5 lands);
   [`HANDOFF_NEXT_SESSION.md`](HANDOFF_NEXT_SESSION.md) — compact handoff + orchestrator starter
-  prompt for a new session (updated 2026-12-27: automation lane UX fix + pair fader/pan/wheel
-  trim delivered merge `8b836d4`, spec 1.45.0, build 0.1.6 required; earlier 2026-12-25: Epic 8
+  prompt for a new session (updated 2026-12-28: automation lane Bézier handles fix delivered
+  merge `3b8f2a5`, spec 1.47.0, 0.1.8 installed — awaiting owner acceptance; 0.1.6/0.1.7
+  accepted; Epic 10 postponed; loop-record deferred; earlier 2026-12-27: automation lane UX fix
+  + pair fader/pan/wheel trim `8b836d4` / MP3 export `fe4632f`; earlier 2026-12-25: Epic 8
   phase 5c delivered `e7781fd`
   (`feat/e8-5c-punch` from `main` `415d04f`: `b02a3f0` + `9cf3210` + `6a4c58e` + `cf3b768` +
   `6b0f693`; `PunchPlan.h`, Session punch API, prep split+mute in one undo, full auto-stop,

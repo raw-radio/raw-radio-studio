@@ -869,9 +869,12 @@ are an error; the writer emits version 3 only when v3 data exists):
 >   (snap, `Alt` bypasses; `Shift` — fine value) and value (clamp; `Esc` cancels the drag); status
 >   readout `{time}  {value}` (`Auto_PointReadout`); one drag = one undo (Session call on
 >   mouse-up). `Delete`/context `Delete point` — delete; context `Delete curve` — clear the curve.
->   The selected point shows a Bézier diamond handle (drag bends the segment, double-click —
->   linear / `Linear shape`); one undo per action. Empty lane: `No points. Double-click to add
->   one.` (`Auto_EmptyLane`).
+>   The selected point shows **two Bézier diamond handles (in/out)**: the in-handle (left) edits
+>   the segment to the left, the out-handle (right) edits the segment to the right; the first
+>   point has only out, the last only in, a single point has none (drag bends the segment,
+>   double-click on either handle — linear / `Linear shape`); one undo per action. Both handles
+>   of one segment are one scalar (they move in sync, see below). Empty lane: `No points.
+>   Double-click to add one.` (`Auto_EmptyLane`).
 > - **Modes and writing:** change the mode in the header selector; while playing in
 >   `Touch/Latch/Write` the mixer fader/pan drag writes points (see above); the live pass area is
 >   highlighted in the record colour, header shows `WR`; during a pass the parameter/mode
@@ -929,6 +932,18 @@ are an error; the writer emits version 3 only when v3 data exists):
 >   for a pair member is still refused** (P2-1b).
 > - Manual check — `MANUAL_TEST_P2.md` §3d `[2-1d]`; UX deviations — `UX_AUTOMATION.md` §8.2;
 >   details — `STUDIO_SPEC.md` §3.11/§3.12, `EPIC9_GAPS.md` §5.4z12.
+> **Two Bézier handles per selected automation point (0.1.8, merge `3b8f2a5`; FR-AUT-6) — in the
+> installed 0.1.8.** A selected point in the automation lane shows **two handles** (diamonds):
+> the **in**-handle on the left edits the **previous** point's `curve` (the segment to the left),
+> the **out**-handle on the right edits its own `curve` (segment to the right). Select the right
+> point and drag its in-handle — the left segment bends; a segment can be bent from either end.
+> The first point has only out, the last only in, a single point has no handles. Double-click
+> either handle — `Linear`; drag — one undo `Curve shape`; `Esc`/outside click/selection change
+> cancels without undo. **Engine limitation:** Tracktion stores one shape scalar (`curve`) per
+> segment — the in-handle of the right point and the out-handle of the left point are in sync (no
+> independent in/out tangents). Same behaviour on Vol/Pan, plugin parameter, pair and master
+> lanes. Manual check — `MANUAL_TEST_P2.md` §3d `[2-1d]`; clarifications — `UX_AUTOMATION.md`
+> §8.3; details — `STUDIO_SPEC.md` 1.47.0, `EPIC9_GAPS.md` §5.4z14.
 
 > **Plugin-parameter automation — P2-2a core delivered in `main` (merge `a666dee`, 2026-12-21;
 > branch `feat/p2-2a-plugin-automation-core` from `main` `becd934`: `0ee88b9` + test fixes

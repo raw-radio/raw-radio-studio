@@ -1355,3 +1355,35 @@ unit 318 / 278 962, `automation:*` 44/44 (2423); в установленной 0
    одна undo `Offset pair volume|pan automation`, один save; без кривой — static; отказы
    recording/rendering/открытый пасс/нет группы/нет кривой; write-on-move пары всё ещё
    запрещён.
+
+### 8.3 P2-1d Bézier handles fix (0.1.8, merge `3b8f2a5`) — уточнения к §8.2 (два уса у выбранной точки)
+
+**Статус:** доставлено в `main` (merge `3b8f2a5`, 2026-12-28; ветка `fix/automation-bezier-handles`
+от `main` `97e0e59`: `53bac24`; 6 файлов, +691/−58; ревью `code-reviewer` —
+`approve with comments`, блокеров/мажоров нет; Mac fast-set 3/3 (unit 323 / 280 851); Linux 105
+Release `ctest` 12/12 `501.98 s`, ASan 12/12 `635.41 s`, `automation:*` 45/2480, `add_test=12`;
+`check_ui_ascii.py src --i18n` OK). Баг владельца на 0.1.7: у выбранной точки был один ус, а у
+правой точки кривую изменить было нельзя.
+
+**Отклонения/уточнения к спеке (факт по коду):**
+1. **Два уса у выбранной точки:** interior-точка показывает **in-ус** (правит `curve`
+   **предыдущей** точки, сегмент слева) и **out-ус** (правит собственную `curve`, сегмент
+   справа); **first** — только out, **last** — только in, **1 точка** — усов нет.
+   `ShapeHandleSide {incoming, outgoing}`, `shapeHandleCurvePointIndex`/`shapeHandleReferences`.
+2. **Синхронность усов (ограничение движка):** Tracktion `AutomationCurve` хранит **один**
+   скаляр `curve` (−1…+1) на точку (форма сегмента к следующей точке). Поэтому out-ус левой
+   точки и in-ус правой — один и тот же скаляр, оба ромба синхронны; независимых in/out-касательных
+   движок не хранит.
+3. **Позиция усов:** движковый `getBezierHandle` соответствующего сегмента
+   (`shapeHandleAxis`/`shapeHandlePixelForSelection`); ближайший из in/out определяется
+   `shapeHandleHitInfoAxis`; hit-приоритет точка → ус → полоса общий для hover/mouse-down/
+   double-click/cursor/tooltip (`hitTestCurveBand`/`decideCurveBandMouseDown` несут
+   `shapeSelectedPoint`/`shapeSide`). Tie-break при совпадении позиций in/out — всегда incoming
+   (incoming перебирается первым, строгое `<` по расстоянию).
+4. **Drag:** `curveForShapeHandleDrag` — in правит `curve` предыдущей точки, out — своей; знак/
+   масштаб/клэмп как раньше (50 px = 1.0, −1…+1); preview синхронен с кривой; **одна undo
+   `Curve shape`**; `Esc`/клик-вне/смена выделения/lane switch чистят drag-state.
+5. **Double-click:** по **любому** усу = `Linear` (owner = точка-владелец сегмента: для in-уса —
+   предыдущая).
+6. **Pair/plugin/master лейны** идут общим путём (та же логика усов); новых i18n-ключей нет
+   (используется `Auto_ShapeHandleTip`).

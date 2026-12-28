@@ -11,6 +11,57 @@ reconstructed from the corresponding GitHub Releases; the product roadmap and
 the "what is delivered / still open" status live in
 [`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md) and the `docs/EPIC*_GAPS.md` files.
 
+## [0.1.8-alpha] - 2026-12-28
+
+Ninth alpha — **automation lane: two Bézier handles (incoming + outgoing) per selected point**.
+`docs/STUDIO_SPEC.md` is **1.47.0** (FR-AUT-6 note only, no requirement text amended); live
+status in `docs/EPIC9_GAPS.md` §5.4z14.
+
+### Fixed
+
+- **Bézier handles on a selected automation point (`3b8f2a5`, FR-AUT-6)** — merge `3b8f2a5`
+  (`merge: automation lane Bezier handles — incoming + outgoing per point (TE single-scalar
+  segment shape)`; branch `fix/automation-bezier-handles` from `main` `97e0e59`: `53bac24`;
+  6 files, +691/−58: `AutomationLaneLayout.h`, `AutomationLaneModel.h`, `MainComponent.{h,cpp}`,
+  `tests/test_studio.cpp`, `tests/test_integration.cpp`). Owner bug on 0.1.7: the selected
+  point showed a single handle and the right point's curve could not be edited.
+  - an **in-handle** edits the **previous** point's `curve` (the segment to the left), an
+    **out-handle** edits the selected point's `curve` (the segment to the right); the first
+    point has only out, the last only in, a single point has none;
+  - handle positions come from the engine `getBezierHandle` of the segment; the hit test returns
+    the nearest in/out handle and keeps the shared priority point → handle → band for hover,
+    mouse-down, double-click, cursor and tooltip;
+  - drag maps to `curveForShapeHandleDrag` (same sign/scale/clamp: 50 px = 1.0, −1…+1, live
+    preview synced with the curve), **one undo `Curve shape`**; double-click on either handle
+    = Linear; `Esc` / outside click / selection change / lane switch clear the drag; pair,
+    plugin and master lanes use the common path;
+  - tests: unit (1/2/3 points, edges, hit priorities, drag mapping, symmetry/clamp, display
+    sync, Linear) + integration (right/middle point drag bends the adjacent segment, `valueAt`,
+    Linear, undo/redo, delete to 1 point → no handles);
+  - review `approve with comments` (no blockers/majors; nits: dead `shapeHandleSideName`,
+    vacuous 1-point integration coordinates, MainComponent wiring not covered, hover highlight
+    cosmetics, in/out tie-break); gates on `53bac24`: Mac fast-set 3/3 (unit 323 / 280 851),
+    Linux Release `ctest` 12/12 (501.98 s), ASan 12/12 (635.41 s), `automation:*` 45/2480,
+    `add_test=12`, `check_ui_ascii.py src --i18n` OK.
+
+### Notes
+
+- **Known limitation (engine):** Tracktion's `AutomationCurve` stores **one** scalar `curve` per
+  point (shape of the segment to the next point) — both handles of a segment (out of the left
+  point / in of the right point) are the same value and move in sync; no independent in/out
+  tangents. When in and out handles coincide on screen, the hit test prefers incoming.
+- **Owner acceptance:** 0.1.6 (automation lane UX fix + linked-pair fader/pan/wheel trim) and
+  0.1.7 (MP3 export) were accepted by the owner on the installed builds; 0.1.8 is installed —
+  awaiting acceptance (`docs/MANUAL_TEST_P2.md` §3d `[2-1d]`).
+- **Postponed / deferred decisions (owner, 2026-12-27/28):** **Epic 10 / external devices
+  (XR18 devices) postponed** (FR-RTM-15 stays cancelled); **loop-record deferred** (takes are
+  recorded as clips — `Record` from the cursor creates a new clip-take, earlier takes kept);
+  **XR18 two-pass scheme** — 4 FX on record + 4 FX on track work/export
+  (`docs/AUDIO_PLAYBOOK.md`, `docs/presets/xr18-master-chain.json`).
+- **Knowledge hub (EN, markdown files, no DB):** `docs/AUDIO_PLAYBOOK.md` (103 lines),
+  `docs/DEV_PLAYBOOK.md`, `docs/SOURCES.md`, `docs/presets/`, `scripts/ops-audio/`, skills
+  `audio-playbook` / `studio-dev`.
+
 ## [0.1.7-alpha] - 2026-12-27
 
 Eighth alpha — **MP3 export in the studio**: every mix render (whole session or region) now writes
@@ -588,7 +639,8 @@ for macOS 12+ and Ubuntu 24.04+, built on Tracktion Engine + JUCE (C++20).
 - **Build/CI** (Epic 0): C++20 + pinned JUCE/Tracktion submodules; macOS +
   Ubuntu CI producing unsigned `.dmg` / `.deb` / `AppImage`.
 
-[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.7-alpha...HEAD
+[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.8-alpha...HEAD
+[0.1.8-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.7-alpha...v0.1.8-alpha
 [0.1.7-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.6-alpha...v0.1.7-alpha
 [0.1.6-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.5-alpha...v0.1.6-alpha
 [0.1.5-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.4-alpha...v0.1.5-alpha

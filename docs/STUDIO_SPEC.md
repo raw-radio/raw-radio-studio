@@ -5,8 +5,53 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.46.0
-> **Last updated:** 2026-12-27 (**delivery note: MP3 export in the studio — LAME 3.100 (LGPL,
+> **Document version:** 1.47.0
+> **Last updated:** 2026-12-28 (**delivery note: automation lane — two Bézier handles (incoming +
+> outgoing) per selected point; no requirement text amended, no requirement IDs added — FR-AUT-6
+> note**): merge **`3b8f2a5`** (`merge: automation lane Bezier handles — incoming + outgoing per
+> point (TE single-scalar segment shape)`; branch `fix/automation-bezier-handles` from `main`
+> `97e0e59`: `53bac24` `fix(ui): two Bezier handles (in/out) per selected automation point`; **6
+> files, +691/−58**: `src/ui/AutomationLaneLayout.h`, `AutomationLaneModel.h`,
+> `MainComponent.{h,cpp}`, `tests/test_studio.cpp`, `tests/test_integration.cpp`). Owner bug on
+> 0.1.7: an automation lane showed only one whisker on the selected point and the right point's
+> curve could not be edited — "basic Bézier curve functionality". Root cause: Tracktion's
+> `AutomationCurve` stores **one** scalar `curve` (−1…+1) per point (the shape of the segment to
+> the next point); the UI drew and hit-tested only the selected point's outgoing handle
+> (`index+1 < size`), so the right end of a segment had no handle. Fix: `ShapeHandleSide
+> {incoming, outgoing}` + `shapeHandleReferences`/`shapeHandleCurvePointIndex`; an in-handle
+> edits the **previous** point's `curve` (segment left), an out-handle edits its own (segment
+> right); both ends of one segment map to the same engine scalar and are drawn in sync (TE keeps
+> no independent in/out tangents — engine limitation); a selected interior point shows 2 diamond
+> handles, the first only out, the last only in, a single point none; positions come from the
+> engine `getBezierHandle` of the segment; `shapeHandleHitInfoAxis` returns the nearest handle
+> (in/out); `hitTestCurveBand`/`decideCurveBandMouseDown` carry `shapeSelectedPoint`/`shapeSide`
+> and keep the point → handle → band priority shared by hover/mouse-down/double-click/cursor/
+> tooltip; `curveForShapeHandleDrag` (sign/scale/clamp as before: 50 px = 1.0, −1…+1); paint
+> draws up to 2 handles of the selected point; drag takes owner/side from the hit test (in →
+> owner = prev.curve, preview in sync with the curve); **one undo `Curve shape`**; double-click
+> on an in-handle → Linear (owner = previous point); `Esc`/outside click/selection change/lane
+> switch clear the drag state; pair/plugin/master lanes go through the common path. **Review
+> (`code-reviewer`): `approve with comments`** (no blockers/majors; minors — not blockers: dead
+> `shapeHandleSideName`; the "1 point → no handles" integration check uses stale coordinates
+> (vacuous, covered by the unit test); the `MainComponent` wiring (selectedPoint = dragPoint+1
+> for in, preview) is not covered by tests; hover highlight does not compare selectedPoint
+> (cosmetic); the in/out tie-break at coincident positions is always incoming (undocumented)).
+> **Gates on `53bac24`:** Mac fast-set **3/3** (unit **323 / 280 851**); Linux 105 Release
+> **12/12** (501.98 s); ASan **12/12** (635.41 s), targeted `automation:*` 45/2480, new
+> integration ASan 56/56; `add_test=12`; `check_ui_ascii.py src --i18n` OK (no new strings — uses
+> `Auto_ShapeHandleTip`). Docs: `UX_AUTOMATION.md` §8.3, `MANUAL_TEST_P2.md` §3d `[2-1d]`,
+> `EPIC9_GAPS.md` §5.4z14, `HANDOFF_MIX_MASTERING.md` §7.47/§1/§11, `HANDOFF_NEXT_SESSION.md` §0,
+> `docs/README.md`, `USAGE.md`/`USAGE_RU.md` §13; changelog `[1.47.0]`. **Owner decisions
+> (2026-12-27/28):** 0.1.6 (auto-lane UX fix + pair trim) and 0.1.7 (MP3 export) accepted on the
+> installed builds; 0.1.8 installed — awaiting acceptance; **Epic 10 / external devices (XR18
+> devices) postponed** (FR-RTM-15 stays cancelled; spec to be updated on Epic 10 start: D36/ADR
+> 0008, `xr18_wet_pass.py` TODO, curated plugin set + closed freeware postponed with Epic 10);
+> **loop-record deferred** (owner records takes as clips: `Record` from the cursor = new clip-take
+> `<session>_<track>_Take_<n>.wav`, previous ones kept; `dupe` track from the same input);
+> **XR18 scheme: two-pass — 4 FX on record + 4 FX on track work/export**, multi-pass reamping
+> optional later (`docs/AUDIO_PLAYBOOK.md`, `docs/presets/xr18-master-chain.json`).
+>
+> **Last updated (previous),** 2026-12-27 (**delivery note: MP3 export in the studio — LAME 3.100 (LGPL,
 > shared lib), ID3v2.3, verified 320 kbps CBR companion for mix renders; NG11 rewritten, FR-MM-13
 > and FR-MST-7 revised, new FR-MST-8 and D35, NFR-L-6**): merge **`fe4632f`** (`merge: MP3 export
 > in the studio — LAME 3.100 (LGPL, shared lib), ID3v2.3, verified 320 kbps companion for mix
@@ -2144,7 +2189,7 @@ grid 0/0.5/1, 2-line gutter `AUTO TRK n` / `FX <param>`, readout from
 `ui.automationFxTarget`/`ui.automationMasterFxTarget` (fallback `Vol`), master plugin —
 curves/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), and the mixer
 `AUTO` badge min 24 px / hidden on strips < 54 px (`autoBadgeMinStripWidth = 54`) with
-`WR` on any track plugin recording — §5.4z8. **UX fix (2026-12-27, merge `8b836d4`; FR-AUT-6):** empty lane baseline + value pill (cached, hidden while busy/target missing; `Auto_EmptyLane` kept), value snap (volume 0.5/0.1 dB, pan 0.05/0.01, normalised 0.01/0.001), baseline magnet ±2 px, `Alt` disables grid+magnet, `Shift` drag ×0.1, horizontal-only drag keeps value, cached hover readout, shared hit test (`hitTestCurveBand`/`automationCurveHitAt`/`decideCurveBandMouseDown`), Bézier handle drag fixed (selection before the click; double-click Linear, `Esc` cancels; one point — no handle); no new keys (49 `Auto_*`); review delta `approve`; ASan gate `ctest` 12/12 (`612.06 s`), unit 318 / 278 962, `automation:*` 44/44 (2423); installed 0.1.5 lacks the fix — 0.1.6 build required (`EPIC9_GAPS.md` §5.4z12). |
+`WR` on any track plugin recording — §5.4z8. **UX fix (2026-12-27, merge `8b836d4`; FR-AUT-6):** empty lane baseline + value pill (cached, hidden while busy/target missing; `Auto_EmptyLane` kept), value snap (volume 0.5/0.1 dB, pan 0.05/0.01, normalised 0.01/0.001), baseline magnet ±2 px, `Alt` disables grid+magnet, `Shift` drag ×0.1, horizontal-only drag keeps value, cached hover readout, shared hit test (`hitTestCurveBand`/`automationCurveHitAt`/`decideCurveBandMouseDown`), Bézier handle drag fixed (selection before the click; double-click Linear, `Esc` cancels; one point — no handle); no new keys (49 `Auto_*`); review delta `approve`; ASan gate `ctest` 12/12 (`612.06 s`), unit 318 / 278 962, `automation:*` 44/44 (2423); installed 0.1.5 lacks the fix — 0.1.6 build required (`EPIC9_GAPS.md` §5.4z12). **Bézier handles fix (2026-12-28, merge `3b8f2a5`; FR-AUT-6):** a selected point shows up to **two** Bézier handles — in (edits the previous point's `curve`, segment left) and out (own `curve`, segment right); first point only out, last only in, a single point none; both ends of one segment edit the same TE scalar `curve` (the engine keeps one shape value per segment → they are drawn in sync, no independent in/out tangents); one undo `Curve shape`, double-click on either handle = Linear, `Esc` cancels; limit: tie-break at coincident in/out positions = incoming. Tests: unit (1/2/3 points, hit priority, drag mapping, clamp, sync, Linear) + integration (right/middle point drag bends the adjacent segment, `valueAt`, Linear, undo/redo, 1 point no handles). Review `approve with comments` (nits only); Mac fast-set 3/3 (unit 323 / 280 851), Linux Release/ASan `ctest` 12/12, `automation:*` 45/2480; `EPIC9_GAPS.md` §5.4z14. |
 | FR-AUT-7 | **Persistence and format compatibility.** Curves live **inside** `.tracktionedit` (the engine-native, documented place) and round-trip on save / open / relocation; R5 writes **no second copy** into `notes.json`. A project whose curve references a parameter that no longer exists (renamed track, removed plugin) must still **open**: the orphan curve is ignored and reported, not fatal, and playback falls back to the static value. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — dmg/install DONE (devops, 2026-12-21): build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI not launched — installed — awaiting owner acceptance) — **partial:** curves in `.tracktionedit` round-trip on save/open/relocation (tests); `warnAboutOrphanAutomationCurves()` at open scans `AUTOMATIONCURVE` in `edit->state` (including clip-plugin parameters and the legacy `name` property fallback) and adds the studio warning `warning: ignored orphan automation curve for missing parameter '<paramID>'` — never fatal, never deletes (the ghost state survives save); UI key `Auto_OrphanIgnored` — P2-1d (delivered merge `f52f156` (`ef80e71` + fix `553e40c`): `getIgnoredOrphanAutomationCount()` + lane hint/status `Auto_OrphanIgnored`/`Auto_OrphanLane`); no second copy in `notes.json`. Earlier: open/reopen round-trip only (2026-12-15). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** v4 fields in `MixRecipe`/scenes, strict parser (v1..v4), minimal writer (old files stay v3), duplicate `automation[]` now rejected for all versions (was last-wins); reopen master-mute fail-closed — §3.9. **P2-2c recipe v5 — delivered (merge `56ca1ba`, 2026-12-22; `feat/p2-2c-recipe-v5` from `main` `11fed4f`: `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368)):** `MixRecipe` v5 adds `pluginAutomation[]` (root and scenes; builtin or external identity; `paramId`; normalised 0..1 `value`; 10 000 points / 1000 entries), the parser accepts v1..v5 and keeps v1–v4 byte-identical on write; scenes v5 use the same parse/apply; `--apply-mix`/`MixFileModel` accept v1..v5 — §3.9. **P2-1e verification — delivered (2026-12-24, merge `fdf16e6`; `feat/p2-1e-verification` from `main` `762f4da`: `e9672f3` + fix `2c9a180`; review `approve with comments` on `e9672f3`; ASan gate on `2c9a180` (105, incremental) 12/12 `521.51 s`, targeted `automation:*` 42/42 (2 272); Release unit 271 / 193 303, new P2-1e 5/5 (262 assertions), `automation:*` 42/42 (2 273), regress 80/80 (7 497), `add_test=12`):** five new integration tests — track/pair volumes and pair pan change the render (12.00 dB / 12.00 dB / 7.23 dB RMS); curves and modes survive reopen and a moved session directory with no second copy of curves in `notes.json`; ghost curves on the master and a linked pair open, warn, keep `getIgnoredOrphanAutomationCount()==2` and survive a third reopen; master mute silences the render with a master pan curve; a muted track with a volume curve renders silent and solo keeps the mute/curve. |
 | FR-AUT-8 | **Boundaries.** **No plugin-parameter automation** in v1 (the FR-MM-6 note; plan §9 п.13), no trim/relative mode (the engine exposes none), no MIDI-learn / control-surface automation arming, no tempo-mapped curves, and no automation of the monitoring limiter or any monitoring-path control (FR-MX-6). | [hard] | **partial — P2-2a core delivered (2026-12-21, merge `a666dee`)** (`0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1 450), regression 100/100 (4 846); ASan on `0ee88b9`/`dcb3063` failed on a test UAF — not production code): effects on tracks (incl. return/bus) and master via `getTrackPluginAutomatableParameters`/`getMasterPluginAutomatableParameters`, `get/set/clearPluginParameterAutomation` (normalized 0..1, undo `Plugin parameter automation`/`Clear plugin parameter automation`, `persist=false`, `bypass=false`, `updateToFollowCurve`, `restartPlayback`, save), point CRUD through the plugin kind of `AutomationCurveTarget`, static guards (`setPluginParameterValue`, `ExternalPluginParameterUndoAction`); `PluginParameterMap.h` (normalized ↔ native via `NormalisableRange`, `validatePoints`, max 10 000 points); protected `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter` and instruments/clip plugins excluded; track plugin shares `Track::automationMode` with volume/pan; master plugin curves/read/recipe without write/mode (**P2-2b**); orphan tests (paramID gone/plugin removed/clip-plugin ghost); render builtin/external/master ≥ 1 dB RMS (measured ~8.5/8.5/9.54 dB); state+curve/reopen/relocation. **Out of v1:** clip plugins and instruments. **P2-2c recipe v5 — delivered (2026-12-22, merge `56ca1ba`; `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `automation:*` 29/29 (1 451), `plugin transfer*` 13/13 (462)):** `pluginAutomation[]` in the recipe (root and scenes) — `scope` track/bus/master, one plugin identity branch (builtin `builtin`+`index`, or external `vendor`+`name`+`ordinal`), `paramId`, required `points` (empty = clear; `value` normalised 0..1, `curve` −1..1, 10 000 points / 1000 entries), unknown keys/duplicates refused; phase-1 validation/resolve against planned inserts and exact removals, keep-set for `pluginsExact`, deferred `paramId` check for a planned external (structural writes suppressed until success), missing plugin/parameter `optional` → warning + skip / required → error, protected/instrument/clip refused; phase 2 `persist=false`, `sameCurve` skip only with `pluginsExact`, sparse repeat as a form record, `pluginAutomationChanged` in `anythingChanged`, `onlyExternalRecipe` accounts for it; scenes v5; `--apply-mix`/`MixFileModel` v1..v5. **P2-2b plugin parameter write-on-move — delivered (2026-12-22, merge `8ea56b9`; `feat/p2-2b-plugin-write` from `main` `374a057`: `c355aee`; review `approve with comments` on `c355aee`; gate 2 on `c355aee` Release 12/12 `385.04 s` + ASan 12/12 `444.56 s`; unit 244 / 184 132, `automation:*` 33/33 (1 741), `mix recipe v5:*` 5/5 (368), `mix recipe v4:*` 2/2 (196), `mix recipe*,mix scenes*,clipEdits:*` 40/40 (1 831), `plugin transfer*` 13/13 (462)):** `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue` (normalised 0..1); pass = one undo `Automation pass`, one save, empty pass no undo/save, `persist=false` no write; engine gesture begin/end + `setParameter(pluginparam::normalisedToNative(...), sendNotification)`, 10 Hz flush; NaN/±Inf / outside 0..1 refused (EN error, no clamp); track plugin shares `Track::automationMode`, `read`/not-playing/`isRecording`/`isRendering` refused, mode change keeps points; **master plugin write refused**; touch/write punch-out, latch until stop, plugin-carrying play-start punch-in; refusals master/clip/instrument/protected/inactive/missing/no param, second target, volume/pan↔plugin pass, mutation API during an open pass; linked-pair member plugin write allowed (pair API only volume/pan; separate test), volume/pan pair refusal kept. **P2-2d plugin parameter UI — delivered (2026-12-22, merge `4735bd4`; `feat/p2-2d-plugin-ui` from `main` `e5ec6f4`: `added2b` + `a727faf` + `e9cd17a` + `e9184eb`; review `changes requested` on `a727faf` (B1, M1 54 px, minors) → delta `approve with comments` on `e9cd17a`; gate 2 on `e9184eb` Release 12/12 `387.21 s` + ASan 12/12 `448.98 s`; unit 245 / 185 437, `automation:*` 37/37 (2 032), `fx panel*` 2/2 (174), `automation fx picker:*` 1/1 (41)):** FX chip `FX ▾` + popover, plugin lane (normalised 0..1, 2-line gutter, readout cache), master plugin read/points only (mode disabled + `Auto_MasterPluginNoWrite`, no `WR`), builtin `ParamRow` `AUTO`/`WR` + write-on-move drag (B1 refusal never falls into static), external `Editor`/`Automation` view (editor hidden, not destroyed) + 28 px rows, mixer `AUTO` min 24 px / hidden < 54 px, 10 new keys #40–#49 (49 `Auto_*` total); clip plugins/instruments remain out of v1, pair lane has no `FX` chip — §5.4z8. **P2-2a–2d delivered, 2e docs; next — P2-1e + owner acceptance.** |
 
@@ -3992,6 +4037,33 @@ This section is maintained by hand and updated on every merged PR that changes d
 requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loosely.
 
 ### [Unreleased]
+
+### [1.47.0] — 2026-12-28 — Automation lane: two Bézier handles (incoming + outgoing) per selected point (FR-AUT-6)
+
+- **Delivery note — no requirement text amended, no requirement IDs added** (FR-AUT-6 status note
+  only). Merge **`3b8f2a5`** (`fix/automation-bezier-handles` from `main` `97e0e59`: `53bac24`;
+  **6 files, +691/−58**: `AutomationLaneLayout.h`, `AutomationLaneModel.h`, `MainComponent.{h,cpp}`,
+  `tests/test_studio.cpp`, `tests/test_integration.cpp`); review `approve with comments` (nits
+  only: dead `shapeHandleSideName`, vacuous 1-point integration coordinates, MainComponent
+  wiring not covered, hover highlight cosmetics, in/out tie-break); gates on `53bac24`: Mac
+  fast-set **3/3** (unit **323 / 280 851**), Linux Release **12/12** (501.98 s), ASan **12/12**
+  (635.41 s), targeted `automation:*` 45/2480, `add_test=12`, `check_ui_ascii.py src --i18n` OK.
+- **Fix (owner bug on 0.1.7):** a selected automation point shows **two** Bézier handles — an
+  in-handle that edits the **previous** point's `curve` (segment left) and an out-handle that
+  edits its own `curve` (segment right). First point — out only, last — in only, a single point
+  — none. Handles sit at the engine `getBezierHandle` of their segment; hit test returns the
+  nearest in/out handle with the shared point → handle → band priority; drag maps to
+  `curveForShapeHandleDrag` (sign/scale/clamp unchanged, 50 px = 1.0, −1…+1); one undo `Curve
+  shape`; double-click on either handle = Linear; `Esc`/outside click/selection change/lane
+  switch clear the drag; pair/plugin/master lanes use the common path.
+- **Engine limitation (documented):** Tracktion's `AutomationCurve` stores **one** scalar `curve`
+  per point (shape of the segment to the next point) — the out-handle of the left point and the
+  in-handle of the right point are the same value and move in sync; no independent in/out
+  tangents.
+- **Owner decisions (2026-12-27/28):** 0.1.6 accepted (auto-lane baseline/snap/handles/readout +
+  pair fader/pan/wheel), 0.1.7 accepted (MP3 export); 0.1.8 installed — awaiting acceptance;
+  **Epic 10 / external devices postponed**; **loop-record deferred**; XR18 **two-pass** (4 FX on
+  record + 4 FX on work/export).
 
 ### [1.46.0] — 2026-12-27 — MP3 export in the studio: LAME 3.100 (LGPL shared lib), ID3v2.3, verified 320 kbps companion (FR-MST-8, D35)
 

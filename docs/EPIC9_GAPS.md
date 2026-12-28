@@ -2826,7 +2826,7 @@ duplicated logic in `planPlugin`; all documented here.
 
 ### 5.4z4 P2-1d lane UI — **delivered (FR-AUT-6; merge `f52f156`, 2026-12-21)**
 
-> **Status (2026-12-21): delivered in `main`.** Branch `feat/p2-1d-lane-ui` from `main` `689e42c`
+> **Status (2026-12-21): delivered in `main`; Bézier handles follow-up (two handles in/out per selected point) delivered merge `3b8f2a5`, 2026-12-28 — §5.4z14.** Branch `feat/p2-1d-lane-ui` from `main` `689e42c`
 > — commit `ef80e71` (`feat(studio): automation lane UI — layout, points, snap, badges, Auto_*
 > keys (P2-1d, FR-AUT-6)`) + fix `553e40c` (`fix(studio): P2-1d review fixes — engine bezier
 > parity, badge reserves B/FX, idle cache gating`) → **merged `f52f156`** (`merge: P2-1d automation
@@ -3495,6 +3495,71 @@ duplicated logic in `planPlugin`; all documented here.
   1.46.0 (NG11, FR-MM-13, FR-MST-7/8, NFR-L-6, D28/D35), `adr/0007-mp3-encoding-lame.md`,
   `HANDOFF_MIX_MASTERING.md` §7.46/§1/§11, `HANDOFF_NEXT_SESSION.md` §0, `docs/README.md`.
 
+### 5.4z14 Automation lane: two Bézier handles (in/out) per selected point (FR-AUT-6) — **delivered (merge `3b8f2a5`, 2026-12-28)**
+
+> **Delivery note — no requirement text amended, no requirement IDs added** (FR-AUT-6 status only).
+> Merge **`3b8f2a5`** (`merge: automation lane Bezier handles — incoming + outgoing per point (TE
+> single-scalar segment shape)`; branch `fix/automation-bezier-handles` from `main` `97e0e59`:
+> `53bac24` `fix(ui): two Bezier handles (in/out) per selected automation point`; **6 files,
+> +691/−58**: `src/ui/AutomationLaneLayout.h`, `AutomationLaneModel.h`, `MainComponent.{h,cpp}`,
+> `tests/test_studio.cpp`, `tests/test_integration.cpp`).
+
+- **Owner bug (0.1.7):** automation lane — "both points should have 2 whiskers (Bézier tangent
+  handles); now selecting a point shows one whisker on the left, and selecting the right point
+  cannot change the curve — basic Bézier curve functionality".
+- **Root cause:** Tracktion's `AutomationCurve` stores **one** scalar `curve` (−1…+1) per point
+  (shape of the segment to the next point); the UI drew and hit-tested only the selected point's
+  out-handle (`index+1 < size`), so the right point had no in-handle.
+- **Fix:** `AutomationLaneLayout.h` — `ShapeHandleSide {incoming, outgoing}`,
+  `shapeHandleReferences`, `shapeHandleCurvePointIndex`, `incomingShapeHandleAxis`/
+  `outgoingShapeHandleAxis`/`shapeHandleForSelectionAxis`, `shapeHandleHitInfoAxis` (nearest
+  in/out handle), `CurveBandHit` with `shapeSelectedPoint`/`shapeSide`;
+  `hitTestCurveBand`/`decideCurveBandMouseDown` distinguish in/out (priority point → handle →
+  band, shared by hover/mouse-down/double-click/cursor/tooltip); handle position = engine
+  `getBezierHandle` of the segment. `AutomationLaneModel.h` — `curveForShapeHandleDrag`: in-handle
+  edits the **previous** point's `curve` (segment left), out-handle its own (segment right);
+  sign/scale/clamp unchanged (50 px = 1.0, −1…+1). `MainComponent.{h,cpp}` — paint draws up to
+  **2 diamonds** for the selected point; drag takes owner/side from the hit test (in → owner =
+  prev.curve, preview synced); **one undo `Curve shape`**; double-click on an in-handle → Linear
+  (owner = previous point); `Esc`/outside click/selection change/lane switch clear the drag
+  state; cursor/tooltip via the shared hit test; pair/plugin/master lanes use the common path.
+- **Semantics / engine limitation:** an interior selected point has 2 handles (in + out); first —
+  out only; last — in only; 1 point — none. Both ends of a segment (out of the left / in of the
+  right) reflect the **same** scalar and are drawn in sync — TE keeps no independent in/out
+  tangents.
+- **Tests:** unit "in/out shape handles…" (1/2/3 points, edges, hit priorities and both handles,
+  drag mapping, symmetry/clamp, display sync, Linear; old expectations updated — the last point
+  now has an in-handle); integration (`tests/test_integration.cpp`): headless 3 points — select
+  right/middle, drag in-handle changes the previous point's `curve`, `valueAt` changes,
+  double-click Linear, undo/redo, delete down to 1 point → no handles.
+- **Review (`code-reviewer`): `approve with comments`** (no blockers/majors; minors-nits, not
+  blockers: dead `shapeHandleSideName`; the integration "1 point → no handles" check uses stale
+  coordinates (vacuous, covered by the unit test); `MainComponent` wiring (selectedPoint =
+  dragPoint+1 for in, preview) not covered by tests; hover highlight does not compare
+  selectedPoint (cosmetic); in/out tie-break at coincident positions is always incoming
+  (undocumented)).
+- **Gates on `53bac24`:** Mac fast-set **3/3** (unit **323 / 280 851**); Linux 105 Release
+  **12/12** (501.98 s); ASan **12/12** (635.41 s), targeted `automation:*` 45/2480, new
+  integration ASan 56/56; `add_test=12`; `check_ui_ascii.py src --i18n` OK (no new strings —
+  `Auto_ShapeHandleTip` reused).
+- **Open follow-ups (not blockers):** automation nits (double `getPairAutomation`, readout cache
+  key, double hit-test, clamped-pan fallback, `shapeHandleSideName`, tie-break in/out,
+  MainComponent wiring coverage).
+- **Owner decisions (2026-12-27/28):** 0.1.6 (auto-lane UX fix + pair trim) and 0.1.7 (MP3
+  export) **accepted** on installed builds; 0.1.8 installed — awaiting acceptance; **Epic 10 /
+  external devices (XR18 devices) postponed** (FR-RTM-15 stays cancelled; spec to be updated on
+  Epic 10 start: D36/ADR 0008, `xr18_wet_pass.py` TODO, curated plugin set + closed freeware
+  postponed with Epic 10); **loop-record deferred** (owner writes takes as clips: `Record` from
+  the cursor = new clip-take `<session>_<track>_Take_<n>.wav`, previous ones kept, list in track
+  name tooltip/`notes.json`; `dupe` track from the same input); XR18 scheme **two-pass** — 4 FX
+  on record + 4 FX on track work/export; multi-pass reamping optional later
+  (`docs/AUDIO_PLAYBOOK.md`, `docs/presets/xr18-master-chain.json`). Knowledge hub (EN,
+  markdown files, no DB): `AUDIO_PLAYBOOK.md` (103 lines), `DEV_PLAYBOOK.md`, `SOURCES.md`,
+  `docs/presets/`, `scripts/ops-audio/`, skills `audio-playbook`/`studio-dev`.
+- **Docs:** `STUDIO_SPEC.md` 1.47.0 (FR-AUT-6 note), `UX_AUTOMATION.md` §8.3,
+  `MANUAL_TEST_P2.md` §3d `[2-1d]`, `USAGE.md`/`USAGE_RU.md` §13, `HANDOFF_MIX_MASTERING.md`
+  §7.47/§1/§11, `HANDOFF_NEXT_SESSION.md` §0, `docs/README.md`, `CHANGELOG.md` `[0.1.8-alpha]`.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -3566,7 +3631,7 @@ duplicated logic in `planPlugin`; all documented here.
 | R5-3 — automation lane UI | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; review `approve with comments` on `553e40c`; gate 2 on `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §5.4z4: `AutomationLaneLayout.h`/`AutomationSnap.h`/`AutomationLaneModel.h`, lane in `MainComponent` (64 px, master lane, points/Bézier, modes, snap, live pass area, orphan hint, EditActionLock `"automation"`, pair lane via pair API), point API, `AUTO`/`WR` badges, all 39 `Auto_*` keys; unit 241 / 183 835, `automation:*` 24/24 (1006); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 | R5-4 — persistence, tests, docs | FR-MM-6, **FR-AUT-7** | **delivered — merge `f95bbd2`** (1a: curves round-trip across save/open/relocation, orphan scan warns `warning: ignored orphan automation curve for missing parameter '<paramID>'`, never fatal; UI `Auto_OrphanIgnored` — 1d `f52f156`) + **P2-1e verification merge `fdf16e6`** (`feat/p2-1e-verification` from `762f4da`: `e9672f3` + fix `2c9a180`; review `approve with comments`; ASan gate on `2c9a180` 12/12 `521.51 s`; five new tests: renders ≥ 1 dB RMS with track/pair curves, reopen + moved session directory without a second copy in `notes.json`, master/pair orphan ghosts warn + `count==2` + survive third reopen, master mute with a master pan curve, muted track with volume curve + solo; unit 271 / 193 303, new P2-1e 5/5 (262), `automation:*` 42/42 (2 273), regress 80/80 (7 497)); **manual acceptance pending (owner, `f52f156`)** |
 | R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | **delivered — merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §5.4z2: v4 fields/capture/apply/conflicts, duplicates rejected (`automation[]` tightening for v1–v3), cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
-| R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; **P2-1e verification delivered merge `fdf16e6`** (§5.4z10); ручная приёмка P2 на установленной `f52f156` — pending у владельца; dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
+| R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; **P2-1e verification delivered merge `fdf16e6`** (§5.4z10); **Bézier handles fix (two in/out handles per selected point) merge `3b8f2a5`** (§5.4z14, 2026-12-28); ручная приёмка P2 — pending у владельца (0.1.6/0.1.7 accepted by owner; 0.1.8 installed — awaiting acceptance); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 | R5-7 — plugin parameter automation core (P2-2a) | FR-MM-6, **FR-AUT-8** | **delivered — merge `a666dee`** (`feat/p2-2a-plugin-automation-core`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`), §5.4z5: `PluginParameterMap.h`, listing builtin/external on tracks/master, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, orphan/render/reopen; scope v1 — effects on tracks/bus/master (clip plugins/instruments out); next **2b** write-on-move → **2c** recipe v5 → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
 | R5-8 — recipe v5 (`pluginAutomation[]`, P2-2c) | FR-MM-6, **FR-AUT-7/8** | **delivered — merge `56ca1ba`** (`feat/p2-2c-recipe-v5` from `main` `11fed4f` (code base `a666dee`): `985aac9` + fix `1fdba0d`; review `approve with comments` on `985aac9` → delta `approve with comments` on `1fdba0d`; gate 2 on `1fdba0d` Release 12/12 `381.80 s` + ASan 12/12 `438.99 s`), §5.4z6: `MixRecipe` v5 `pluginAutomation[]` (scope track/bus/master; builtin or external identity; 10 000 points/1000 entries), minimal writer (v1–v4 byte-identical), capture, apply (phase 1 + deferred planned-external `paramId` check, keep-set), scenes v5, `--apply-mix`/`MixFileModel` v1..v5; unit 244 / 184 132, `mix recipe v5:*` 5/5 (368), `automation:*` 29/29 (1 451); next **2b** write-on-move → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
 | R5-9 — plugin parameter write-on-move (P2-2b) | FR-MM-6, **FR-AUT-3/4/5/8** | **delivered — merge `8ea56b9`** (`feat/p2-2b-plugin-write` from `main` `374a057`: `c355aee`; review `approve with comments` on `c355aee`; gate 2 on `c355aee` Release 12/12 `385.04 s` + ASan 12/12 `444.56 s`), §5.4z7: `begin/update/endPluginAutomationWrite`, `isPluginParameterAutomationRecording`, `getPluginParameterAutomationValue`; pass = one undo `Automation pass`, one save, empty pass no undo/save; track plugin shares `Track::automationMode`; touch/write punch-out, latch to stop, play-start punch-in; master/clip/instrument/protected/inactive/missing/no-param refusal; second target and volume/pan↔plugin pass mutual exclusion; mutation API refused during an open pass; linked-pair member plugin write allowed (volume/pan pair refusal kept); unit 244 / 184 132, `automation:*` 33/33 (1 741); next **2d** UI lane picker/FX ParamRow → **2e**; install new build — after 2d / by decision |
