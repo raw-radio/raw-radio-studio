@@ -134,7 +134,7 @@ licensing/corresponding-source section).
   `338ca03`** (R7-1 `context.json` export, R7-2 `mentor/opencode/` skill + read-only agent, R7-3
   verifier `scripts/check-mentor-context.py` + 5 acceptance cases; FR-MM-16 partial; manual run
   with a real model pending — `MANUAL_TEST_AGENT.md`; in-app Assistant — separate owner decision,
-  NG12; §5.7); **new dmg install 2026-12-27 (0.1.7, build `bdafaf5`/tag `v0.1.7-alpha`; MP3 export merge
+  NG12; §5.7); **new dmg install 2026-12-28 (0.1.8, build `b3591b5`/tag `v0.1.8-alpha`; automation lane Bézier handles fix merge `3b8f2a5` — two in/out handles per selected point; dmg `dist/raw-radio-studio-0.1.8-macos-arm64.dmg` — 15 642 590 B, mtime 2026-12-28 15:25:12 MSK, sha256 `68d9ba10000d900cf816f481ef6f08dc34725ff68783cd2444db27aacf621485`, `hdiutil verify` VALID, guard `check-lame-bundle.sh` OK, `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` in dmg; binary `11eca61e…` 33 559 104 B, `--version` 0.1.8; clean `git archive` snapshot, fast-set 3/3, build 3668 s, ccache 37.12 %; atomic swap, quarantine removed (`xattr -lr` empty), GUI not launched; rollback `…20261228T122533Z/` = 0.1.7 `cc27772a…`; AppImage 0.1.8 (105) `raw-radio-studio-0.1.8-x86_64.AppImage` 17 426 936 B sha256 `d2614771…`, `--version` 0.1.8, `.deb` 14 014 464 B sha256 `4865a6d4…`)** — installed, awaiting owner acceptance; previous dmg install 2026-12-27 (0.1.7, build `bdafaf5`/tag `v0.1.7-alpha`; MP3 export merge
   `fe4632f` — LAME 3.100 shared lib `libmp3lame.0.dylib` in `Contents/Frameworks`, ID3v2.3,
   320 kbps CBR; dmg `dist/raw-radio-studio-0.1.7-macos-arm64.dmg` — 15 641 339 B, mtime
   2026-12-27 21:08:14 MSK, sha256 `d56a348a817b3b02e1db8373667e07c6e88dbd4fe96ccaeec70ce7c0cdf15b25`,
@@ -151,7 +151,7 @@ licensing/corresponding-source section).
   §5.4z14; review `approve with comments`; Mac fast-set 3/3 unit 323 / 280 851, Linux
   Release/ASan `ctest` 12/12, `automation:*` 45/2480; spec **1.47.0**); **owner decisions
   (2026-12-27/28): Epic 10 / external devices postponed (FR-RTM-15 stays cancelled), loop-record
-  deferred, XR18 two-pass scheme** (`AUDIO_PLAYBOOK.md`); **AppImage 0.1.7 (105)** —
+  deferred, XR18 two-pass scheme** (`AUDIO_PLAYBOOK.md`); **AppImage 0.1.8 (105)** — `raw-radio-studio-0.1.8-x86_64.AppImage` 17 426 936 B sha256 `d2614771…`, `--version` 0.1.8, `usr/lib/libmp3lame.so.0` + `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` inside, built with guard; `.deb` 14 014 464 B sha256 `4865a6d4…` (both in `~/projects/raw-radio/artifacts/`); previous **AppImage 0.1.7 (105)** —
   `raw-radio-studio-0.1.7-x86_64.AppImage` 17 418 744 B sha256 `dc71aee7…`, `--version` 0.1.7,
   `usr/lib/libmp3lame.so.0` + `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` inside, built with
   guard; `.deb` 14 023 146 B sha256 `52660c9a…` (both in `~/projects/raw-radio/artifacts/`);
