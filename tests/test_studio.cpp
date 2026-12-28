@@ -16602,8 +16602,9 @@ TEST_CASE ("automation lane: time/value mapping round-trip and zoom-independent 
                                    { (int) std::lround (px.x), (int) std::lround (px.y) },
                                    windows[0], area, band) == 0);
 
-    // Shape handle: chord midpoint at curve 0; hit radius 8 px; only for a selected
-    // point with a right neighbour; curve != 0 moves the handle.
+    // Shape handle: chord midpoint at curve 0; hit radius 8 px; the selected point's
+    // out-handle (first point) and in-handle (last point, same segment scalar);
+    // curve != 0 moves the handle.
     const std::vector<automation::Point> segment {
         { 10.0, -6.0f, 0.0f }, { 30.0, 0.0f, 0.0f } };
     const auto handle = autocurve::shapeHandle (segment, automation::Parameter::Volume, 0);
@@ -16620,8 +16621,10 @@ TEST_CASE ("automation lane: time/value mapping round-trip and zoom-independent 
     CHECK_FALSE (autolane::shapeHandleHit (segment, automation::Parameter::Volume, 0,
                                            handleInt + juce::Point<int> (12, 0), windows[0], area,
                                            band));
-    CHECK_FALSE (autolane::shapeHandleHit (segment, automation::Parameter::Volume, 1, handleInt,
-                                           windows[0], area, band));
+    // Last point: no out-handle, but the same segment's in-handle is hittable
+    // (0.1.7 owner bug: the right point of a segment could not bend the curve).
+    CHECK (autolane::shapeHandleHit (segment, automation::Parameter::Volume, 1, handleInt,
+                                     windows[0], area, band));
 
     // Curve shape: the engine's `getBezierPoint` uses jlimit(-1,1,curve*2), so
     // curve 0.5 at the chord midpoint of 10..30 is x = 25 (not 20).
@@ -17042,10 +17045,13 @@ TEST_CASE ("automation lane: curve band hit-test returns the selected Bézier ha
     CHECK (hit.pointIndex == -1);
     CHECK (hit.shapeHandle == -1);
 
-    // The last point has no right neighbour -> no handle.
+    // The last point has no out-handle, but its in-handle bends the SAME segment
+    // (curve owner = previous point 0).
     hit = autolane::hitTestCurveBand (points, axis, 1, handleMouse, window, area, band);
     CHECK (hit.pointIndex == -1);
-    CHECK (hit.shapeHandle == -1);
+    CHECK (hit.shapeHandle == 0);
+    CHECK (hit.shapeSelectedPoint == 1);
+    CHECK (hit.shapeSide == autolane::ShapeHandleSide::incoming);
 
     // Far from both -> empty band.
     hit = autolane::hitTestCurveBand (points, axis, 0, { (int) band.getX() + 2,
@@ -17110,6 +17116,199 @@ TEST_CASE ("automation lane: curve band hit-test returns the selected Bézier ha
         CHECK (wide.getWidth() == juce::jmax (1, band.getWidth() - 4));
         CHECK (wide.getX() == band.getX() + 2);
         CHECK (wide.getRight() <= band.getRight() - 2);
+    }
+}
+
+// 0.1.7 owner bug (P2-1d): two Bezier handles per selected point in the TE model.
+// A segment's single scalar `curve` (owned by its left point) is bent from BOTH
+// endpoints: the left point's out-handle and the right point's in-handle.
+TEST_CASE ("automation lane: in/out shape handles on the selected point (two whiskers)")
+{
+    using namespace rrs;
+
+    const juce::Rectangle<int> area { 0, 0, 800, 400 };
+    const juce::Rectangle<int> laneRect { 8, 20, 784, 64 };
+    const auto band = autolane::curveBandFor (laneRect);
+    const auto window = timeline_view::fromLength (100.0);
+    const auto axis = autolane::ValueAxis::volume;
+
+    // --- 1 point: no handles at all ------------------------------------------------
+    {
+        const std::vector<automation::Point> one { { 10.0, -6.0f, 0.0f } };
+        CHECK (autolane::shapeHandleReferences (one, 0).empty());
+        CHECK_FALSE (autolane::incomingShapeHandleAxis (one, axis, 0).valid);
+        CHECK_FALSE (autolane::outgoingShapeHandleAxis (one, axis, 0).valid);
+        CHECK_FALSE (autolane::shapeHandleHit (one, automation::Parameter::Volume, 0,
+                                               { 10, 10 }, window, area, band));
+    }
+
+    // --- 2 points: first = out only, last = in only (same segment, same scalar) ---
+    const std::vector<automation::Point> two { { 10.0, -6.0f, 0.0f },
+                                               { 30.0, 0.0f, 0.0f } };
+    {
+        const auto refsFirst = autolane::shapeHandleReferences (two, 0);
+        REQUIRE (refsFirst.size() == 1);
+        CHECK (refsFirst[0].side == autolane::ShapeHandleSide::outgoing);
+        CHECK (refsFirst[0].curvePointIndex == 0);
+        CHECK (refsFirst[0].selectedPointIndex == 0);
+        CHECK_FALSE (autolane::incomingShapeHandleAxis (two, axis, 0).valid);
+        REQUIRE (autolane::outgoingShapeHandleAxis (two, axis, 0).valid);
+
+        const auto refsLast = autolane::shapeHandleReferences (two, 1);
+        REQUIRE (refsLast.size() == 1);
+        CHECK (refsLast[0].side == autolane::ShapeHandleSide::incoming);
+        CHECK (refsLast[0].curvePointIndex == 0);
+        CHECK (refsLast[0].selectedPointIndex == 1);
+        REQUIRE (autolane::incomingShapeHandleAxis (two, axis, 1).valid);
+        CHECK_FALSE (autolane::outgoingShapeHandleAxis (two, axis, 1).valid);
+
+        // In-handle of the right point is the SAME engine handle position as the
+        // left point's out-handle (one scalar per segment).
+        const auto outPx = autolane::shapeHandlePixelForSelection (
+            two, axis, 0, autolane::ShapeHandleSide::outgoing, window, area, band);
+        const auto inPx = autolane::shapeHandlePixelForSelection (
+            two, axis, 1, autolane::ShapeHandleSide::incoming, window, area, band);
+        CHECK (inPx.x == doctest::Approx (outPx.x));
+        CHECK (inPx.y == doctest::Approx (outPx.y));
+
+        const juce::Point<int> handleMouse ((int) std::lround (inPx.x),
+                                            (int) std::lround (inPx.y));
+        auto hit = autolane::hitTestCurveBand (two, axis, 1, handleMouse, window, area, band);
+        CHECK (hit.pointIndex == -1);
+        CHECK (hit.shapeHandle == 0);
+        CHECK (hit.shapeSelectedPoint == 1);
+        CHECK (hit.shapeSide == autolane::ShapeHandleSide::incoming);
+
+        auto decision = autolane::decideCurveBandMouseDown (two, axis, 1, handleMouse, window,
+                                                            area, band);
+        CHECK (decision.action == autolane::CurveBandMouseDownAction::dragHandle);
+        CHECK (decision.pointIndex == 0);
+        CHECK (decision.selectedPointIndex == 1);
+        CHECK (decision.handleSide == autolane::ShapeHandleSide::incoming);
+    }
+
+    // --- 3 points: middle point has BOTH handles; each maps to its segment owner --
+    const std::vector<automation::Point> three { { 10.0, -12.0f, 0.0f },
+                                                 { 30.0, 0.0f, 0.0f },
+                                                 { 50.0, -6.0f, 0.0f } };
+    {
+        const auto refsMid = autolane::shapeHandleReferences (three, 1);
+        REQUIRE (refsMid.size() == 2);
+        CHECK (refsMid[0].side == autolane::ShapeHandleSide::incoming);
+        CHECK (refsMid[0].curvePointIndex == 0);
+        CHECK (refsMid[1].side == autolane::ShapeHandleSide::outgoing);
+        CHECK (refsMid[1].curvePointIndex == 1);
+
+        const auto inPx = autolane::shapeHandlePixelForSelection (
+            three, axis, 1, autolane::ShapeHandleSide::incoming, window, area, band);
+        const auto outPx = autolane::shapeHandlePixelForSelection (
+            three, axis, 1, autolane::ShapeHandleSide::outgoing, window, area, band);
+        CHECK (inPx.x == doctest::Approx (autolane::shapeHandlePixel (
+                                   three, axis, 0, window, area, band).x));
+        CHECK (outPx.x == doctest::Approx (autolane::shapeHandlePixel (
+                                    three, axis, 1, window, area, band).x));
+
+        const juce::Point<int> inMouse ((int) std::lround (inPx.x),
+                                        (int) std::lround (inPx.y));
+        const juce::Point<int> outMouse ((int) std::lround (outPx.x),
+                                         (int) std::lround (outPx.y));
+
+        auto hit = autolane::hitTestCurveBand (three, axis, 1, inMouse, window, area, band);
+        CHECK (hit.pointIndex == -1);
+        CHECK (hit.shapeHandle == 0);
+        CHECK (hit.shapeSelectedPoint == 1);
+        CHECK (hit.shapeSide == autolane::ShapeHandleSide::incoming);
+
+        hit = autolane::hitTestCurveBand (three, axis, 1, outMouse, window, area, band);
+        CHECK (hit.pointIndex == -1);
+        CHECK (hit.shapeHandle == 1);
+        CHECK (hit.shapeSelectedPoint == 1);
+        CHECK (hit.shapeSide == autolane::ShapeHandleSide::outgoing);
+
+        // Last point selected: only the incoming handle (segment 1 -> 2), curve owner 1.
+        const auto lastInMouse = outMouse;
+        hit = autolane::hitTestCurveBand (three, axis, 2, lastInMouse, window, area, band);
+        CHECK (hit.pointIndex == -1);
+        CHECK (hit.shapeHandle == 1);
+        CHECK (hit.shapeSelectedPoint == 2);
+        CHECK (hit.shapeSide == autolane::ShapeHandleSide::incoming);
+
+        // First point selected: only the outgoing handle (segment 0 -> 1), owner 0.
+        hit = autolane::hitTestCurveBand (three, axis, 0, inMouse, window, area, band);
+        CHECK (hit.pointIndex == -1);
+        CHECK (hit.shapeHandle == 0);
+        CHECK (hit.shapeSelectedPoint == 0);
+        CHECK (hit.shapeSide == autolane::ShapeHandleSide::outgoing);
+
+        // Point hit still beats the handle (point 1 at its marker).
+        const auto pointPx = autolane::pointPixel (three[1], axis, window, area, band);
+        const juce::Point<int> pointMouse ((int) std::lround (pointPx.x),
+                                           (int) std::lround (pointPx.y));
+        hit = autolane::hitTestCurveBand (three, axis, 1, pointMouse, window, area, band);
+        CHECK (hit.pointIndex == 1);
+        CHECK (hit.shapeHandle == -1);
+        CHECK (hit.shapeSelectedPoint == -1);
+    }
+
+    // --- drag mapping: in edits prev.curve, out edits own.curve, same sign/scale --
+    {
+        auto points = three;
+        points[0].curve = 0.1f;
+        points[1].curve = -0.2f;
+
+        const auto inCurve = autolane::curveForShapeHandleDrag (
+            axis, points, 2, autolane::ShapeHandleSide::incoming, points[1].curve, 10.0, band);
+        const auto directIn = autolane::curveForHandleDrag (axis, points, 1,
+                                                            points[1].curve, 10.0, band);
+        CHECK (inCurve == doctest::Approx (directIn));
+        CHECK (inCurve != doctest::Approx (points[1].curve));
+
+        const auto outCurve = autolane::curveForShapeHandleDrag (
+            axis, points, 1, autolane::ShapeHandleSide::outgoing, points[1].curve, 10.0, band);
+        const auto directOut = autolane::curveForHandleDrag (axis, points, 1,
+                                                             points[1].curve, 10.0, band);
+        CHECK (outCurve == doctest::Approx (directOut));
+        CHECK (outCurve != doctest::Approx (points[0].curve));   // not the previous segment
+
+        // Missing neighbour: no handle -> returns the clamped start curve (no bend).
+        CHECK (autolane::curveForShapeHandleDrag (axis, points, 0, autolane::ShapeHandleSide::incoming,
+                                                  0.3f, 25.0, band)
+               == doctest::Approx (0.3f));
+        CHECK (autolane::curveForShapeHandleDrag (axis, points, 2, autolane::ShapeHandleSide::outgoing,
+                                                  -0.4f, 25.0, band)
+               == doctest::Approx (-0.4f));
+
+        // Up/down symmetry and clamp -1..+1 for the in-handle too.
+        const auto inUp = autolane::curveForShapeHandleDrag (
+            axis, points, 1, autolane::ShapeHandleSide::incoming, 0.0f, 10.0, band);
+        const auto inDown = autolane::curveForShapeHandleDrag (
+            axis, points, 1, autolane::ShapeHandleSide::incoming, 0.0f, -10.0, band);
+        CHECK (inUp == doctest::Approx (-inDown));
+        CHECK (std::abs (autolane::curveForShapeHandleDrag (
+                             axis, points, 1, autolane::ShapeHandleSide::incoming, 0.0f, 1000.0,
+                             band))
+               == doctest::Approx (1.0f));
+
+        // Changed curve is reflected in the handle position for BOTH endpoints of the
+        // segment (same scalar): curve owner 1 moves the evaluated/selected handle.
+        auto bent = points;
+        bent[1].curve = 0.4f;
+        const auto beforeIn = autolane::shapeHandleForSelectionAxis (
+            points, axis, 2, autolane::ShapeHandleSide::incoming);
+        const auto afterIn = autolane::shapeHandleForSelectionAxis (
+            bent, axis, 2, autolane::ShapeHandleSide::incoming);
+        REQUIRE (beforeIn.valid);
+        REQUIRE (afterIn.valid);
+        CHECK (afterIn.timeSeconds != doctest::Approx (beforeIn.timeSeconds));
+        CHECK (afterIn.value != doctest::Approx (beforeIn.value));
+
+        // Linear reset of the segment from the in-handle (double-click): zeroes the
+        // PREVIOUS point's curve only.
+        auto edited = bent;
+        CHECK (autolane::setPointCurve (edited, 1, 0.0f));
+        CHECK (edited[1].curve == doctest::Approx (0.0f));
+        CHECK (edited[0].curve == doctest::Approx (points[0].curve));
+        CHECK (edited[2].curve == doctest::Approx (points[2].curve));
     }
 }
 

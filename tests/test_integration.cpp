@@ -35085,6 +35085,165 @@ TEST_CASE ("automation: lane mouse flow baseline, value snap and handle drag (P2
     dir.deleteRecursively();
 }
 
+// 0.1.7 owner bug (P2-1d): both ends of a segment must bend its single curve.
+// Three points: select the RIGHT point -> its in-handle edits the PREVIOUS point's
+// curve (segment 1 -> 2); select the MIDDLE point -> two handles (in edits point 0,
+// out edits point 1); drag changes the evaluated curve, double-click = Linear, undo
+// returns (one `Curve shape` transaction per action).
+TEST_CASE ("automation: lane in/out handles bend the adjacent segment from either end (0.1.7 fix)")
+{
+    auto dir = scratchDirectory ("automation-lane-in-out-handles");
+    const auto editFile = dir.getChildFile ("LaneInOutHandles.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    Session::AutomationCurveTarget target;
+    target.kind = Session::AutomationTargetKind::track;
+    target.index = audioTrack;
+    target.parameter = Session::AutomationParameter::Volume;
+    REQUIRE (session.hasAutomationTarget (target));
+
+    // Three points (all linear first).
+    int newIndex = -1;
+    REQUIRE (session.addAutomationPoint (target, 0.25, -5.0f, 0.0f, newIndex, error));
+    REQUIRE (session.addAutomationPoint (target, 0.75, 0.0f, 0.0f, newIndex, error));
+    REQUIRE (session.addAutomationPoint (target, 1.25, -6.0f, 0.0f, newIndex, error));
+    CHECK (newIndex == 2);
+
+    auto points = session.getAutomationPoints (target);
+    REQUIRE (points.size() == 3);
+
+    const juce::Rectangle<int> area { 0, 0, 800, 400 };
+    const juce::Rectangle<int> laneRect { 8, 20, 784, 64 };
+    const auto band = autolane::curveBandFor (laneRect);
+    const auto window = rrs::timeline_view::fromLength (
+        juce::jmax (2.0, session.getTimelineLengthSeconds()));
+    const auto axis = autolane::ValueAxis::volume;
+
+    // --- Select the RIGHT point (2): in-handle hits the segment 1 -> 2 handle ------
+    const auto rightInPx = autolane::shapeHandlePixelForSelection (
+        points, axis, 2, autolane::ShapeHandleSide::incoming, window, area, band);
+    const juce::Point<int> rightInMouse ((int) std::lround (rightInPx.x),
+                                         (int) std::lround (rightInPx.y));
+    auto hit = autolane::hitTestCurveBand (points, axis, 2, rightInMouse, window, area, band);
+    CHECK (hit.pointIndex == -1);
+    CHECK (hit.shapeHandle == 1);            // curve owner = previous point
+    CHECK (hit.shapeSelectedPoint == 2);
+    CHECK (hit.shapeSide == autolane::ShapeHandleSide::incoming);
+
+    auto decision = autolane::decideCurveBandMouseDown (points, axis, 2, rightInMouse, window,
+                                                        area, band);
+    CHECK (decision.action == autolane::CurveBandMouseDownAction::dragHandle);
+    CHECK (decision.pointIndex == 1);
+    CHECK (decision.handleSide == autolane::ShapeHandleSide::incoming);
+
+    // Drag the in-handle up 10 px -> previous point's curve changes (left/right
+    // neighbour curves untouched), the evaluated curve changes.
+    const auto beforeValue = autocurve::valueAt (points, automation::Parameter::Volume, 1.0,
+                                                 0.0f);
+    const auto dragged = autolane::curveForShapeHandleDrag (
+        axis, points, 2, autolane::ShapeHandleSide::incoming, points[1].curve, 10.0, band);
+    CHECK (std::abs (dragged) > 0.01f);
+    CHECK (std::abs (dragged) <= 1.0f);
+    CHECK (dragged == doctest::Approx (
+                            autolane::curveForHandleDrag (axis, points, 1, points[1].curve, 10.0,
+                                                          band)));
+
+    const auto saveBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setAutomationPointCurve (target, hit.shapeHandle, dragged, error));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == saveBefore + 1);
+    CHECK (session.getUndoDescription() == "Curve shape");
+
+    auto curved = session.getAutomationPoints (target);
+    REQUIRE (curved.size() == 3);
+    CHECK (curved[0].curve == doctest::Approx (0.0f));
+    CHECK (curved[1].curve == doctest::Approx (dragged).epsilon (0.0001f));
+    CHECK (curved[2].curve == doctest::Approx (0.0f));
+    CHECK (autocurve::valueAt (curved, automation::Parameter::Volume, 1.0, 0.0f)
+           != doctest::Approx (beforeValue).epsilon (0.001));
+
+    // Undo returns the curve; redo restores it.
+    REQUIRE (session.undo());
+    CHECK (session.getAutomationPoints (target)[1].curve == doctest::Approx (0.0f));
+    REQUIRE (session.redo());
+    CHECK (session.getAutomationPoints (target)[1].curve
+           == doctest::Approx (dragged).epsilon (0.0001f));
+
+    // --- Double-click on the in-handle = Linear (curve owner 1 -> 0) ---------------
+    curved = session.getAutomationPoints (target);
+    const auto curvedHandlePx = autolane::shapeHandlePixelForSelection (
+        curved, axis, 2, autolane::ShapeHandleSide::incoming, window, area, band);
+    const juce::Point<int> curvedMouse ((int) std::lround (curvedHandlePx.x),
+                                        (int) std::lround (curvedHandlePx.y));
+    const auto linearHit = autolane::hitTestCurveBand (curved, axis, 2, curvedMouse, window,
+                                                       area, band);
+    REQUIRE (linearHit.shapeHandle == 1);
+
+    const auto saveLinear = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setAutomationPointCurve (target, linearHit.shapeHandle, 0.0f, error));
+    CHECK (session.getSaveInvocationCountForTest() == saveLinear + 1);
+    CHECK (session.getUndoDescription() == "Curve shape");
+    CHECK (session.getAutomationPoints (target)[1].curve == doctest::Approx (0.0f));
+    REQUIRE (session.undo());
+    CHECK (session.getAutomationPoints (target)[1].curve
+           == doctest::Approx (dragged).epsilon (0.0001f));
+    REQUIRE (session.redo());
+    CHECK (session.getAutomationPoints (target)[1].curve == doctest::Approx (0.0f));
+
+    // --- Middle point selected: BOTH handles; in-handle edits point 0's curve ------
+    points = session.getAutomationPoints (target);
+    const auto midInPx = autolane::shapeHandlePixelForSelection (
+        points, axis, 1, autolane::ShapeHandleSide::incoming, window, area, band);
+    const auto midOutPx = autolane::shapeHandlePixelForSelection (
+        points, axis, 1, autolane::ShapeHandleSide::outgoing, window, area, band);
+    CHECK (midInPx.x != doctest::Approx (midOutPx.x));
+
+    const juce::Point<int> midInMouse ((int) std::lround (midInPx.x),
+                                       (int) std::lround (midInPx.y));
+    const auto midInHit = autolane::hitTestCurveBand (points, axis, 1, midInMouse, window,
+                                                      area, band);
+    CHECK (midInHit.shapeHandle == 0);
+    CHECK (midInHit.shapeSelectedPoint == 1);
+    CHECK (midInHit.shapeSide == autolane::ShapeHandleSide::incoming);
+
+    const juce::Point<int> midOutMouse ((int) std::lround (midOutPx.x),
+                                        (int) std::lround (midOutPx.y));
+    const auto midOutHit = autolane::hitTestCurveBand (points, axis, 1, midOutMouse, window,
+                                                       area, band);
+    CHECK (midOutHit.shapeHandle == 1);
+    CHECK (midOutHit.shapeSelectedPoint == 1);
+    CHECK (midOutHit.shapeSide == autolane::ShapeHandleSide::outgoing);
+
+    const auto midDrag = autolane::curveForShapeHandleDrag (
+        axis, points, 1, autolane::ShapeHandleSide::incoming, points[0].curve, 10.0, band);
+    REQUIRE (session.setAutomationPointCurve (target, midInHit.shapeHandle, midDrag, error));
+    auto afterMid = session.getAutomationPoints (target);
+    CHECK (afterMid[0].curve == doctest::Approx (midDrag).epsilon (0.0001f));
+    CHECK (afterMid[1].curve == doctest::Approx (0.0f));
+    REQUIRE (session.undo());
+    CHECK (session.getAutomationPoints (target)[0].curve == doctest::Approx (0.0f));
+
+    // A single point has no handles at all.
+    REQUIRE (session.deleteAutomationPoint (target, 2, error));
+    REQUIRE (session.deleteAutomationPoint (target, 1, error));
+    const auto single = session.getAutomationPoints (target);
+    REQUIRE (single.size() == 1);
+    CHECK (autolane::shapeHandleReferences (single, 0).empty());
+    CHECK_FALSE (autolane::shapeHandleHit (single, Session::AutomationParameter::Volume, 0,
+                                           midInMouse, window, area, band));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
 TEST_CASE ("automation: lane point edits on a linked pair stay one curve (P2-1d)")
 {
     auto dir = scratchDirectory ("automation-lane-pair");

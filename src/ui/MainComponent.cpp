@@ -5174,24 +5174,40 @@ namespace rrs
             }
         }
 
-        // Shape handle (only for the selected point with a right neighbour).
-        if (selectedHere && automationSelectedPoint >= 0
-            && automationSelectedPoint + 1 < pointCount)
+        // Shape handles: the selected point shows an in-handle (edits the PREVIOUS
+        // point's curve, segment i-1 -> i) and an out-handle (edits its own curve,
+        // segment i -> i+1) whenever the neighbour exists. Engine model: one scalar
+        // `curve` per segment, so both segment ends map to the same value.
+        if (selectedHere && automationSelectedPoint >= 0)
         {
-            const auto p1 = pointAt (automationSelectedPoint);
-            const auto p2 = pointAt (automationSelectedPoint + 1);
-            const auto handle = autolane::shapeHandleForAxis (axis, p1.timeSeconds, p1.value,
-                                                              p2.timeSeconds, p2.value,
-                                                              p1.curve);
-
-            if (handle.valid)
+            for (const auto side : { autolane::ShapeHandleSide::incoming,
+                                     autolane::ShapeHandleSide::outgoing })
             {
+                const int curveIndex = autolane::shapeHandleCurvePointIndex (
+                    automationSelectedPoint, pointCount, side);
+
+                if (curveIndex < 0)
+                    continue;
+
+                const auto p1 = pointAt (curveIndex);
+                const auto p2 = pointAt (curveIndex + 1);
+                const auto handle = autolane::shapeHandleForAxis (axis, p1.timeSeconds, p1.value,
+                                                                  p2.timeSeconds, p2.value,
+                                                                  p1.curve);
+
+                if (! handle.valid)
+                    continue;
+
                 const auto hx = (float) autolane::xForTime (handle.timeSeconds, window,
                                                             trackLaneArea);
                 const auto hy = autolane::yForValue (axis, handle.value, band);
-                const bool hovered = hoverHere && automationHoverShape
+                const bool hovered = hoverHere
+                                     && automationHoverShapeCurvePoint == curveIndex
+                                     && automationHoverShapeSide == side
                                      && automationDragKind == AutomationDragKind::none;
-                const bool dragging = dragHere && automationDragKind == AutomationDragKind::shape;
+                const bool dragging = dragHere && automationDragKind == AutomationDragKind::shape
+                                      && automationDragPoint == curveIndex
+                                      && automationDragHandleSide == side;
 
                 juce::Path diamond;
                 diamond.startNewSubPath (hx, hy - (float) autolane::shapeHandleHalfSize);
@@ -6713,7 +6729,8 @@ namespace rrs
         bool newMaster = false;
         autolane::HeaderPart newHeader = autolane::HeaderPart::none;
         int newPoint = -1;
-        bool newShape = false;
+        int newShapeCurvePoint = -1;
+        autolane::ShapeHandleSide newShapeSide = autolane::ShapeHandleSide::outgoing;
         bool master = false;
         bool newReadout = false;
         bool newReadoutHasKey = false;
@@ -6742,7 +6759,8 @@ namespace rrs
                     const auto axis = autolane::laneValueAxis (lane.state);
                     const auto bandHit = automationCurveHitAt (lane, master, position);
                     newPoint = bandHit.pointIndex;
-                    newShape = bandHit.shapeHandle >= 0;
+                    newShapeCurvePoint = bandHit.shapeHandle;
+                    newShapeSide = bandHit.shapeSide;
 
                     // P2-1d UX fix: readout of the point / target value under the
                     // cursor (same snapping as the click that would add/move it).
@@ -6755,7 +6773,7 @@ namespace rrs
                         newReadoutTime = point.timeSeconds;
                         newReadoutValue = point.value;
                     }
-                    else if (! newShape)
+                    else if (newShapeCurvePoint < 0)
                     {
                         const auto rawTime = autolane::timeForX (position.x, window,
                                                                  trackLaneArea);
@@ -6807,7 +6825,8 @@ namespace rrs
                                  || newMaster != automationHoverMaster
                                  || newHeader != automationHoverHeader
                                  || newPoint != automationHoverPoint
-                                 || newShape != automationHoverShape;
+                                 || newShapeCurvePoint != automationHoverShapeCurvePoint
+                                 || newShapeSide != automationHoverShapeSide;
         const bool readoutChanged = newReadout != automationHoverReadout
                                     || newReadoutText != automationHoverReadoutText
                                     || newReadoutRect != automationHoverReadoutRect;
@@ -6825,7 +6844,8 @@ namespace rrs
         automationHoverMaster = newMaster;
         automationHoverHeader = newHeader;
         automationHoverPoint = newPoint;
-        automationHoverShape = newShape;
+        automationHoverShapeCurvePoint = newShapeCurvePoint;
+        automationHoverShapeSide = newShapeSide;
         automationHoverReadout = newReadout;
         automationHoverReadoutText = newReadoutText;
         automationHoverReadoutWidth = newReadoutWidth;
@@ -7628,6 +7648,7 @@ namespace rrs
         automationDragKind = AutomationDragKind::none;
         automationDragMoved = false;
         automationDragPoint = -1;
+        automationDragHandleSide = autolane::ShapeHandleSide::outgoing;
         repaint();
     }
 
@@ -7788,13 +7809,22 @@ namespace rrs
 
         if (action.action == autolane::CurveBandMouseDownAction::dragHandle)
         {
-            const int handleOwner = action.pointIndex;
+            // action.pointIndex is the point whose `curve` the handle edits (the
+            // segment's left point): the selected point's out-handle edits itself,
+            // its in-handle edits the previous point.
+            const int curveOwner = action.pointIndex;
+            if (curveOwner < 0 || curveOwner >= (int) lane.points.size())
+            {
+                cancelAutomationDrag();
+                return;
+            }
             automationDragKind = AutomationDragKind::shape;
             automationDragMaster = master;
-            automationDragPoint = handleOwner;
+            automationDragPoint = curveOwner;
+            automationDragHandleSide = action.handleSide;
             automationDragMoved = false;
             automationDragStart = position;
-            automationDragStartCurve = lane.points[(size_t) handleOwner].curve;
+            automationDragStartCurve = lane.points[(size_t) curveOwner].curve;
             automationDragPreviewCurve = automationDragStartCurve;
             repaint (lane.rect);
             return;
@@ -7883,9 +7913,13 @@ namespace rrs
         else if (automationDragKind == AutomationDragKind::shape)
         {
             const double dragUp = (double) automationDragStart.y - (double) e.getPosition().y;
-            const float curve = autolane::curveForHandleDrag (
-                axis, lane.points, automationDragPoint, automationDragStartCurve,
-                dragUp, lane.curveBand);
+            const int selectedPoint = automationDragHandleSide
+                                              == autolane::ShapeHandleSide::incoming
+                                          ? automationDragPoint + 1
+                                          : automationDragPoint;
+            const float curve = autolane::curveForShapeHandleDrag (
+                axis, lane.points, selectedPoint, automationDragHandleSide,
+                automationDragStartCurve, dragUp, lane.curveBand);
 
             if (std::abs (curve - automationDragPreviewCurve) > 1.0e-7f)
             {
@@ -7967,6 +8001,7 @@ namespace rrs
         }
 
         automationDragPoint = -1;
+        automationDragHandleSide = autolane::ShapeHandleSide::outgoing;
         repaint();
     }
 
@@ -8614,7 +8649,8 @@ namespace rrs
             return {};
 
         const auto bandHit = automationCurveHitAt (lane, laneMaster, position);
-        const bool shapeHover = bandHit.shapeHandle >= 0 || automationHoverShape;
+        const bool shapeHover = bandHit.shapeHandle >= 0
+                                || automationHoverShapeCurvePoint >= 0;
 
         return shapeHover ? tr (TextKey::Auto_ShapeHandleTip) : tr (TextKey::Auto_LaneHint);
     }
@@ -9568,7 +9604,8 @@ namespace rrs
             automationHoverActive = false;
             automationHoverHeader = autolane::HeaderPart::none;
             automationHoverPoint = -1;
-            automationHoverShape = false;
+            automationHoverShapeCurvePoint = -1;
+            automationHoverShapeSide = autolane::ShapeHandleSide::outgoing;
             automationHoverReadout = false;
             automationHoverReadoutText = {};
             automationHoverReadoutWidth = 0;

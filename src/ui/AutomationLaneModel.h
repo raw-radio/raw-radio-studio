@@ -674,6 +674,35 @@ namespace rrs::autolane
                                    dragUpPixels, curveBand);
     }
 
+    /** Curve shape from a drag of the selected point's `side` handle (P2-1d owner
+        bug: both endpoints of a segment must bend it). An in-handle edits the
+        PREVIOUS point's `curve` (`selected-1`, segment i-1 -> i); an out-handle edits
+        the selected point's `curve` (`selected`, segment i -> i+1). The sign/scale is
+        the same as `curveForHandleDrag` for that segment's handle (50 px = 1.0, the
+        drawn diamond follows the pointer). Missing neighbour / out-of-range point
+        returns the clamped `startCurve` unchanged (no draggable handle). */
+    inline float curveForShapeHandleDrag (ValueAxis axis,
+                                          const std::vector<automation::Point>& points,
+                                          int selectedPointIndex, ShapeHandleSide side,
+                                          float startCurve, double dragUpPixels,
+                                          juce::Rectangle<int> curveBand) noexcept
+    {
+        const auto curveIndex = shapeHandleCurvePointIndex (
+            selectedPointIndex, (int) points.size(), side);
+        return curveForHandleDrag (axis, points, curveIndex, startCurve, dragUpPixels,
+                                   curveBand);
+    }
+
+    inline float curveForShapeHandleDrag (automation::Parameter parameter,
+                                          const std::vector<automation::Point>& points,
+                                          int selectedPointIndex, ShapeHandleSide side,
+                                          float startCurve, double dragUpPixels,
+                                          juce::Rectangle<int> curveBand) noexcept
+    {
+        return curveForShapeHandleDrag (axisForParameter (parameter), points, selectedPointIndex,
+                                        side, startCurve, dragUpPixels, curveBand);
+    }
+
     //==========================================================================
     // Readouts / formatting
 
