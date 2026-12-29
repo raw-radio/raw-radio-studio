@@ -13978,7 +13978,19 @@ namespace rrs
                                                               parameter);
 
                     if (sameAutomationPoints (current, expected))
+                    {
+                        // C4 review: matching points but a bypassed member still
+                        // needs the bypass cleared (without rewriting the points).
+                        auto& curve = target.parameter->getCurve();
+
+                        if (curve.bypass.get())
+                        {
+                            curve.bypass = false;
+                            moved = true;
+                        }
+
                         continue;
+                    }
 
                     writeAutomationCurve (*target.parameter, parameter, shifted,
                                           target.memberIndex, memberCount, expandPan, um);
@@ -21859,8 +21871,13 @@ namespace rrs
         // Same teardown as the timer tick (stop -> capture -> per-track punch
         // restore -> save). `pollModelRecording` is a no-op when no pass is open;
         // `finishPunchPrep` covers a prep left open without a model pass state.
+        // Review N1/N2/Discard: the GUI "Discard" path reaches close() without a
+        // prompt and this capture+save is INTENTIONAL (data priority — a recorded
+        // take is preserved; Discard skips the project prompt, not the take). The
+        // model flag must not survive the Edit teardown below (`edit.reset()`).
         pollModelRecording();
         finishPunchPrep();
+        modelTakeActive = false;
         pendingTakeFiles.clear();
 
         // A concert recording session is finalized (never left "recording") while
@@ -22404,6 +22421,7 @@ namespace rrs
         // hardware alone): a renamed manifest row is still recognised as a channel
         // row and never mistaken for a user extra.
         std::vector<int> manifestToOld (manifestTracks.size(), -1);
+        std::vector<char> matchedByName (manifestTracks.size(), 0);
         std::vector<char> oldUsed (oldRows.size(), 0);
 
         for (size_t m = 0; m < manifestTracks.size(); ++m)
@@ -22418,6 +22436,7 @@ namespace rrs
                             && oldRows[o].name.equalsIgnoreCase (roles[(int) m]))))
                 {
                     manifestToOld[m] = (int) o;
+                    matchedByName[m] = 1;
                     oldUsed[o] = 1;
                     break;
                 }
@@ -22433,10 +22452,38 @@ namespace rrs
                     }
         }
 
-        // B1: a MATCHED manifest row keeps its per-track state from the old row
-        // (volume/pan/armed/takes/nextTake/name/engine binding) — only the
-        // identity fields (`index`, `inputHardware`) come from the manifest. A
-        // replacement must not reset the owner's mixer/arm/take bookkeeping.
+        // Resolve an old engineItemID only to a LIVE audio track on the SAME
+        // hardware channel; a stale/dangling or wrong-channel binding is never
+        // carried over.
+        auto liveHardwareForItemID = [&] (const juce::String& itemID) -> int
+        {
+            if (itemID.isEmpty())
+                return 0;
+
+            for (int index = 0; index < getNumAudioTracks(); ++index)
+            {
+                auto* track = getTrack (index);
+
+                if (track == nullptr || track->itemID.toString() != itemID)
+                    continue;
+
+                const auto mapping = readTrackMapping (index);
+                return mapping.layout == InputLayout::None
+                           ? 0 : juce::jlimit (1, 32, mapping.firstChannel + 1);
+            }
+
+            return 0;
+        };
+
+        std::set<juce::String> assignedEngineItemIDs = survivingInputItemIDs;
+
+        // B1 review: a MATCHED manifest row keeps its per-track mixer/take state
+        // (volume/pan/takes/nextTake) — only the identity fields (`index`,
+        // `inputHardware`) come from the manifest. Hardware-only matches are
+        // guarded: they must not rename the manifest channel (non-seed name only
+        // on a NAME match), must not arm it from a foreign/stale row, and may
+        // carry `engineItemID` only when it resolves to a live track on the same
+        // hardware and is not already owned by another row.
         for (size_t m = 0; m < manifestTracks.size(); ++m)
         {
             const int oldIndex = manifestToOld[m];
@@ -22446,15 +22493,25 @@ namespace rrs
 
             const auto& oldRow = oldRows[(size_t) oldIndex];
             auto& row = manifestTracks[m];
-            // A deliberate rename survives; a stale seed default (`mic_1`) on a
-            // hardware-only match must not replace the manifest role name.
-            if (! isSeedTrackName (oldRow.name)
-                || oldRow.name.equalsIgnoreCase (manifestTracks[m].name))
+            const bool byName = matchedByName[m] != 0;
+
+            if (byName)
                 row.name = oldRow.name;
+
             row.volumeDb = oldRow.volumeDb;
             row.pan = oldRow.pan;
-            row.armed = oldRow.armed;
-            row.engineItemID = oldRow.engineItemID;
+
+            if (byName)
+                row.armed = oldRow.armed;
+
+            if (oldRow.engineItemID.isNotEmpty()
+                && assignedEngineItemIDs.count (oldRow.engineItemID) == 0
+                && liveHardwareForItemID (oldRow.engineItemID) == row.inputHardware)
+            {
+                row.engineItemID = oldRow.engineItemID;
+                assignedEngineItemIDs.insert (oldRow.engineItemID);
+            }
+
             row.nextTake = oldRow.nextTake;
             row.takes = oldRow.takes;
         }
@@ -26881,17 +26938,18 @@ namespace rrs
 
                 // Epic 8 phase 5c (R1/N4/N5): a stop at the punch-in makes the
                 // engine insert a ZERO-LENGTH clip at loopStart (`jlimit(punchStart
-                // + 0.5, loopEnd, endPos)` + `setStart(loopStart)`). That is junk
-                // ONLY on the PUNCH path (a normal pass preserves the previous
-                // take-record behaviour); the junk threshold matches the restore
-                // `minClipSeconds` margin so a sub-margin take is dropped instead
-                // of leaving the prep window muted under a tiny clip. Drop the clip
-                // and record no take (the take file stays on disk; undo of the
-                // removal would need it).
+                // + 0.5, loopEnd, endPos)` + `setStart(loopStart)`). On the PUNCH
+                // path the junk threshold matches the restore `minClipSeconds`
+                // margin so a sub-margin take is dropped instead of leaving the
+                // prep window muted under a tiny clip. Outside punch a ZERO-LENGTH
+                // clip (<= 1e-6) is still junk as before 0.1.8, while a tiny
+                // non-zero take keeps its record/clip. Drop the clip and record no
+                // take (the take file stays on disk; undo of the removal would
+                // need it).
                 const double punchJunkSeconds = juce::jmax (1.0e-6, minClipSeconds);
+                const double junkSeconds = isPunchInOutEnabled() ? punchJunkSeconds : 1.0e-6;
 
-                if (isPunchInOutEnabled()
-                    && take.endSeconds - take.startSeconds <= punchJunkSeconds)
+                if (take.endSeconds - take.startSeconds <= junkSeconds)
                 {
                     junkClips.push_back (clip);
                     changed = true;

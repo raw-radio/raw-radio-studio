@@ -15758,14 +15758,21 @@ TEST_CASE ("recording session reopen: manifest rows keep per-track fields; stale
         stale.setInputs ({ { 1, false, "mic_1", true, -2.5f },
                            { 2, true, "user_in", true, 1.5f } });
 
+        // Name match (case-insensitive) with a live engine track on the same
+        // hardware: the per-track fields + live engineItemID survive.
+        auto* liveBdTrack = session.getTrack (0);
+        REQUIRE (liveBdTrack != nullptr);
+        liveBdTrack->state.setProperty (juce::Identifier ("rrsInputFirstChannel"), 0, nullptr);
+        liveBdTrack->state.setProperty (juce::Identifier ("rrsInputLayout"), "mono", nullptr);
+
         TrackBinding rowBd;
         rowBd.index = 1;
-        rowBd.name = "bd renamed";
+        rowBd.name = "BD";
         rowBd.inputHardware = 1;
         rowBd.volumeDb = -4.5f;
         rowBd.pan = 0.25f;
         rowBd.armed = true;
-        rowBd.engineItemID = "stale-bd-item";
+        rowBd.engineItemID = liveBdTrack->itemID.toString();
         rowBd.nextTake = 4;
         rowBd.takes.push_back ({ 2, "old_bd_Take_2.wav", 0.5, 1.5 });
 
@@ -15793,11 +15800,11 @@ TEST_CASE ("recording session reopen: manifest rows keep per-track fields; stale
 
         const auto& bd = model.getTracks()[0];
         CHECK (bd.inputHardware == 1);
-        CHECK (bd.name == "bd renamed");
+        CHECK (bd.name == "BD");
         CHECK (bd.volumeDb == doctest::Approx (-4.5f));
         CHECK (bd.pan == doctest::Approx (0.25f));
         CHECK (bd.armed);
-        CHECK (bd.engineItemID == "stale-bd-item");
+        CHECK (bd.engineItemID.isNotEmpty());
         CHECK (bd.nextTake == 4);
         REQUIRE (bd.takes.size() == 1);
         CHECK (bd.takes[0].fileName == "old_bd_Take_2.wav");
@@ -15814,6 +15821,78 @@ TEST_CASE ("recording session reopen: manifest rows keep per-track fields; stale
         const auto validation = model.validate();
         CHECK (validation.ok);
         CHECK (validation.error.isEmpty());
+
+        session.close();
+    }
+}
+
+// Reopen-fix minor B1 review: a HARDWARE-ONLY matched stale row must not rename
+// the manifest channel nor arm it, and its engineItemID is ignored when it does
+// not resolve to a live track on the same hardware channel.
+TEST_CASE ("recording session reopen: hardware-only stale match keeps manifest name, arming and rejects wrong-channel engine binding")
+{
+    auto dir = scratchDirectory ("recording-reopen-hw-only");
+
+    const juce::StringArray roles { "bd", "tom1", "aux_l" };
+    const std::vector<int> hardware { 1, 3, 9 };
+    ConcertFixtureDir fixture (dir, roles, "", false, 0.4, hardware);
+
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    juce::String wrongHardwareTrackID;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+        auto* wrongTrack = session.getTrack (1);   // live track on hardware 6 != bd's 1
+        REQUIRE (wrongTrack != nullptr);
+        wrongTrack->state.setProperty (juce::Identifier ("rrsInputFirstChannel"), 5, nullptr);
+        wrongTrack->state.setProperty (juce::Identifier ("rrsInputLayout"), "mono", nullptr);
+        wrongHardwareTrackID = wrongTrack->itemID.toString();
+
+        InputTrackModel stale;
+        stale.setInputs ({ { 1, true, "mic_1", false, 0.0f } });
+
+        TrackBinding foreign;
+        foreign.index = 1;
+        foreign.name = "foreign name";
+        foreign.inputHardware = 1;          // matches bd ONLY by hardware
+        foreign.volumeDb = -9.0f;
+        foreign.pan = -0.3f;
+        foreign.armed = true;
+        foreign.engineItemID = wrongHardwareTrackID;
+        foreign.nextTake = 3;
+        stale.setTracks ({ foreign });
+
+        edit->state.setProperty (juce::Identifier ("rrsInputTrackModel"),
+                                 juce::JSON::toString (stale.toVar(), true), nullptr);
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE (model.getTracks().size() == (size_t) roles.size());
+        const auto& bd = model.getTracks()[0];
+        CHECK (bd.name == "bd");              // manifest name kept (no hardware-only rename)
+        CHECK_FALSE (bd.armed);               // foreign row's arm not transferred
+        CHECK (bd.volumeDb == doctest::Approx (-9.0f));
+        CHECK (bd.pan == doctest::Approx (-0.3f));
+        CHECK (bd.nextTake == 3);
+        CHECK (bd.engineItemID.isEmpty());    // live track is on another hardware
+        CHECK (bd.engineItemID != wrongHardwareTrackID);
+
+        const auto validation = model.validate();
+        CHECK (validation.ok);
 
         session.close();
     }
@@ -34860,6 +34939,38 @@ TEST_CASE ("automation: pair pan offset fallback rewrites a mismatched clamped m
     CHECK (member0Points[0].value == doctest::Approx (-0.5f).epsilon (0.001));
     CHECK (member0Points[1].value == doctest::Approx (-0.5f).epsilon (0.001));
 
+    // C4 review edge: the member whose points ALREADY match the expected curve
+    // but has `bypass=true` must get bypass cleared (points untouched), while
+    // the mismatched member keeps the fallback rewrite path.
+    {
+        auto* member0 = session.getTrack (0);
+        REQUIRE (member0 != nullptr);
+        auto* pan0 = member0->getVolumePlugin() != nullptr
+                         ? member0->getVolumePlugin()->panParam.get() : nullptr;
+        REQUIRE (pan0 != nullptr);
+        auto& curve0 = pan0->getCurve();
+        curve0.bypass = true;
+
+        // Make member 1 mismatched again so the fallback branch is active.
+        curve.clear (nullptr);
+        curve.addPoint (te::TimePosition::fromSeconds (0.0), 0.0f, 0.0f, nullptr);
+        REQUIRE (curve.getNumPoints() == 1);
+        REQUIRE (curve0.getNumPoints() == 2);
+
+        REQUIRE (session.beginPairAutomationOffsetGesture (0, pan, error));
+        REQUIRE (session.offsetPairAutomation (0, pan, 0.0f, error, false));
+        REQUIRE (session.endPairAutomationOffsetGesture());
+
+        CHECK_FALSE (curve0.bypass.get());
+        const auto member0After = session.getTrackAutomation (0, pan);
+        REQUIRE (member0After.size() == 2);
+        CHECK (member0After[0].value == doctest::Approx (-0.5f).epsilon (0.001));
+        CHECK (member0After[1].value == doctest::Approx (-0.5f).epsilon (0.001));
+        const auto member1After = session.getTrackAutomation (1, pan);
+        REQUIRE (member1After.size() == 2);
+        CHECK (member1After[0].value == doctest::Approx (1.0f).epsilon (0.001));
+    }
+
     session.close();
     dir.deleteRecursively();
 }
@@ -50924,6 +51035,57 @@ TEST_CASE ("model recording: a tiny non-punch take is recorded, not junk-dropped
     rig.close();
 }
 
+// E8-5c review N5 follow-up: a ZERO-LENGTH non-punch take is still junk (dropped
+// like before 0.1.8); the tiny non-zero non-punch take above is kept.
+TEST_CASE ("model recording: a zero-length non-punch take is junk-dropped")
+{
+    PunchProbeRig rig ("model-zero-take-nonpunch");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+
+    REQUIRE (session.record());
+    rig.pumpSeconds (3.0);
+    REQUIRE (session.isRecording());
+    session.stop();
+
+    int shrunk = 0;
+    double takeStart = 0.0;
+
+    for (auto* clip : track->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+        {
+            takeStart = clip->getPosition().getStart().inSeconds();
+            clip->setEnd (te::TimePosition::fromSeconds (takeStart), true);
+            ++shrunk;
+        }
+    }
+
+    REQUIRE (shrunk == 1);
+    CHECK_FALSE (session.isPunchInOutEnabled());
+    session.pollModelRecordingForTest();
+
+    CHECK (session.getInputTrackModel().getTracks()[0].takes.empty());
+
+    int takeClips = 0;
+
+    for (auto* clip : track->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+            ++takeClips;
+    }
+
+    CHECK (takeClips == 0);
+
+    rig.close();
+}
+
 // E8-5c review N6: a failed restore cut insert must not leave a pending empty
 // "Punch in/out" transaction to mislabel the next unrelated edit.
 TEST_CASE ("punch restore: a failed clip-insert leaves no pending Punch transaction (N6)")
@@ -52202,9 +52364,41 @@ TEST_CASE ("WavExport MP3 companion: mastered source, report block, WAV-only off
     CHECK (over == doctest::Approx (expectedPeakStatus.truePeakOverCeilingDb));
 
     if (expectedPeakStatus.warning.isEmpty())
+    {
+        // Explicit no-warning assertion when the measured MP3 true peak is at or
+        // below the active -1 dBTP ceiling.
+        CHECK (mp3Tp <= -1.0);
+        CHECK (over == doctest::Approx (0.0));
         CHECK (prop (mp3Report, "warning").isVoid());
+    }
     else
         CHECK (prop (mp3Report, "warning").toString() == expectedPeakStatus.warning);
+
+    // Deterministic TP/no-warning branch: override ONLY the evaluated ceiling to
+    // 0 dBTP (the render still masters with the default -1 dBTP ceiling), so the
+    // measured MP3 true peak is below the ceiling -> warning must be empty.
+    {
+        RenderTestHooksCleanup hooks;
+        hooks.setMp3TruePeakCeilingOverride (0.0);
+
+        const auto noWarnDest = dir.getChildFile ("tp-no-warning.wav");
+        juce::String noWarnMessage;
+        REQUIRE (render (noWarnDest, mp3, noWarnMessage));
+
+        const auto noWarnReport = juce::JSON::parse (
+            WavExport::reportFileFor (noWarnDest).loadFileAsString());
+        REQUIRE (noWarnReport.getDynamicObject() != nullptr);
+        const auto noWarnMp3 = prop (noWarnReport, "mp3");
+        REQUIRE (noWarnMp3.getDynamicObject() != nullptr);
+        const auto noWarnMeasured = prop (noWarnMp3, "measured");
+        REQUIRE (noWarnMeasured.getDynamicObject() != nullptr);
+        const auto noWarnTp = (double) prop (noWarnMeasured, "truePeakDb");
+        INFO ("tp-no-warning mp3 truePeakDb=" << noWarnTp);
+        CHECK (noWarnTp <= 0.0);
+        CHECK ((double) prop (noWarnMp3, "truePeakOverCeilingDb")
+               == doctest::Approx (0.0));
+        CHECK (prop (noWarnMp3, "warning").isVoid());
+    }
 
     // Deterministic TP-warning branch: override ONLY the evaluated ceiling to a
     // low value (the render still masters with the default -1 dBTP ceiling), so

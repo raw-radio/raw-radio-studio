@@ -1803,6 +1803,9 @@ namespace rrs
                 }
                 else if (result == 1) // Discard
                 {
+                    // Note: `Session::close()` still captures+saves an in-progress
+                    // take (N1/N2 data-priority decision); Discard skips the unsaved
+                    // project prompt, not the recorded take.
                     onProceed();
                 }
                 else // Cancel
