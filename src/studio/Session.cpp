@@ -3122,6 +3122,29 @@ namespace rrs
         return bestChannel;
     }
 
+    namespace
+    {
+        /** Seed-shaped engine/model name (`mic_<n>`, `Track <n>`, `Input <n>`) — a
+            default name, never a deliberate user rename. */
+        bool isSeedTrackName (const juce::String& name)
+        {
+            const auto lower = name.trim().toLowerCase();
+
+            for (const auto* prefix : { "mic_", "track ", "input " })
+            {
+                const juce::String p (prefix);
+
+                if (lower.startsWith (p))
+                {
+                    const auto suffix = lower.substring (p.length());
+                    return suffix.isNotEmpty() && suffix.containsOnly ("0123456789");
+                }
+            }
+
+            return false;
+        }
+    }
+
     int Session::reconcileConcertTracks (const StudioProject& project, bool persist, bool* insertFailed)
     {
         if (insertFailed != nullptr)
@@ -3242,24 +3265,6 @@ namespace rrs
                                           && inputTrackModel.matchesChannelLayout (manifestHardware);
         const auto replacedModelTracks = inputTrackModel.getTracks();
 
-        auto isSeedTrackName = [] (const juce::String& name)
-        {
-            const auto lower = name.trim().toLowerCase();
-
-            for (const auto* prefix : { "mic_", "track ", "input " })
-            {
-                const juce::String p (prefix);
-
-                if (lower.startsWith (p))
-                {
-                    const auto suffix = lower.substring (p.length());
-                    return suffix.isNotEmpty() && suffix.containsOnly ("0123456789");
-                }
-            }
-
-            return false;
-        };
-
         // Does the saved model already carry a row for every manifest channel
         // (hardware-matched, distinct rows)? Then it is a manifest model with user
         // extras — never a foreign stale model.
@@ -3300,9 +3305,6 @@ namespace rrs
                 return false;
 
             const auto itemID = track.itemID.toString();
-            const auto mapping = readTrackMapping (engineIndex);
-            const int hardware = mapping.layout == InputLayout::None
-                                     ? 0 : juce::jlimit (1, 32, mapping.firstChannel + 1);
             const auto name = track.getName().trim();
             const bool seedName = isSeedTrackName (name);
 
@@ -3310,17 +3312,22 @@ namespace rrs
                 if (row.engineItemID.isNotEmpty() && row.engineItemID == itemID)
                     return true;
 
-            // Seed names are stale only when they name a seed row of the replaced
-            // model (or the model is the tiny studioDefault shape).
+            // B4: a seed-shaped name is stale ONLY when it names/occupies a row
+            // of the replaced model. The old `size() <= 2` blanket condemned ANY
+            // seed-named user track when the stale model was small (studioDefault
+            // shape); remove it. A seed-named track that matches a stale row's
+            // name (or its hardware — Tracktion resets literal `Track N` names on
+            // load) is the stale rail.
             if (seedName)
             {
+                const auto mapping = readTrackMapping (engineIndex);
+                const int hardware = mapping.layout == InputLayout::None
+                                         ? 0 : juce::jlimit (1, 32, mapping.firstChannel + 1);
+
                 for (auto& row : replacedModelTracks)
                     if (row.name.isNotEmpty() && isSeedTrackName (row.name)
                         && row.name.equalsIgnoreCase (name))
                         return true;
-
-                if (replacedModelTracks.size() <= 2)
-                    return true;
 
                 for (auto& row : replacedModelTracks)
                     if (row.inputHardware > 0 && hardware > 0
@@ -3367,6 +3374,10 @@ namespace rrs
         // timestamped backup of the current Edit NEXT TO it first. If that backup
         // cannot be written, NO repair is applied at all (no conversions, no
         // deletions/insertions, nothing saved) — fail closed, with a warning.
+        // B3 scope: this fail-closed guarantee applies to the LAYOUT RECONCILE
+        // (`reconcileConcertTracks`); the later input-MODEL replacement in
+        // `openConcertSession` is a separate metadata repair (it does not delete
+        // tracks or clips) and still runs after a failed reconcile.
         if (destructive && editFile != juce::File() && editFile.existsAsFile())
         {
             backupFile = makeUniqueSessionBackupFile (editFile);
@@ -11013,8 +11024,10 @@ namespace rrs
             te::TimePosition::fromSeconds (range.end)));
         const auto after = getLoopRange();
 
-        if (std::abs (after.start - before.start) > 1.0e-9
-            || std::abs (after.end - before.end) > 1.0e-9)
+        // m2: `!(abs(...) <= eps)` so a non-finite before/after (NaN) counts as
+        // a change instead of silently comparing false.
+        if (! (std::abs (after.start - before.start) <= 1.0e-9)
+            || ! (std::abs (after.end - before.end) <= 1.0e-9))
             edit->markAsChanged();
 
         clearLastError();
@@ -11045,7 +11058,8 @@ namespace rrs
             edit->recordingPunchInOut = false;
 
         if (wasLooping || wasPunch
-            || std::abs (before.start) > 1.0e-9 || std::abs (before.end) > 1.0e-9)
+            || ! (std::abs (before.start) <= 1.0e-9)
+            || ! (std::abs (before.end) <= 1.0e-9))
             edit->markAsChanged();
 
         clearLastError();
@@ -13809,15 +13823,15 @@ namespace rrs
         if (resolveError.isNotEmpty())
             return setAutomationError (error, lastError, resolveError);
 
-        if (getPairAutomation (groupIndex, parameter).empty())
+        const auto basePoints = getPairAutomation (groupIndex, parameter);
+
+        if (basePoints.empty())
             return setAutomationError (error, lastError, "This linked pair has no "
                                                             + automationParameterLabel (parameter)
                                                             + " automation to trim.");
 
         if (offsetGesture.active)
             endAutomationOffsetGesture();
-
-        const auto basePoints = getPairAutomation (groupIndex, parameter);
 
         offsetGesture = {};
         offsetGesture.active = true;
@@ -13945,17 +13959,37 @@ namespace rrs
                 for (auto& point : shifted)
                     point.value = automation::clampValue (parameter, point.value + totalDelta);
 
-                if (sameAutomationPoints (canonical, shifted))
+                // C4: compare against EACH MEMBER's current curve (expanded pan
+                // included), not just `canonical` vs `shifted` — a clamped pan
+                // member with a different point count can be out of sync while the
+                // canonical comparison says no-op, and would otherwise be skipped.
+                const bool expandPan = parameter == AutomationParameter::Pan;
+
+                for (auto& target : targets)
+                {
+                    std::vector<AutomationPoint> expected = shifted;
+
+                    if (expandPan)
+                        for (auto& point : expected)
+                            point.value = automation::expandPairPan (
+                                point.value, target.memberIndex, memberCount);
+
+                    const auto current = readAutomationCurve (*edit, *target.parameter,
+                                                              parameter);
+
+                    if (sameAutomationPoints (current, expected))
+                        continue;
+
+                    writeAutomationCurve (*target.parameter, parameter, shifted,
+                                          target.memberIndex, memberCount, expandPan, um);
+                    moved = true;
+                }
+
+                if (! moved)
                 {
                     lastError.clear();
                     return true;
                 }
-
-                for (auto& target : targets)
-                    writeAutomationCurve (*target.parameter, parameter, shifted,
-                                          target.memberIndex, memberCount,
-                                          parameter == AutomationParameter::Pan, um);
-                moved = true;
             }
 
             if (moved)
@@ -21803,7 +21837,6 @@ namespace rrs
         // is torn down, so the saved/closed state never carries a stale mute.
         endRecordPassMutes();
         endMonitorGate();
-        modelTakeActive = false;
         if (guiDebugEnabled())
         {
             juce::String armed;
@@ -21816,18 +21849,19 @@ namespace rrs
                  + juce::String (concertRecorder != nullptr ? 1 : 0));
         }
 
-        pendingTakeFiles.clear();
-
-        // Halt playback/recording before the Edit is torn down.
-        const bool wasRecordingPunch = isPunchInOutEnabled() && isRecording();
+        // Halt playback/recording before the Edit is torn down. The take file
+        // names stay pending: the pass teardown below captures/saves the take
+        // (or restores the punch mutes) — N1/N2: closing mid-roll or between
+        // `stop()` and the 10 Hz tick must never leave a muted window on disk
+        // without its take, nor an unrecorded take clip in the saved Edit.
         edit->getTransport().stop (false, false);
 
-        // Epic 8 phase 5c (M3): an aborted/partial punch prep must never leave the
-        // window muted in the saved state. If the transport was still rolling when
-        // close was pressed, the engine just inserted the take clip, so the prep
-        // mutes stay (the take replaces them); otherwise restore them (R1 partial
-        // take handling included) and save once.
-        finishPunchPrep (wasRecordingPunch);
+        // Same teardown as the timer tick (stop -> capture -> per-track punch
+        // restore -> save). `pollModelRecording` is a no-op when no pass is open;
+        // `finishPunchPrep` covers a prep left open without a model pass state.
+        pollModelRecording();
+        finishPunchPrep();
+        pendingTakeFiles.clear();
 
         // A concert recording session is finalized (never left "recording") while
         // its Edit and take files still exist.
@@ -22344,7 +22378,27 @@ namespace rrs
         const auto oldModel = inputTrackModel;
         const auto oldRows = oldModel.getTracks();
         auto merged = InputTrackModel::concertPreset (hardwareInputs, roles);
-        const auto manifestTracks = merged.getTracks();
+        auto manifestTracks = merged.getTracks();
+
+        // A model row already bound to a surviving engine INPUT track is that
+        // user's track, not a manifest channel row (the old sync could adopt an
+        // unbound manifest row for a user track); it must be preserved as an
+        // extra, so manifest matching skips it.
+        std::set<juce::String> survivingInputItemIDs;
+
+        for (int index : inputTrackIndices())
+        {
+            auto* track = getTrack (index);
+
+            if (track != nullptr && isInputTrack (*track))
+                survivingInputItemIDs.insert (track->itemID.toString());
+        }
+
+        auto oldRowBoundToSurviving = [&] (size_t o)
+        {
+            return oldRows[o].engineItemID.isNotEmpty()
+                   && survivingInputItemIDs.count (oldRows[o].engineItemID) > 0;
+        };
 
         // Match old rows to manifest channel rows (name+hardware first, then
         // hardware alone): a renamed manifest row is still recognised as a channel
@@ -22357,7 +22411,8 @@ namespace rrs
             const int hw = manifestTracks[m].inputHardware;
 
             for (size_t o = 0; o < oldRows.size(); ++o)
-                if (oldUsed[o] == 0 && oldRows[o].inputHardware == hw
+                if (oldUsed[o] == 0 && ! oldRowBoundToSurviving (o)
+                    && oldRows[o].inputHardware == hw
                     && (oldRows[o].name.equalsIgnoreCase (manifestTracks[m].name)
                         || (m < (size_t) roles.size()
                             && oldRows[o].name.equalsIgnoreCase (roles[(int) m]))))
@@ -22369,12 +22424,39 @@ namespace rrs
 
             if (manifestToOld[m] < 0)
                 for (size_t o = 0; o < oldRows.size(); ++o)
-                    if (oldUsed[o] == 0 && oldRows[o].inputHardware == hw)
+                    if (oldUsed[o] == 0 && ! oldRowBoundToSurviving (o)
+                        && oldRows[o].inputHardware == hw)
                     {
                         manifestToOld[m] = (int) o;
                         oldUsed[o] = 1;
                         break;
                     }
+        }
+
+        // B1: a MATCHED manifest row keeps its per-track state from the old row
+        // (volume/pan/armed/takes/nextTake/name/engine binding) — only the
+        // identity fields (`index`, `inputHardware`) come from the manifest. A
+        // replacement must not reset the owner's mixer/arm/take bookkeeping.
+        for (size_t m = 0; m < manifestTracks.size(); ++m)
+        {
+            const int oldIndex = manifestToOld[m];
+
+            if (oldIndex < 0)
+                continue;
+
+            const auto& oldRow = oldRows[(size_t) oldIndex];
+            auto& row = manifestTracks[m];
+            // A deliberate rename survives; a stale seed default (`mic_1`) on a
+            // hardware-only match must not replace the manifest role name.
+            if (! isSeedTrackName (oldRow.name)
+                || oldRow.name.equalsIgnoreCase (manifestTracks[m].name))
+                row.name = oldRow.name;
+            row.volumeDb = oldRow.volumeDb;
+            row.pan = oldRow.pan;
+            row.armed = oldRow.armed;
+            row.engineItemID = oldRow.engineItemID;
+            row.nextTake = oldRow.nextTake;
+            row.takes = oldRow.takes;
         }
 
         bool allManifestMatched = true;
@@ -22545,12 +22627,21 @@ namespace rrs
                 if (juce::jlimit (1, 32, hw) == oldInput.hardwareInput)
                     isManifestHardware = true;
 
-            if (! isManifestHardware && oldInput.role.isNotEmpty())
-                newInput->role = oldInput.role;
+            // B2: enabled/armed/role are carried ONLY for a non-manifest (user)
+            // input. A manifest channel keeps the preset state (`enabled=true`,
+            // unarmed, manifest role) — a disabled/armed stale row must not
+            // disable a channel of the recording session. The trim is a neutral
+            // per-input preference and is preserved for both.
+            if (! isManifestHardware)
+            {
+                if (oldInput.role.isNotEmpty())
+                    newInput->role = oldInput.role;
 
-            newInput->enabled = oldInput.enabled;
+                newInput->enabled = oldInput.enabled;
+                newInput->armed = oldInput.armed;
+            }
+
             newInput->trimDb = oldInput.trimDb;
-            newInput->armed = oldInput.armed;
         }
 
         setInputTrackModel (merged);
@@ -24937,6 +25028,17 @@ namespace rrs
         return true;
     }
 
+    namespace
+    {
+       #if RRS_STUDIO_TEST_HOOKS
+        std::atomic<bool>& punchClipInsertFailForTests() noexcept
+        {
+            static std::atomic<bool> fail { false };
+            return fail;
+        }
+       #endif
+    }
+
    #if RRS_STUDIO_TEST_HOOKS
     bool Session::hasTrackMeterClientForTests (int trackIndex) const noexcept
     {
@@ -24958,6 +25060,16 @@ namespace rrs
     void Session::clearConcertBuildFailForTests()
     {
         concert_build_test_hooks::failFlag().store (false, std::memory_order_release);
+    }
+
+    void Session::pollModelRecordingForTest()
+    {
+        pollModelRecording();
+    }
+
+    void Session::setPunchClipInsertFailForTests (bool shouldFail)
+    {
+        punchClipInsertFailForTests().store (shouldFail, std::memory_order_release);
     }
 
     void Session::setAbMeasurementTestDelayMsForTests (int totalDelayMs)
@@ -26212,7 +26324,7 @@ namespace rrs
             if (punchRewindFrom >= 0.0)
                 setPositionSeconds (punchRewindFrom);
 
-            finishPunchPrep (/*keepMutes*/ false);
+            finishPunchPrep();
 
             pendingTakeFiles.clear();
             lastError = describeEngineRecordRefusal();
@@ -26230,6 +26342,30 @@ namespace rrs
 
         storeInputTrackModelInEdit();
         return true;
+    }
+
+    namespace
+    {
+        /** `te::insertClipCopy` behind a test-only failure switch (M5/N6: an
+            unusable pending "Punch in/out" transaction on a failed insert). */
+        te::Clip* insertPunchClipCopy (te::ClipOwner& owner, const te::ClipCopy& copy)
+        {
+           #if RRS_STUDIO_TEST_HOOKS
+            if (punchClipInsertFailForTests().load (std::memory_order_relaxed))
+                return nullptr;
+           #endif
+
+            return te::insertClipCopy (owner, copy);
+        }
+
+        /** Engine track identity of a clip's owner (per-track punch coverage, N3). */
+        juce::String clipOwnerTrackID (const te::Clip& clip)
+        {
+            if (auto* clipTrack = dynamic_cast<te::ClipTrack*> (clip.getParent()))
+                return clipTrack->itemID.toString();
+
+            return {};
+        }
     }
 
     void Session::preparePunchTracks (looprange::LoopRange window)
@@ -26304,6 +26440,19 @@ namespace rrs
 
         bool changed = false;
 
+        auto dropUnusedPendingTransaction = [&]
+        {
+            // JUCE only creates a transaction step on the first action; a
+            // `beginNewTransaction("Punch in/out")` left pending by a failed
+            // insert would mislabel the NEXT unrelated edit (N6). Reset the
+            // pending name when nothing was changed.
+            if (transactionOpened && ! changed)
+            {
+                edit->getUndoManager().beginNewTransaction();
+                transactionOpened = false;
+            }
+        };
+
         for (const auto& trackPlan : plans)
         {
             auto* engineTrack = getTrack (trackPlan.engineIndex);
@@ -26343,16 +26492,23 @@ namespace rrs
                     if (! (t > start + minClipSeconds && t < end - minClipSeconds))
                         continue;
 
+                    const bool openedNow = ! transactionOpened;
                     ensureTransaction();
 
-                    if (auto* copy = te::insertClipCopy (*engineTrack,
-                                                         te::ClipCopy::fromClip (*piece)
-                                                             .withNewItemID (*edit)))
+                    if (auto* copy = insertPunchClipCopy (
+                            *engineTrack,
+                            te::ClipCopy::fromClip (*piece).withNewItemID (*edit)))
                     {
                         copy->setStart (te::TimePosition::fromSeconds (t), true, false);
                         piece->setEnd (te::TimePosition::fromSeconds (t), true);
                         changed = true;
                         piece = te::Clip::Ptr (copy);   // the remainder after `t`
+                    }
+                    else if (openedNow)
+                    {
+                        // Failed insert: close the pending empty transaction now (N6).
+                        edit->getUndoManager().beginNewTransaction();
+                        transactionOpened = false;
                     }
                 }
             }
@@ -26382,7 +26538,10 @@ namespace rrs
         }
 
         if (! changed)
+        {
+            dropUnusedPendingTransaction();
             return;
+        }
 
         if (! punchPrepMutedClips.empty())
         {
@@ -26395,7 +26554,7 @@ namespace rrs
         commitStructural();
     }
 
-    void Session::finishPunchPrep (bool keepMutes)
+    void Session::finishPunchPrep()
     {
         const bool wasActive = punchPrepActive;
         punchPrepActive = false;
@@ -26405,17 +26564,21 @@ namespace rrs
         punchPrepMutedClips.clear();
         punchPrepTakeSpans.clear();
 
-        if (! wasActive || keepMutes || edit == nullptr)
+        if (! wasActive || edit == nullptr)
             return;
 
-        // B2/R1: the pass ended without a take FULLY covering the prep window —
-        // restore ONLY the mutes this prep placed (user mutes were never tracked):
-        //   * a tracked clip no take overlaps -> unmute it whole;
-        //   * a tracked clip a take partially overlaps (manual/engine stop inside
-        //     the window) -> split it at the take edges and unmute the uncovered
-        //     piece(s); the covered piece stays muted so the take never duplicates
-        //     the old audio (the engine's clip is `[in, stopPos]`, jlimit'ed to
-        //     loopEnd — the tail `[stopPos, out]` would otherwise stay silent).
+        // B2/R1/N3: restore ONLY the mutes this prep placed (user mutes were never
+        // tracked), evaluated PER TRACK:
+        //   * a tracked clip no take ON ITS TRACK overlaps -> unmute it whole;
+        //   * a tracked clip a take ON ITS TRACK partially overlaps (manual/engine
+        //     stop inside the window) -> split it at the take edges and unmute the
+        //     uncovered piece(s); the covered piece stays muted so the take never
+        //     duplicates the old audio (the engine's clip is `[in, stopPos]`,
+        //     jlimit'ed to loopEnd — the tail `[stopPos, out]` would otherwise stay
+        //     silent);
+        //   * a take FULLY covering the window leaves the clip muted (no cuts, no
+        //     unmute -> changed stays false: no transaction/save).
+        // A take on another armed track must not keep this track's window muted.
         // M4: the restore opens an EXPLICIT "Punch in/out" undo transaction so the
         // grouping is deterministic (one step even when the 350 ms JUCE timer
         // already flushed the prep transaction).
@@ -26436,10 +26599,12 @@ namespace rrs
                                      pos.time.getEnd().inSeconds() };
         };
 
-        auto overlapsTake = [&takes] (double start, double end)
+        auto overlapsTake = [&takes] (double start, double end,
+                                      const juce::String& trackItemID)
         {
             for (const auto& take : takes)
-                if (take.end > start + 1.0e-6 && take.start < end - 1.0e-6)
+                if (take.trackItemID == trackItemID && take.end > start + 1.0e-6
+                    && take.start < end - 1.0e-6)
                     return true;
 
             return false;
@@ -26458,9 +26623,10 @@ namespace rrs
             if (clipOwner == nullptr)
                 continue;
 
+            const auto trackItemID = clipOwnerTrackID (*clip);
             const auto span = spanOf (*clip);
 
-            if (! overlapsTake (span.start, span.end))
+            if (! overlapsTake (span.start, span.end, trackItemID))
             {
                 ensureTransaction();
                 clip->setMuted (false);
@@ -26471,11 +26637,12 @@ namespace rrs
             std::vector<double> cuts;
 
             for (const auto& take : takes)
-                for (const double t : { take.start, take.end })
-                    if (t > span.start + minClipSeconds && t < span.end - minClipSeconds)
-                        if (std::none_of (cuts.begin(), cuts.end(),
-                                          [t] (double c) { return std::abs (c - t) <= 1.0e-6; }))
-                            cuts.push_back (t);
+                if (take.trackItemID == trackItemID)
+                    for (const double t : { take.start, take.end })
+                        if (t > span.start + minClipSeconds && t < span.end - minClipSeconds)
+                            if (std::none_of (cuts.begin(), cuts.end(),
+                                              [t] (double c) { return std::abs (c - t) <= 1.0e-6; }))
+                                cuts.push_back (t);
 
             std::sort (cuts.begin(), cuts.end());
 
@@ -26502,16 +26669,22 @@ namespace rrs
                 if (target == nullptr)
                     continue;
 
+                const bool openedNow = ! transactionOpened;
                 ensureTransaction();
 
-                if (auto* copy = te::insertClipCopy (*clipOwner,
-                                                     te::ClipCopy::fromClip (*target)
-                                                         .withNewItemID (*edit)))
+                if (auto* copy = insertPunchClipCopy (
+                        *clipOwner,
+                        te::ClipCopy::fromClip (*target).withNewItemID (*edit)))
                 {
                     copy->setStart (te::TimePosition::fromSeconds (t), true, false);
                     target->setEnd (te::TimePosition::fromSeconds (t), true);
                     pieces.push_back (te::Clip::Ptr (copy));
                     changed = true;
+                }
+                else if (openedNow)
+                {
+                    edit->getUndoManager().beginNewTransaction();
+                    transactionOpened = false;
                 }
             }
 
@@ -26522,7 +26695,7 @@ namespace rrs
 
                 const auto ps = spanOf (*piece);
 
-                if (overlapsTake (ps.start, ps.end))
+                if (overlapsTake (ps.start, ps.end, trackItemID))
                     continue;   // covered by the take: stays muted
 
                 ensureTransaction();
@@ -26532,7 +26705,18 @@ namespace rrs
         }
 
         if (changed)
+        {
             commitStructural();
+            return;
+        }
+
+        // N6: a failed cut insert must not leave a pending empty "Punch in/out"
+        // transaction that would mislabel the next unrelated edit.
+        if (transactionOpened)
+        {
+            edit->getUndoManager().beginNewTransaction();
+            transactionOpened = false;
+        }
     }
 
     void Session::pollPunchRecording()
@@ -26605,19 +26789,12 @@ namespace rrs
         if (captureTake)
             captureModelTakes();
 
-        // Epic 8 phase 5c (B2/R1): the prep mutes stay only if a captured take
-        // FULLY covers the prep window; a no-take pass restores them, and a
-        // partial take (stop inside the window) restores only the uncovered
-        // piece(s) inside `finishPunchPrep`.
-        bool fullCoverage = false;
-
-        if (punchPrepActive && captureTake)
-            for (const auto& take : punchPrepTakeSpans)
-                if (take.start <= punchPrepWindow.start + 1.0e-6
-                    && take.end >= punchPrepWindow.end - 1.0e-6)
-                    fullCoverage = true;
-
-        finishPunchPrep (fullCoverage);
+        // Epic 8 phase 5c (B2/R1/N3): `finishPunchPrep` evaluates coverage PER
+        // TRACK (a full take on one armed track must not keep another track's
+        // prep window muted). A take fully covering the window leaves the clip
+        // muted (no cuts/unmutes -> changed=false, no extra transaction/save); a
+        // no-take/partial take restores only what that track's take covers.
+        finishPunchPrep();
 
         // No pending take name may survive the pass: a legacy take is never
         // captured through the model, and a stale name would otherwise suppress
@@ -26702,22 +26879,32 @@ namespace rrs
                 take.startSeconds = wave->getPosition().getStart().inSeconds();
                 take.endSeconds = wave->getPosition().getEnd().inSeconds();
 
-                // Epic 8 phase 5c (R1): a stop exactly at the punch-in makes the
+                // Epic 8 phase 5c (R1/N4/N5): a stop at the punch-in makes the
                 // engine insert a ZERO-LENGTH clip at loopStart (`jlimit(punchStart
-                // + 0.5, loopEnd, endPos)` + `setStart(loopStart)`). That is junk:
-                // drop the clip from the track and record no take (the take file
-                // stays on disk; undo of the removal would need it).
-                if (take.endSeconds - take.startSeconds <= 1.0e-6)
+                // + 0.5, loopEnd, endPos)` + `setStart(loopStart)`). That is junk
+                // ONLY on the PUNCH path (a normal pass preserves the previous
+                // take-record behaviour); the junk threshold matches the restore
+                // `minClipSeconds` margin so a sub-margin take is dropped instead
+                // of leaving the prep window muted under a tiny clip. Drop the clip
+                // and record no take (the take file stays on disk; undo of the
+                // removal would need it).
+                const double punchJunkSeconds = juce::jmax (1.0e-6, minClipSeconds);
+
+                if (isPunchInOutEnabled()
+                    && take.endSeconds - take.startSeconds <= punchJunkSeconds)
                 {
                     junkClips.push_back (clip);
                     changed = true;
                     continue;
                 }
 
-                // Epic 8 phase 5c (B2/R1): collect the take span; the prep mutes
-                // stay only when a take fully covers the prep window.
+                // Epic 8 phase 5c (B2/R1/N3): collect the take span PER TRACK; the
+                // prep mutes stay only when a take on that track covers the window.
                 if (punchPrepActive)
-                    punchPrepTakeSpans.push_back ({ take.startSeconds, take.endSeconds });
+                    punchPrepTakeSpans.push_back (
+                        { take.startSeconds, take.endSeconds,
+                          engineTrack != nullptr ? engineTrack->itemID.toString()
+                                                 : binding.engineItemID });
 
                 inputTrackModel.addTakeRecord (binding.index, take);
                 newTakes.push_back ({ binding.index, file, take.startSeconds, take.endSeconds });
@@ -26802,6 +26989,15 @@ namespace rrs
             take.fileName = targetName;
             take.startSeconds = primary->start;
             take.endSeconds = primary->end;
+
+            // N3: the duplicate track received a real take clip too, so its
+            // per-track coverage span must exist (otherwise its prep window
+            // would be restored/unmuted under the new take clip).
+            if (punchPrepActive)
+                punchPrepTakeSpans.push_back (
+                    { take.startSeconds, take.endSeconds,
+                      engineTrack != nullptr ? engineTrack->itemID.toString()
+                                             : binding.engineItemID });
 
             inputTrackModel.addTakeRecord (binding.index, take);
             changed = true;

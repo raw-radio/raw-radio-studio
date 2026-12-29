@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -49,6 +50,12 @@ namespace rrs
                 return value;
             }
 
+            double& mp3CeilingOverrideDb()
+            {
+                static double value = std::numeric_limits<double>::quiet_NaN();
+                return value;
+            }
+
             int getDelayMs()
             {
                 const std::lock_guard<std::mutex> lock (mutex());
@@ -59,6 +66,12 @@ namespace rrs
             {
                 const std::lock_guard<std::mutex> lock (mutex());
                 return failure();
+            }
+
+            double getMp3CeilingOverrideDb()
+            {
+                const std::lock_guard<std::mutex> lock (mutex());
+                return mp3CeilingOverrideDb();
             }
         }
        #endif
@@ -375,11 +388,18 @@ namespace rrs
         test_hooks::failure() = error;
     }
 
+    void WavExport::setMp3TruePeakCeilingOverrideForTests (double ceilingDb)
+    {
+        const std::lock_guard<std::mutex> lock (test_hooks::mutex());
+        test_hooks::mp3CeilingOverrideDb() = ceilingDb;
+    }
+
     void WavExport::clearMeasureTestHooksForTests()
     {
         const std::lock_guard<std::mutex> lock (test_hooks::mutex());
         test_hooks::delayMs() = 0;
         test_hooks::failure().clear();
+        test_hooks::mp3CeilingOverrideDb() = std::numeric_limits<double>::quiet_NaN();
     }
    #endif
 
@@ -829,9 +849,17 @@ namespace rrs
                 // ceiling-off has nothing to exceed.
                 const bool ceilingActive =
                     mastering.normaliseByLUFS && mastering.limitTruePeak;
+                double ceilingForEvaluation = (double) mastering.truePeakCeilingDb;
+               #if RRS_STUDIO_TEST_HOOKS
+                // Test-only override of the EVALUATED ceiling (the render still
+                // used the real `mastering` values) for a deterministic warning.
+                const auto overrideCeiling = test_hooks::getMp3CeilingOverrideDb();
+
+                if (std::isfinite (overrideCeiling))
+                    ceilingForEvaluation = overrideCeiling;
+               #endif
                 const auto peakStatus = evaluateMp3TruePeak (
-                    (double) mp3Result.truePeakDb, (double) mastering.truePeakCeilingDb,
-                    ceilingActive);
+                    (double) mp3Result.truePeakDb, ceilingForEvaluation, ceilingActive);
                 mp3Report.truePeakOverCeilingDb = peakStatus.truePeakOverCeilingDb;
                 mp3Report.warning = peakStatus.warning;
             }

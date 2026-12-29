@@ -280,6 +280,10 @@ namespace rrs
             rendered WAV stays valid. */
         static void setMeasureTestDelayMsForTests (int totalDelayMs);
         static void setMeasureTestFailureForTests (const juce::String& error);
+        /** Override ONLY the ceiling used by the MP3 true-peak warning evaluation
+            (the render still masters with the real `mastering` struct) so the
+            warning report branch is deterministic in integration tests. NaN = off. */
+        static void setMp3TruePeakCeilingOverrideForTests (double ceilingDb);
         static void clearMeasureTestHooksForTests();
        #endif
     };
