@@ -26,10 +26,19 @@
 > `feat/e8-5c-punch` from `main` `415d04f`: `b02a3f0` (probe E8-5c.0) + `9cf3210` (feat) +
 > `6a4c58e` (tests/probe adaptation) + `cf3b768` (review fix) + `6b0f693` (delta review fix);
 > **10 files, +4401/−17**; new `src/studio/PunchPlan.h`; review round 1 `changes requested` →
-> `cf3b768` → delta #1 `changes requested` → `6b0f693` → delta #2 `approve`). **Remaining phase 5:
+> `cf3b768` → delta #1 `changes requested` → `6b0f693` → delta #2 `approve`). **0.1.9 polish
+> (merge `d12f43c`, 2026-12-29, `EPIC9_GAPS.md` §5.4z15): 5c N1–N6 closed** — `Session::close()`
+> on a rolling punch saves the take (`pollModelRecording` + `finishPunchPrep` before
+> `edit.reset()`, `modelTakeActive=false`), per-track take coverage (`PunchTakeSpan::trackItemID`),
+> punch junk threshold `max(1e-6, minClipSeconds)`, zero-length non-punch dropped / tiny non-zero
+> non-punch kept, pending transaction reset on failed punch-clip insert, `stopRecording` teardown
+> on a playing transport covered by a test; **5a/5b m1/m2 and the `Alt`-hover handle cursor
+> closed** (no-op loop test no dirty/no undo; `!(abs(...) <= eps)` → NaN is a change; `Alt`-hover
+> move cursor on a loop handle). **Remaining phase 5:
 > E8-5d docs (this sync) / manual `[5]` / final acceptance / optional final dmg; loop-record
 > deferred — decision A; loop-record guard decision A implemented (`Engine_RecordWhileLooping`);
-> no per-phase dmg.** This file records the owner-agreed, phase-ordered plan and what is still open in
+> no per-phase dmg; follow-ups: playback continues at punch-out, punch hotkey/button, MIDI punch,
+> pre-roll, disabled marker cursors (UX §3.3).** This file records the owner-agreed, phase-ordered plan and what is still open in
 > each phase, so the epic is not silently marked done as it is implemented. It is not a substitute
 > for the epic definition in [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §9 (Epic 8 — Arrangement UX).
 > Manual checklist for phases 1a–5: [`MANUAL_TEST_EPIC8.md`](MANUAL_TEST_EPIC8.md) (phases
@@ -110,7 +119,7 @@
 |---|---|---|
 | **3 — runtime diagnostics** | **E8-3.1** `AudioEngine` counters (RT-safe `std::atomic`: xrun via wrapped `getXRunCount()`, CPU via `te::DeviceManager::getCpuUsage()`; read on message thread 30 Hz) · **E8-3.2** status-line 28 px (message + LAT/XRUN/CPU triad + compact meter) · **E8-3.3** active-channel input meters in L/R pairs (status-line compact + `MeterPanel` pairs) · **E8-3.4** tests (pure formatting/gating) + manual `MANUAL_TEST_EPIC8.md` `[3]` | **Delivered (3a `678374a`, 3b `6a80bec`)**: 3.1/3.2/3.3 (status-line compact + `MeterPanel` IN pairs) and 3.4 (pure tests) in code; manual `[3]` pending; **no per-phase dmg**. XRUN = `--`/unavailable when not exposed (LAT+CPU now; **no Tracktion patch** — JUCE `getXRunCount()` is wrapped directly) |
 | **4 — timeline zoom/snap** | **E8-4.1** follow gate (follow only while playing/recording) · **E8-4.2a** seconds-grid pure math (`TimeGridSnap.h`) · **E8-4.2b** snap UI/settings/grid hairlines + snap chip (off by default; 0.1 / 0.25 / 1 s) on the Phase 1b edit paths · **E8-4.3** ruler zoom controls `[-][Fit][+]` + snap chip · **E8-4.4** pure-math tests + manual `[4]` | **Delivered in code (4.1/4.2a/4.2b/4.3 = `e82514c`; base R3-5 `d91b3b2`)**; manual `[4]` pending; reviews `approve with comments`; **deviations from UX §7:** no 4–400 px/s clamp (R3 span model kept; min span 1 s ≈ 1000 px/s, max `min(6h, 1.05×session)`; on Fit `[-]` still active to 1.05× length, `[+]` stops at 1 s), hairline readability threshold **6 px** (spec 8), alpha **0.55** (spec @60 %), split snaps to grid only, button step 1.25× (keyboard 1.5×), zoom anchor = playhead if in window else centre, ruler cluster overlaps edge ticks, grid painted over clips; default `timeSnapEnabled=false` = no whole-second snap (edges/0/playhead only); **no per-phase dmg** |
-| **5 — loop/punch (5a/5b/5c delivered; 5d next)** | **E8-5.0** mandatory probe of Tracktion 3.5 loop/punch semantics → **E8-5.1** model-side **loop range** (`TransportControl::setLoopIn/Out/Range`) + loop playback core → **E8-5b** loop-band gesture/UI **only in the 6 px ruler band** (not on clips, R-C) — 8×8 handles, `Alt`+drag move, don't break scrub/Shift-export/markers/zoom controls · **E8-5c** **punch-in/out** (`recordingPunchInOut = true` + same loop range; `looping=false` on punch; split old clips at in/out + mute window; optional auto-stop; concert/legacy refused) · **E8-5d** docs/acceptance/final dmg | **5a delivered (`116a4dd`)** — model/playback core + record-pass safety (`LoopRangeMath.h`, `Session` loop API, guards, open reset, Defect1/2 rollbacks; `6d69c9c` M1 dirty + minors; delta review `approve`); **5b delivered (`cc9cc0c`)** — `TimelineLoopBand.h` (6 px band, `▼` 8×8 handles, hit rows y 1..8, short-range split, `resolveGesture` priority controls → Shift → handle → marker → body → scrub), band paint (idle 18 % / active 30 % + 2 px bar, under markers), create/resize/`Alt`-move/toggle, ПКМ-меню, labels `y+9`, `record()` guard while looping (`Engine_RecordWhileLooping`, both paths), 1 engine + 8 `Timeline_Loop*` keys EN/RU; review round 1 `changes requested` (M1 rollback tests, M2 marker/band priority) → `831676a` → delta `approve`; ASan on `831676a` 12/12 `553.41 s`, unit **310 / 276 895**; **5c delivered (`e7781fd`)** — `PunchPlan.h` pure (min window 1.0 s, engine dead zone 0.5 s, rewind 1.0 s / threshold 0.1 s, effective window, split/mute plan, usable/cursor zone, auto-stop predicate, menu state/label rect), `Session` punch API (`setPunchInOutEnabled`/`isPunchInOutEnabled`, flag `Edit::recordingPunchInOut`, mutual exclusion with looping, guards, open reset), `record()` punch guards (concert/range/short window/dead zone/legacy-MIDI refused), prep (split + mute window in one undo "Punch in/out", no pass mutes, prep auto-restore on partial coverage), full auto-stop at punch-out (10 Hz, eps 1e-6), loop-band UI (menu Arm/Disarm, `brand::error` frame + `PUNCH` 7 px + tooltip, click body → error), 7 `Engine_Punch*`/`Engine_LoopWhilePunch` + 5 `Timeline_Loop*` keys EN/RU; review: round 1 `changes requested` (B1–B4) → `cf3b768` → delta #1 `changes requested` (R1, M1–M6) → `6b0f693` → delta #2 `approve` (N1–N6 follow-ups); ASan on `6b0f693` 12/12 `602.32 s`, unit **316 / 278 897**, integration **481**, targeted **51/51**; **loop-record deferred — decision A**; **next: 5d** (docs/manual `[5]`/final acceptance/optional final dmg); defaults: loop/punch **model-driven only** — concert/legacy refused; loop gesture only in the 6 px band; **no per-phase dmg** |
+| **5 — loop/punch (5a/5b/5c delivered; 5d next)** | **E8-5.0** mandatory probe of Tracktion 3.5 loop/punch semantics → **E8-5.1** model-side **loop range** (`TransportControl::setLoopIn/Out/Range`) + loop playback core → **E8-5b** loop-band gesture/UI **only in the 6 px ruler band** (not on clips, R-C) — 8×8 handles, `Alt`+drag move, don't break scrub/Shift-export/markers/zoom controls · **E8-5c** **punch-in/out** (`recordingPunchInOut = true` + same loop range; `looping=false` on punch; split old clips at in/out + mute window; optional auto-stop; concert/legacy refused) · **E8-5d** docs/acceptance/final dmg | **5a delivered (`116a4dd`)** — model/playback core + record-pass safety (`LoopRangeMath.h`, `Session` loop API, guards, open reset, Defect1/2 rollbacks; `6d69c9c` M1 dirty + minors; delta review `approve`); **5b delivered (`cc9cc0c`)** — `TimelineLoopBand.h` (6 px band, `▼` 8×8 handles, hit rows y 1..8, short-range split, `resolveGesture` priority controls → Shift → handle → marker → body → scrub), band paint (idle 18 % / active 30 % + 2 px bar, under markers), create/resize/`Alt`-move/toggle, ПКМ-меню, labels `y+9`, `record()` guard while looping (`Engine_RecordWhileLooping`, both paths), 1 engine + 8 `Timeline_Loop*` keys EN/RU; review round 1 `changes requested` (M1 rollback tests, M2 marker/band priority) → `831676a` → delta `approve`; ASan on `831676a` 12/12 `553.41 s`, unit **310 / 276 895**; **5c delivered (`e7781fd`)** — `PunchPlan.h` pure (min window 1.0 s, engine dead zone 0.5 s, rewind 1.0 s / threshold 0.1 s, effective window, split/mute plan, usable/cursor zone, auto-stop predicate, menu state/label rect), `Session` punch API (`setPunchInOutEnabled`/`isPunchInOutEnabled`, flag `Edit::recordingPunchInOut`, mutual exclusion with looping, guards, open reset), `record()` punch guards (concert/range/short window/dead zone/legacy-MIDI refused), prep (split + mute window in one undo "Punch in/out", no pass mutes, prep auto-restore on partial coverage), full auto-stop at punch-out (10 Hz, eps 1e-6), loop-band UI (menu Arm/Disarm, `brand::error` frame + `PUNCH` 7 px + tooltip, click body → error), 7 `Engine_Punch*`/`Engine_LoopWhilePunch` + 5 `Timeline_Loop*` keys EN/RU; review: round 1 `changes requested` (B1–B4) → `cf3b768` → delta #1 `changes requested` (R1, M1–M6) → `6b0f693` → delta #2 `approve` (N1–N6 follow-ups); ASan on `6b0f693` 12/12 `602.32 s`, unit **316 / 278 897**, integration **481**, targeted **51/51**; **loop-record deferred — decision A**; **next: 5d** (docs/manual `[5]`/final acceptance/optional final dmg); defaults: loop/punch **model-driven only** — concert/legacy refused; loop gesture only in the 6 px band; **no per-phase dmg**; **0.1.9 polish closed N1–N6 + 5a/5b m1/m2/Alt-hover (`d12f43c`, `EPIC9_GAPS.md` §5.4z15)** |
 
 **Orchestrator defaults (decisions of record for the remaining phases):** XRUN =
 `--`/`unavailable` when the backend exposes no counter (LAT+CPU now, no Tracktion patch; JUCE
@@ -935,7 +944,7 @@ pure-math tests + manual `[4]`.
 
 **UX spec:** `docs/EPIC8_UX_SPEC.md` (zoom/snap affordances).
 
-## Phase 5 — loop/punch (5a/5b/5c delivered; 5d next)
+## Phase 5 — loop/punch (5a/5b/5c delivered; 5d next; 0.1.9 closed N1–N6)
 
 **Delivered in part — E8-5a** (2026-12-25; **5b/5c delivered**; loop-record
 **deferred**). Merge
@@ -1086,7 +1095,10 @@ final dmg.
 - **Follow-ups (not blockers):** review nits (m1–m3 from 5a; Alt-hover cursor on a handle,
   marker exactly on the boundary drawn over the handle, disabled cursor of marks in Normal),
   earlier 5a follow-ups (`pendingTakeFiles` hygiene, teardown at `stopRecording` on a playing
-  transport). Installed build NOT changed: dmg
+  transport). **0.1.9 (merge `d12f43c`, `EPIC9_GAPS.md` §5.4z15):** 5a m1/m2 closed (no-op loop
+  edits do not dirty/no undo — test; `!(abs(after-before) <= 1e-9)` so NaN counts as a change),
+  5b `Alt`-hover over a loop handle shows the move cursor; still open — marker exactly on the
+  boundary drawn over the handle, disabled cursor of marks in Normal (UX §3.3). Installed build NOT changed: dmg
   `c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7` (15 295 314 B), binary
   `d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6` (33 118 144 B,
   `--version 0.1.3`) from `a1dbdf4`/`a922bbe` — does not contain E8-3/E8-4/E8-5 and R7,
@@ -1167,8 +1179,10 @@ acceptance / optional final dmg.**
   window) tracked prep clips: no overlap with the take → un-mute whole; partial → split at the
   take edges (with `minClipSeconds`) + un-mute the uncovered pieces (tail/prefix), the covered
   piece stays muted (no old+new duplicate); user mutes untouched; a zero-length take (`≤1e-6`) is
-  dropped (clip removed, take record not created); `close()` restores/keeps via `finishPunchPrep`;
-  `createOrOpenEdit` resets the prep state. Live clip and `getActiveTake()` are clamped to
+  dropped (clip removed, take record not created); coverage is per track in 0.1.9
+  (`PunchTakeSpan::trackItemID`); `close()` restores/keeps via `finishPunchPrep` and since 0.1.9
+  saves the take (`pollModelRecording()` first, `EPIC9_GAPS.md` §5.4z15); `createOrOpenEdit`
+  resets the prep state. Live clip and `getActiveTake()` are clamped to
   `[max(punchIn,loopStart), min(pos,loopEnd)]`. Prep is undoable (deterministically 2 steps:
   restore, prep); the flag is not undo.
 - **Auto-stop:** `pollPunchRecording()` in `timerCallback` (10 Hz, message thread) before
@@ -1208,14 +1222,21 @@ acceptance / optional final dmg.**
   not only punch — N5); the take file stays on disk. Legacy/MIDI-armed → refused; concert
   RECORDING → refused; an ordinary concert studio session allows loop playback, not punch
   recording. `PUNCH` caption 7 px mono (band 6 px).
-- **Follow-ups (not blockers):** N1 `close()` with an active punch roll leaves the muted window
-  on disk (no capture/save); N2 `close()` between `stop()` and the `pollModelRecording` tick →
-  a possible old+take duplicate at save; N3 global `fullCoverage` (any take) instead of
-  per-track on multi-track; N4 junk threshold `1e-6` vs margin `1e-3`; N5 junk-drop for all
-  model takes (outside 5c) + orphan file; N6 `ensureTransaction` before insert (rare empty open
-  transaction); earlier: playback continues at punch-out, punch hotkey/button, MIDI punch,
-  pre-roll separate from count-in, undo-transaction boundaries (350 ms), 5a/5b nits,
-  `pendingTakeFiles`, `stopRecording` teardown on a playing transport.
+- **Follow-ups (not blockers):** N1–N6 **closed in 0.1.9** (merge `d12f43c`, `EPIC9_GAPS.md`
+  §5.4z15) — N1/N2 `Session::close()` calls `pollModelRecording()` + `finishPunchPrep()` (order:
+  teardown/capture before `edit.reset()`) and keeps the take record + take clip, unconditional
+  `modelTakeActive=false`; Discard during a recording keeps the take (data priority, documented
+  in `MainComponent.cpp`); N3 `PunchTakeSpan::trackItemID` — coverage per track (global
+  `fullCoverage` removed; duplicate path writes the span; a full take keeps the mutes, a partial
+  take restores only that track's uncovered tail/prefix); N4 punch junk threshold
+  `max(1e-6, minClipSeconds)`; N5 junk-drop stays punch-only, a zero-length non-punch take
+  (`≤1e-6`) is dropped as before and a tiny non-zero non-punch take is kept; N6
+  `insertPunchClipCopy` + pending-transaction reset on a failed insert/`!changed`;
+  `stopRecording` teardown on a playing transport covered by a follow-up test; review `approve
+  with comments` → `6826b2f` → delta `approve`; Linux Release/ASan 12/12 on `6826b2f`, unit 324,
+  integration 513, `punch*` 37/1052. **Still open (not blockers):** playback continues at
+  punch-out, punch hotkey/button, MIDI punch, pre-roll separate from count-in, undo-transaction
+  boundaries (350 ms), 5a/5b nits, `pendingTakeFiles`.
 - **Installed build NOT changed:** dmg
   `c167ee3de5d57e8cbe794fc82ff81072d62311677325430fd70329c1058919c7` (15 295 314 B), binary
   `d0d09ea98a50cd29b6a99f3e20d312f0e314be2fef84d658669f78f33baeb2d6` (33 118 144 B,
@@ -1237,9 +1258,11 @@ final acceptance/optional final dmg. **Loop-record** (`record()` on a looped tra
 sessions are **refused**; loop gesture only in the 6 px band.
 
 **What to do next (5d).** E8-5d: manual `[5]` run on a build from `main` `e7781fd`+ (checklist in
-`MANUAL_TEST_EPIC8.md`), owner final acceptance, optional final dmg by owner decision (reinstall
-required — the installed build predates E8-3/E8-4/E8-5/R7). 5a/5b/5c are delivered; loop-record
-stays deferred (decision A).
+`MANUAL_TEST_EPIC8.md`; **0.1.9 `d12f43c` closes N1–N6 — close during a punch keeps the take,
+multi-track punch restores the tail per track**), owner final acceptance, optional final dmg by
+owner decision (reinstall required — the installed build predates E8-3/E8-4/E8-5/R7). 5a/5b/5c are
+delivered; loop-record stays deferred (decision A); remaining follow-ups: playback continues at
+punch-out, punch hotkey/button, MIDI punch, pre-roll, disabled marker cursors.
 
 **Integration points.**
 

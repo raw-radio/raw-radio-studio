@@ -767,7 +767,7 @@ a real scroll are unmeasured.
 | Task | Requirement | Status |
 |------|-------------|--------|
 | R4-1 — per-track stereo meters | FR-MM-7, **FR-MET-1…3** | **delivered** (`a0e89e8`) — `MixerPanel` draws **two bars per strip** (L and R, per-channel peak hold and clip); the old single `max(L,R)` bar is gone. A mono track simply reads one channel. Not recorded: a measurement on a real stereo session |
-| R4-2 — link-pair UI | FR-MM-5, FR-MM-6 (model), **FR-MX-4** | **partial** — model only (§4.1 п. 3) + **pair automation trim delivered (2026-12-27, merge `8b836d4`):** a pair member's fader/pan/fader wheel in Read+play trims the pair curve via `beginPairAutomationOffsetGesture`/`offsetPairAutomation`/`endPairAutomationOffsetGesture` (one undo `Offset pair volume|pan automation`, one save; no error), see §5.4z12. **Open:** single pair strip (one fader/pan/mute/solo + two meters, create/break), pair write-on-move/mode |
+| R4-2 — link-pair UI | FR-MM-5, FR-MM-6 (model), **FR-MX-4** | **partial** — model only (§4.1 п. 3) + **pair automation trim delivered (2026-12-27, merge `8b836d4`):** a pair member's fader/pan/fader wheel in Read+play trims the pair curve via `beginPairAutomationOffsetGesture`/`offsetPairAutomation`/`endPairAutomationOffsetGesture` (one undo `Offset pair volume|pan automation`, one save; no error), see §5.4z12. **Open:** single pair strip (one fader/pan/mute/solo + two meters, create/break), pair write-on-move/mode. Pair offset fallback edge closed in 0.1.9 (merge `d12f43c`, §5.4z15: fallback compares each member's current curve, writes when different, clears `bypass=false` on the matched member; gesture begin reads `getPairAutomation` once). |
 | R4-3 — master plugin chain API + UI | FR-MM-8, **FR-MX-5** | **open** — the master-chain UI/API for **user** plugins is absent: `Session::insertPlugin` takes a `trackIndex` only (`Session.h`), `PluginBrowser` targets audio tracks and has no «Master» entry, and there are no master slots / order / bypass UI. The built-in limiter in the Edit master list belongs to **R4-8 / FR-LIM-1 / FR-CAP-27**, not to this task |
 | R4-4 — per-track chain ordering, bypass, failed-plugin indication | FR-MM-2 | open |
 | R4-5 — region as scope: focus, solo, next/prev marker, zoom-to-region | FR-MM-4, FR-CM-2 (UI half), **FR-MX-7** | open — markers/regions are **drawn** since `87aa730` and **authored** since the markup stage (FR-CM-8, §5.4h), region-as-scope is not; `TimelineViewState::zoomToRange` exists, no action |
@@ -2826,7 +2826,7 @@ duplicated logic in `planPlugin`; all documented here.
 
 ### 5.4z4 P2-1d lane UI — **delivered (FR-AUT-6; merge `f52f156`, 2026-12-21)**
 
-> **Status (2026-12-21): delivered in `main`; Bézier handles follow-up (two handles in/out per selected point) delivered merge `3b8f2a5`, 2026-12-28 — §5.4z14.** Branch `feat/p2-1d-lane-ui` from `main` `689e42c`
+> **Status (2026-12-21): delivered in `main`; Bézier handles follow-up (two handles in/out per selected point) delivered merge `3b8f2a5`, 2026-12-28 — §5.4z14; 0.1.9 polish (merge `d12f43c`, 2026-12-29 — §5.4z15) closed the automation review nits C1–C8 (single `getPairAutomation`, readout cache reset, one hit-test per click, pair fallback/bypass, dead `shapeHandleSideName`, tie-break documented + unit, hover `selectedPoint`, pure drag helpers); still open: FR-MX-4 pair write-on-move/mode/pair strip, cursors UX §3.3.** Branch `feat/p2-1d-lane-ui` from `main` `689e42c`
 > — commit `ef80e71` (`feat(studio): automation lane UI — layout, points, snap, badges, Auto_*
 > keys (P2-1d, FR-AUT-6)`) + fix `553e40c` (`fix(studio): P2-1d review fixes — engine bezier
 > parity, badge reserves B/FX, idle cache gating`) → **merged `f52f156`** (`merge: P2-1d automation
@@ -3544,7 +3544,8 @@ duplicated logic in `planPlugin`; all documented here.
   `Auto_ShapeHandleTip` reused).
 - **Open follow-ups (not blockers):** automation nits (double `getPairAutomation`, readout cache
   key, double hit-test, clamped-pan fallback, `shapeHandleSideName`, tie-break in/out,
-  MainComponent wiring coverage).
+  MainComponent wiring coverage) — **closed in 0.1.9** (merge `d12f43c`, §5.4z15); remaining:
+  FR-MX-4 pair write-on-move/mode/pair strip, cursors UX §3.3.
 - **Owner decisions (2026-12-27/28):** 0.1.6 (auto-lane UX fix + pair trim) and 0.1.7 (MP3
   export) **accepted** on installed builds; 0.1.8 installed — awaiting acceptance; **Epic 10 /
   external devices (XR18 devices) postponed** (FR-RTM-15 stays cancelled; spec to be updated on
@@ -3559,6 +3560,84 @@ duplicated logic in `planPlugin`; all documented here.
 - **Docs:** `STUDIO_SPEC.md` 1.47.0 (FR-AUT-6 note), `UX_AUTOMATION.md` §8.3,
   `MANUAL_TEST_P2.md` §3d `[2-1d]`, `USAGE.md`/`USAGE_RU.md` §13, `HANDOFF_MIX_MASTERING.md`
   §7.47/§1/§11, `HANDOFF_NEXT_SESSION.md` §0, `docs/README.md`, `CHANGELOG.md` `[0.1.8-alpha]`.
+
+### 5.4z15 0.1.9 polish — punch close/coverage safety (N1–N6), reopen minors, automation nits, CI LAME guard — **delivered (merge `d12f43c`, 2026-12-29)**
+
+> **Delivery note — patch-level polish, no new features, no requirement IDs added** (status notes
+> on FR-AUT-6, FR-MX-4, FR-REC-7, FR-MST-8, NFR-L-6). Merge **`d12f43c`** (`merge: 0.1.9 polish —
+> punch close/coverage safety (N1–N6), reopen minors, automation nits, CI LAME guard`; branch
+> `fix/post-0.1.8-polish` from `main` `5dad2f9`: `1c43257` + `f83da62` + `4d89396` + `6826b2f`;
+> **14 files, +1634/−164**: `src/studio/Session.{h,cpp}`, `src/studio/WavExport.{h,cpp}`,
+> `src/ui/AutomationLaneLayout.h`, `src/ui/MainComponent.{h,cpp}`, `src/ui/Timeline.{h,cpp}`,
+> `packaging/linux/make-deb.sh`, `scripts/check-lame-bundle.sh`, `.github/workflows/ci.yml`,
+> `tests/test_integration.cpp`, `tests/test_studio.cpp`).
+
+- **Punch safety (Epic 8 phase 5c N1–N6 + teardown; `EPIC8_GAPS.md` phase 5):** N1/N2 —
+  `Session::close()` on a rolling punch calls `pollModelRecording()` (as the tick) +
+  `finishPunchPrep()` (order: teardown/capture before `edit.reset()`), keeping the take record
+  and the take clip, unconditional `modelTakeActive=false`; no muted window on disk without a
+  replacement, no take clip without a recording; Discard in `confirmUnsavedChanges` during a
+  recording keeps the take (data priority, documented in `MainComponent.cpp`). N3 —
+  `PunchTakeSpan::trackItemID`, coverage per track (global `fullCoverage` removed), the
+  duplicate path writes the span; a full take keeps that track's mutes, a partial take restores
+  only that track's uncovered tail/prefix. N4 — punch junk threshold `max(1e-6, minClipSeconds)`.
+  N5 — junk-drop only on the punch path; a zero-length non-punch take (`≤1e-6`) is dropped as
+  before, a tiny non-zero non-punch take is kept. N6 — `insertPunchClipCopy` + pending
+  transaction reset on a failed insert/`!changed`. `stopRecording` teardown on a playing
+  transport covered by a follow-up test (`close` after `stopRecording(false)` on playing). Not
+  done: playback continues at punch-out, MIDI punch, hotkey/button.
+- **Reopen minors (B1–B4, from the 0.1.4 recording-session reopen review):** B1 — a matched
+  manifest row keeps per-track fields (`volumeDb/pan/armed/takes/nextTake/engineItemID/name`,
+  except `index/inputHardware`); on a hardware-only match the manifest name stays the manifest
+  role (a user rename is reset), `armed` is not carried, `engineItemID` only binds a live engine
+  track with that hardware not claimed by another row; `name` survives only on a name match. B2
+  — `enabled/armed/role` from a stale model are applied only to non-manifest inputs (manifest
+  stays `enabled=true`, trim kept). B3 — fail-closed scope documented. B4 — the seed name is
+  stale only when it matches the stale model's row (unconditional
+  `replacedModelTracks.size() <= 2` removed; hardware fallback for `Track N` kept — Tracktion
+  resets the name); tests added/updated.
+- **Automation nits closed (C1–C8, from the 0.1.8 Bézier handles review):** C1 single
+  `getPairAutomation` in the gesture begin; C2 readout-cache reset on parameter/fx-target/track
+  change; C3 one hit-test per click (`decideCurveBandMouseDown(const CurveBandHit&)`); C4
+  fallback branch of the pair gesture compares against each member's current curve (expanded
+  pan), writes when different, clears `bypass=false` on the matched member; C5 dead
+  `shapeHandleSideName` removed; C6 in/out tie-break documented + unit-tested (incoming); C7
+  hover highlight compares `selectedPoint`; C8 pure helpers `shapeHandleDragSelectedPoint` /
+  `shapeDragPreviewPoint` + unit.
+- **Loop 5a/5b:** m1 no-op loop edit test (no dirty/no undo); m2 `!(abs(...) <= eps)` (NaN = a
+  change); `Alt`-hover over a loop handle shows the move cursor.
+- **MP3/CI:** `make-deb.sh` single `REPO_ROOT`; the MP3 true-peak warning shows only after a
+  successful render start (race documented); `setMp3TruePeakCeilingOverrideForTests` under
+  `RRS_STUDIO_TEST_HOOKS` makes the forced-warning/no-warning/real branches deterministic;
+  `.github/workflows/ci.yml` runs `scripts/check-lame-bundle.sh` in the build job (mac/linux) and
+  the asan job; `check-lame-bundle.sh` uses `grep -c` instead of `grep -q` (no SIGPIPE false
+  negative under `pipefail`) and `find` with no result → `exit 1`.
+- **Review (`code-reviewer`):** round 1 **`approve with comments`** (no blockers/majors; minors:
+  Discard-close keeps the file; `modelTakeActive` guard; zero-length non-punch; B1 `engineItemID`/
+  name on hardware-only match; C4 bypass; CI `pipefail`; MP3 no-warning branch) → `6826b2f` →
+  delta **`approve`** (residual nits: `bd.engineItemID` test check weaker; manifest-row rename
+  resets to the manifest role on a hardware-only match — reflected in the changelog/spec;
+  `check-lame-bundle.sh` "tool missing" indistinguishable from "no matches" — pre-existing; B4
+  name branch hardware; C7 cosmetics).
+- **Gates on `6826b2f`:** Mac fast-set **3/3** (unit **324**); `check_ui_ascii.py src --i18n`
+  OK; `add_test=12`; Linux 105 Release **12/12** (534.29 s; unit 324, integration **513**); ASan
+  **12/12** (649.07 s; 0 ASan/LSan); targeted Release: `punch*` 37/1052, `recording session
+  reopen*` 7/493, `automation:*` 46/2509, `*MP3*` 6/312.
+- **Follow-ups (not blockers):** B4 name branch (hardware); C7/disabled marker cursors (UX §3.3);
+  `check-lame-bundle.sh` tool-presence check; the CI LAME-guard step has not run in a real
+  Actions run (locally/YAML verified); Discard-close take preservation (intentional, documented);
+  FR-MX-4 pair write-on-move/mode/pair strip; playback continues at punch-out / punch hotkey /
+  MIDI punch / pre-roll; Epic 6 (later), Epic 7 (hardware), NG12 Assistant (decision); Epic 10
+  postponed; macOS signing/notarization.
+- **Owner decisions (2026-12-29):** 0.1.6/0.1.7/0.1.8 accepted on the installed builds (auto lane,
+  MP3, 2 handles — "ок"); Epic 10 (devices) postponed; loop-record deferred (duplicates as
+  clips/takes); XR18 two-pass (4 FX on record + 4 FX on master); knowledge hub stays on EN
+  markdown files (`AUDIO_PLAYBOOK.md` 104 lines, `DEV_PLAYBOOK.md`, `SOURCES.md`, presets,
+  `scripts/ops-audio/`, skills); temp cleanup done (~170 GiB free; rollback 0.1.6/0.1.7 kept).
+- **Docs:** `STUDIO_SPEC.md` 1.47.1 (status notes only), `EPIC8_GAPS.md` phase 5,
+  `MANUAL_TEST_EPIC8.md`/`MANUAL_TEST_P2.md`, `HANDOFF_MIX_MASTERING.md` §7.48/§1/§11,
+  `HANDOFF_NEXT_SESSION.md` §0, `AUDIO_PLAYBOOK.md`, `DEV_PLAYBOOK.md`, `docs/README.md`,
+  `CHANGELOG.md` `[0.1.9-alpha]`.
 
 ### 5.5 R5 — automation (fader + pan)
 
@@ -3615,6 +3694,9 @@ duplicated logic in `planPlugin`; all documented here.
 > linked-pair fader/pan/wheel automation trim delivered (FR-MX-4 partial — pair write-on-move/
 > mode/pair strip still open); review delta `approve`; ASan gate `ctest` 12/12 `612.06 s`, unit
 > 318 / 278 962, `automation:*` 44/44 (2423); install 0.1.6 pending.
+> **Update (2026-12-29, merge `d12f43c`, §5.4z15):** 0.1.9 polish closed the 0.1.8 automation
+> nits C1–C8 and the pair fallback edge; still open: FR-MX-4 pair write-on-move/mode/pair strip,
+> cursors UX §3.3.
 >
 > **Partial delivery (2026-12-14, §5.4j C11):** **track volume** automation exists as a `Session` API
 > and a recipe field — `setTrackVolumeAutomation` / `clearTrackVolumeAutomation` /

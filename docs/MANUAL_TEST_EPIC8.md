@@ -183,7 +183,9 @@ unit **310 / 276 895**; integration **448** кейсов; targeted **11/283** pa
 **`e7781fd`** (`feat/e8-5c-punch` от `main` `415d04f`: `b02a3f0` + `9cf3210` + `6a4c58e` +
 `cf3b768` + `6b0f693`; 10 файлов, +4401/−17; новый `src/studio/PunchPlan.h`; ревью раунд 1
 `changes requested` (B1–B4) → `cf3b768` → дельта #1 `changes requested` (R1, M1–M6) →
-`6b0f693` → **дельта #2 `approve`** (N1–N6 follow-up'ы)). ASan-гейт на `6b0f693` (105): сборка
+`6b0f693` → **дельта #2 `approve`** (N1–N6 follow-up'ы; **закрыты в 0.1.9 merge `d12f43c`** —
+ревью `approve with comments` → `6826b2f` → дельта `approve`; Linux Release/ASan 12/12 на
+`6826b2f`, unit 324, integration 513; чек-лист — блок ниже)). ASan-гейт на `6b0f693` (105): сборка
 `rc=0`; полный `ctest` **12/12**, **602.32 s** (integration 543.69 s, unit 7.59 s); unit
 **316 / 278 897**; integration **481** кейс; targeted `punch*,loop band*,loop range*,record
 refused*,WavExport*` **51/51 (1380 asserts)**; Release targeted **51/51**, регресс
@@ -282,6 +284,17 @@ recovery-риски); 5b добавил guard `record()` при `looping`.
       `Shift`-export не сломаны.
 - [ ] `[5]` **5c — код доставлен** (`e7781fd`; см. статус выше); ручные проверки выше —
       **pending у владельца**.
+- [ ] `[5]` **0.1.9 polish (merge `d12f43c`) — закрытие N1–N6 + 5a/5b ниты:** закройте сессию
+      (`Close`) во время активной punch-записи (после roll, до auto-stop) — take **сохраняется**:
+      в `Renders`/`audiofiles` есть полный тейк и take-клип, окно не остаётся замьюченным без
+      замены (нет take-клипа без записи); Discard в диалоге несохранённых изменений во время
+      записи также сохраняет take (data priority). **Multi-track punch:** два armed трека, на
+      одном из них прежний клип в окне отсутствует (или не покрыт take) — после раннего стопа
+      у трека без take хвост окна снова звучит (per-track coverage), у трека с полным take
+      мьюты остаются. Zero-length non-punch (`≤1e-6`) по-прежнему отбрасывается, крошечный
+      ненулевой non-punch сохраняется. **5b:** `Alt`-hover на handle loop band показывает
+      курсор перемещения (move); no-op правка loop-диапазона не помечает сессию грязной и не
+      создаёт undo.
 - [ ] `[5]` **Остаток 5d (pending):** docs (синхронизированы этим docs-коммитом), ручной прогон
       `[5]`, финальная приёмка владельца, опциональный финальный dmg из `main` по решению
       владельца + переустановка; loop-record — **deferred** (decision A).

@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.47.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.47.1). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -64,7 +64,9 @@ licensing/corresponding-source section).
 - [`EPIC7_GAPS.md`](EPIC7_GAPS.md) — Epic 7 hardening / hardware acceptance; the
   ASan-before-release gate and the integration-suite flake.
 - [`EPIC8_GAPS.md`](EPIC8_GAPS.md) — Epic 8 (Arrangement UX) phase plan and live
-  status; **phase 5c sync (2026-12-25)**: phases 1a/1b/2 delivered (2: `3c710cc`, `a0b4dfd`,
+  status; **0.1.9 polish (2026-12-29, merge `d12f43c`) closed 5c N1–N6** (close during a rolling
+punch keeps the take, per-track coverage, punch junk policy; `stopRecording` teardown test)
+and the 5a/5b m1/m2 + `Alt`-hover cursor; **phase 5c sync (2026-12-25)**: phases 1a/1b/2 delivered (2: `3c710cc`, `a0b4dfd`,
   `d0359a4`), input routing & recording semantics delivered (`871e6c1`…`f1a3180`, `a0b4dfd`,
   `d0359a4`; deferred shared-span trim/engine-switch), **phase 3 (3a/3b) delivered in code**
   (3a merge `678374a` — `ab6ed79` + fix `05aaa7b`, 28 px status strip LAT/XRUN/CPU + compact
@@ -134,7 +136,7 @@ licensing/corresponding-source section).
   `338ca03`** (R7-1 `context.json` export, R7-2 `mentor/opencode/` skill + read-only agent, R7-3
   verifier `scripts/check-mentor-context.py` + 5 acceptance cases; FR-MM-16 partial; manual run
   with a real model pending — `MANUAL_TEST_AGENT.md`; in-app Assistant — separate owner decision,
-  NG12; §5.7); **new dmg install 2026-12-28 (0.1.8, build `b3591b5`/tag `v0.1.8-alpha`; automation lane Bézier handles fix merge `3b8f2a5` — two in/out handles per selected point; dmg `dist/raw-radio-studio-0.1.8-macos-arm64.dmg` — 15 642 590 B, mtime 2026-12-28 15:25:12 MSK, sha256 `68d9ba10000d900cf816f481ef6f08dc34725ff68783cd2444db27aacf621485`, `hdiutil verify` VALID, guard `check-lame-bundle.sh` OK, `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` in dmg; binary `11eca61e…` 33 559 104 B, `--version` 0.1.8; clean `git archive` snapshot, fast-set 3/3, build 3668 s, ccache 37.12 %; atomic swap, quarantine removed (`xattr -lr` empty), GUI not launched; rollback `…20261228T122533Z/` = 0.1.7 `cc27772a…`; AppImage 0.1.8 (105) `raw-radio-studio-0.1.8-x86_64.AppImage` 17 426 936 B sha256 `d2614771…`, `--version` 0.1.8, `.deb` 14 014 464 B sha256 `4865a6d4…`)** — installed, awaiting owner acceptance; previous dmg install 2026-12-27 (0.1.7, build `bdafaf5`/tag `v0.1.7-alpha`; MP3 export merge
+  NG12; §5.7); **new dmg install 2026-12-28 (0.1.8, build `b3591b5`/tag `v0.1.8-alpha`; automation lane Bézier handles fix merge `3b8f2a5` — two in/out handles per selected point; dmg `dist/raw-radio-studio-0.1.8-macos-arm64.dmg` — 15 642 590 B, mtime 2026-12-28 15:25:12 MSK, sha256 `68d9ba10000d900cf816f481ef6f08dc34725ff68783cd2444db27aacf621485`, `hdiutil verify` VALID, guard `check-lame-bundle.sh` OK, `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` in dmg; binary `11eca61e…` 33 559 104 B, `--version` 0.1.8; clean `git archive` snapshot, fast-set 3/3, build 3668 s, ccache 37.12 %; atomic swap, quarantine removed (`xattr -lr` empty), GUI not launched; rollback `…20261228T122533Z/` = 0.1.7 `cc27772a…`; AppImage 0.1.8 (105) `raw-radio-studio-0.1.8-x86_64.AppImage` 17 426 936 B sha256 `d2614771…`, `--version` 0.1.8, `.deb` 14 014 464 B sha256 `4865a6d4…`)** — installed, **accepted by the owner 2026-12-29**; **0.1.9 polish merge `d12f43c` in `main` (docs pending build/install; spec 1.47.1, `EPIC9_GAPS.md` §5.4z15, `CHANGELOG.md` `[0.1.9-alpha]`)**; previous dmg install 2026-12-27 (0.1.7, build `bdafaf5`/tag `v0.1.7-alpha`; MP3 export merge
   `fe4632f` — LAME 3.100 shared lib `libmp3lame.0.dylib` in `Contents/Frameworks`, ID3v2.3,
   320 kbps CBR; dmg `dist/raw-radio-studio-0.1.7-macos-arm64.dmg` — 15 641 339 B, mtime
   2026-12-27 21:08:14 MSK, sha256 `d56a348a817b3b02e1db8373667e07c6e88dbd4fe96ccaeec70ce7c0cdf15b25`,
@@ -144,14 +146,18 @@ licensing/corresponding-source section).
   quarantine removed (`xattr -lr` empty), GUI not launched; rollback `…20261227T180830Z/` =
   0.1.6 `83e48d44…`; headless MP3 smoke on the installed binary: `mix.mp3` 9 257 445 B, mp3
   48 kHz stereo 320 kbps 231.432 s, ID3v2.3 tags, LUFS −14.1 / TP −1.0 dBFS)** — installed,
-  awaiting owner acceptance; **0.1.6 and 0.1.7 accepted by the owner on the installed builds;
+  accepted; **0.1.6, 0.1.7 and 0.1.8 accepted by the owner on the installed builds;
   automation lane Bézier handles fix (0.1.8, merge `3b8f2a5` — two in/out handles per selected
-  point, TE single-scalar segment limitation) delivered, 0.1.8 installed — awaiting owner
-  acceptance** (`UX_AUTOMATION.md` §8.3, `MANUAL_TEST_P2.md` §3d `[2-1d]`, `EPIC9_GAPS.md`
-  §5.4z14; review `approve with comments`; Mac fast-set 3/3 unit 323 / 280 851, Linux
-  Release/ASan `ctest` 12/12, `automation:*` 45/2480; spec **1.47.0**); **owner decisions
-  (2026-12-27/28): Epic 10 / external devices postponed (FR-RTM-15 stays cancelled), loop-record
-  deferred, XR18 two-pass scheme** (`AUDIO_PLAYBOOK.md`); **AppImage 0.1.8 (105)** — `raw-radio-studio-0.1.8-x86_64.AppImage` 17 426 936 B sha256 `d2614771…`, `--version` 0.1.8, `usr/lib/libmp3lame.so.0` + `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` inside, built with guard; `.deb` 14 014 464 B sha256 `4865a6d4…` (both in `~/projects/raw-radio/artifacts/`); previous **AppImage 0.1.7 (105)** —
+  point, TE single-scalar segment limitation) accepted; 0.1.9 polish (merge `d12f43c`, 2026-12-29
+  — punch close/coverage safety N1–N6, reopen B1–B4, automation nits C1–C8, loop m1/m2/Alt-hover,
+  MP3/CI LAME guard; review `approve with comments` → `6826b2f` → delta `approve`; Mac fast-set
+  3/3 unit 324, Linux Release 12/12 `534.29 s` + ASan 12/12 `649.07 s`, integration 513,
+  `punch*` 37/1052, `recording session reopen*` 7/493, `automation:*` 46/2509, `*MP3*` 6/312)
+  merged in `main` — build/install pending** (`MANUAL_TEST_P2.md` §3d `[2-1d]`,
+  `MANUAL_TEST_EPIC8.md` `[5]`, `EPIC9_GAPS.md` §5.4z14/§5.4z15, `EPIC8_GAPS.md` phase 5;
+  spec **1.47.1**); **owner decisions (2026-12-27/28/29): Epic 10 / external devices postponed
+  (FR-RTM-15 stays cancelled), loop-record deferred, XR18 two-pass scheme, knowledge hub stays
+  EN markdown** (`AUDIO_PLAYBOOK.md`); **AppImage 0.1.8 (105)** — `raw-radio-studio-0.1.8-x86_64.AppImage` 17 426 936 B sha256 `d2614771…`, `--version` 0.1.8, `usr/lib/libmp3lame.so.0` + `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` inside, built with guard; `.deb` 14 014 464 B sha256 `4865a6d4…` (both in `~/projects/raw-radio/artifacts/`); previous **AppImage 0.1.7 (105)** —
   `raw-radio-studio-0.1.7-x86_64.AppImage` 17 418 744 B sha256 `dc71aee7…`, `--version` 0.1.7,
   `usr/lib/libmp3lame.so.0` + `LICENSES/` (LAME) + `REBUILD_WITH_LAME.md` inside, built with
   guard; `.deb` 14 023 146 B sha256 `52660c9a…` (both in `~/projects/raw-radio/artifacts/`);

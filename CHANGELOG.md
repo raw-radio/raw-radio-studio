@@ -11,6 +11,102 @@ reconstructed from the corresponding GitHub Releases; the product roadmap and
 the "what is delivered / still open" status live in
 [`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md) and the `docs/EPIC*_GAPS.md` files.
 
+## [0.1.9-alpha] - 2026-12-29
+
+Tenth alpha — **0.1.9 polish**: closes the review tails of 0.1.8 without new features — punch
+close/coverage safety (Epic 8 phase 5c N1–N6), recording-session reopen minors (B1–B4), the
+automation lane review nits (C1–C8), loop-band polish (`m1`/`m2`/`Alt`-hover) and the LAME bundle
+guard in CI. `docs/STUDIO_SPEC.md` is **1.47.1** (patch-level status notes on FR-REC-7, FR-MX-4,
+FR-AUT-6, FR-MST-8, NFR-L-6 only); live status in `docs/EPIC9_GAPS.md` §5.4z15 and
+`docs/EPIC8_GAPS.md` phase 5.
+
+### Fixed
+
+- **Punch close/coverage safety — Epic 8 phase 5c N1–N6 (`d12f43c`, FR-REC-7)** — merge
+  `d12f43c` (`merge: 0.1.9 polish — punch close/coverage safety (N1–N6), reopen minors,
+  automation nits, CI LAME guard`; branch `fix/post-0.1.8-polish` from `main` `5dad2f9`:
+  `1c43257` + `f83da62` + `4d89396` + `6826b2f`; **14 files, +1634/−164**):
+  - **N1/N2 — closing a session during a punch keeps the take.** `Session::close()` on a rolling
+    punch calls `pollModelRecording()` (as the tick) + `finishPunchPrep()` (order:
+    teardown/capture before `edit.reset()`), keeps the take record and the take clip, and clears
+    `modelTakeActive` unconditionally — no muted window on disk without a replacement and no take
+    clip without a recording. Discard in `confirmUnsavedChanges` during a recording keeps the
+    take (data priority, documented in `MainComponent.cpp`).
+  - **N3 — per-track coverage.** `PunchTakeSpan::trackItemID`; the global `fullCoverage` is gone,
+    the duplicate path writes the span; a full take on a track keeps that track's mutes, a
+    partial take restores only that track's uncovered tail/prefix (another track's take no
+    longer restores the mutes of a track that has none).
+  - **N4 — punch junk threshold** `max(1e-6, minClipSeconds)`.
+  - **N5 — junk-drop stays punch-only:** a zero-length non-punch take (`≤1e-6`) is still
+    dropped, a tiny non-zero non-punch take is kept.
+  - **N6 — `insertPunchClipCopy`** resets a pending transaction on a failed insert/`!changed`.
+  - `stopRecording` teardown on a playing transport is covered by a follow-up test (`close`
+    after `stopRecording(false)` on a playing transport). Not done: playback continues at
+    punch-out, MIDI punch, hotkey/button.
+- **Recording-session reopen minors — B1–B4 (`d12f43c`)** — B1: a matched manifest row keeps
+  per-track fields (`volumeDb/pan/armed/takes/nextTake/engineItemID/name`, except
+  `index/inputHardware`); on a hardware-only match the manifest name stays the manifest role (a
+  user rename is reset), `armed` is not carried, `engineItemID` only binds a live engine track
+  with that hardware not already claimed by another row; `name` survives only on a name match.
+  B2: `enabled/armed/role` from a stale model are applied only to non-manifest inputs
+  (manifest keeps `enabled=true`, trim kept). B3: fail-closed scope documented. B4: the seed
+  name is stale only when it matches the stale model's row (unconditional
+  `replacedModelTracks.size() <= 2` removed; hardware fallback for `Track N` kept — Tracktion
+  resets the name); tests added/updated.
+- **Automation lane nits — C1–C8 (`d12f43c`, FR-AUT-6/FR-MX-4)** — single `getPairAutomation`
+  in the gesture begin; readout-cache reset on parameter/fx-target/track change; one hit-test
+  per click (`decideCurveBandMouseDown(const CurveBandHit&)`); pair fallback compares each
+  member's current curve (expanded pan), writes only when different and clears `bypass=false`
+  on the matched member; dead `shapeHandleSideName` removed; in/out tie-break documented and
+  unit-tested (incoming); hover highlight compares `selectedPoint`; pure
+  `shapeHandleDragSelectedPoint`/`shapeDragPreviewPoint` + unit.
+- **Loop band polish (`d12f43c`)** — `m1`: a no-op loop edit neither dirties the session nor
+  creates undo; `m2`: `!(abs(...) <= eps)` so a non-finite value counts as a change; `Alt`-hover
+  over a loop handle shows the move cursor.
+- **MP3 true-peak warning ordering (`d12f43c`, FR-MST-8)** — the warning is shown only after a
+  successful render start (race documented); `setMp3TruePeakCeilingOverrideForTests` under
+  `RRS_STUDIO_TEST_HOOKS` makes the forced-warning / no-warning / real branches deterministic.
+
+### CI
+
+- **LAME bundle guard in CI (`d12f43c`, NFR-L-6, FR-MST-8)** — `.github/workflows/ci.yml` runs
+  `scripts/check-lame-bundle.sh` in the build job (macOS/Linux) and the ASan job;
+  `check-lame-bundle.sh` uses `grep -c` instead of `grep -q` (no SIGPIPE false negative under
+  `pipefail`) and exits 1 when `find` returns nothing. The CI step has not yet been observed in
+  a real GitHub Actions run (locally/YAML verified).
+
+### Changed
+
+- **`packaging/linux/make-deb.sh`** — one `REPO_ROOT` instead of a duplicated definition.
+- **Review / gates on `6826b2f`** — round 1 `approve with comments` (no blockers/majors) →
+  `6826b2f` → delta `approve` (residual nits: `bd.engineItemID` test check weaker; manifest-row
+  rename resets to the manifest role on a hardware-only match; `check-lame-bundle.sh` "tool
+  missing" indistinguishable from "no matches" — pre-existing; B4 name branch; C7 cosmetics).
+  Mac fast-set 3/3 (unit 324); `check_ui_ascii.py src --i18n` OK; `add_test=12`; Linux 105
+  Release 12/12 (534.29 s; unit 324, integration 513); ASan 12/12 (649.07 s; 0 ASan/LSan);
+  targeted Release `punch*` 37/1052, `recording session reopen*` 7/493, `automation:*` 46/2509,
+  `*MP3*` 6/312.
+
+### Notes
+
+- **Manifest-row rename on a hardware-only match:** when a session reopens and a row matches the
+  recording manifest only by hardware (no name match), the model name is reset to the manifest
+  role (a user rename from the previous session is not kept). Intentional — recorded in
+  `STUDIO_SPEC.md` 1.47.1 / `EPIC9_GAPS.md` §5.4z15.
+- **Discard-close during a recording keeps the take** (data priority; documented in
+  `MainComponent.cpp` and `MANUAL_TEST_EPIC8.md`).
+- **Owner acceptance (2026-12-29):** 0.1.6, 0.1.7 and 0.1.8 are accepted on the installed
+  builds; 0.1.9 is the next candidate (installation pending).
+- **Deferred / postponed decisions (owner):** **Epic 10 / external devices postponed**;
+  **loop-record deferred** (duplicates as clips/takes); XR18 **two-pass** (4 FX on record + 4 FX
+  on master); knowledge hub stays on EN markdown files (`docs/AUDIO_PLAYBOOK.md` 104 lines,
+  `docs/DEV_PLAYBOOK.md`, `docs/SOURCES.md`, presets, `scripts/ops-audio/`, skills); temp
+  cleanup done (~170 GiB free; rollback 0.1.6/0.1.7 kept).
+- **Follow-ups (not blockers):** B4 name branch (hardware); C7/disabled marker cursors (UX
+  §3.3); `check-lame-bundle.sh` tool-presence check; FR-MX-4 pair write-on-move/mode/pair strip;
+  playback continues at punch-out, punch hotkey/button, MIDI punch, pre-roll; Epic 6 (later),
+  Epic 7 (hardware), NG12 Assistant (decision); macOS signing/notarization.
+
 ## [0.1.8-alpha] - 2026-12-28
 
 Ninth alpha — **automation lane: two Bézier handles (incoming + outgoing) per selected point**.
@@ -639,7 +735,8 @@ for macOS 12+ and Ubuntu 24.04+, built on Tracktion Engine + JUCE (C++20).
 - **Build/CI** (Epic 0): C++20 + pinned JUCE/Tracktion submodules; macOS +
   Ubuntu CI producing unsigned `.dmg` / `.deb` / `AppImage`.
 
-[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.8-alpha...HEAD
+[Unreleased]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.9-alpha...HEAD
+[0.1.9-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.8-alpha...v0.1.9-alpha
 [0.1.8-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.7-alpha...v0.1.8-alpha
 [0.1.7-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.6-alpha...v0.1.7-alpha
 [0.1.6-alpha]: https://github.com/raw-radio/raw-radio-studio/compare/v0.1.5-alpha...v0.1.6-alpha

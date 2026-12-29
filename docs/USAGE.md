@@ -1104,7 +1104,13 @@ inside the window writes `[cursor, out]`. On reaching the window end the transpo
 rolling, the armed tracks' clips are split at the window edges and the window piece muted in
 **one undo step** ("Punch in/out"); if the take does not fully cover the window (early stop,
 manual stop inside the window, an engine refusal), the uncovered parts are un-muted again; a
-zero-length take is dropped. A cursor in the engine dead zone (`≥ loop-end − 0.5 s`) is refused
+zero-length take is dropped. **Since 0.1.9:** closing the session while a punch is rolling keeps
+the take (clip and recording are saved — no muted window without a replacement; Discard on a
+recording is the same data-priority save); coverage is **per track** — a take on one track never
+restores the mutes of another track's window (a full take keeps that track's mutes, a partial
+take un-mutes only that track's uncovered tail/prefix); the junk-drop is punch-only (a
+zero-length non-punch take `≤1e-6` is still dropped, a tiny non-zero non-punch take is kept);
+**Alt**+hover over a loop handle shows the move cursor. A cursor in the engine dead zone (`≥ loop-end − 0.5 s`) is refused
 (`Move the cursor before the punch-out.`, RU «Переместите курсор раньше точки выхода
 punch-out.»); `≥ loop-end + 0.1 s` rewinds to `loop-start − 1.0 s`. Refusals: a concert
 recording session (`Punch in/out is not available in a concert recording session.`, RU
