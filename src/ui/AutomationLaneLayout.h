@@ -1008,9 +1008,29 @@ namespace rrs::autolane
         outgoing
     };
 
-    inline const char* shapeHandleSideName (ShapeHandleSide side) noexcept
+    /** Selected point that owns a handle dragged from a segment's curve-owner
+        (`curvePointIndex`): an OUT-handle belongs to the curve owner, an IN-handle
+        belongs to the point at the segment's right end (owner + 1). Pure so the
+        MainComponent drag wiring is unit-testable (C8). */
+    inline int shapeHandleDragSelectedPoint (int curvePointIndex,
+                                             ShapeHandleSide side) noexcept
     {
-        return side == ShapeHandleSide::incoming ? "in" : "out";
+        return side == ShapeHandleSide::incoming ? curvePointIndex + 1 : curvePointIndex;
+    }
+
+    /** Preview substitution for the shape-handle drag in the lane paint: only the
+        curve-owner point's `curve` changes while dragging; every other point is
+        returned unchanged (C8 — pure wiring helper, unit-tested). */
+    inline automation::Point shapeDragPreviewPoint (const automation::Point& point, int index,
+                                                    int dragCurvePointIndex,
+                                                    float previewCurve) noexcept
+    {
+        if (index != dragCurvePointIndex)
+            return point;
+
+        auto preview = point;
+        preview.curve = previewCurve;
+        return preview;
     }
 
     struct ShapeHandleReference
@@ -1257,6 +1277,9 @@ namespace rrs::autolane
             if (distSq > radiusSq)
                 continue;
 
+            // C6 tie-break: an exact distance tie keeps the FIRST side tested —
+            // `incoming` comes before `outgoing` in the loop, so a coincident
+            // handle pair resolves to the in-handle deterministically.
             if (! best.hit || distSq < best.distanceSq)
             {
                 best.hit = true;
@@ -1343,17 +1366,12 @@ namespace rrs::autolane
         ShapeHandleSide handleSide = ShapeHandleSide::outgoing;
     };
 
+    /** Decision from an already-computed hit (C3: one hit-test per click —
+        mouse-down uses the same `CurveBandHit` for the popup branch and the
+        point/handle/clear decision). */
     inline CurveBandMouseDownDecision decideCurveBandMouseDown (
-        const std::vector<automation::Point>& points, ValueAxis axis, int selectedPointIndex,
-        juce::Point<int> mouse, timeline_view::Window window,
-        juce::Rectangle<int> trackLaneArea, juce::Rectangle<int> curveBand,
-        float pointRadius = (float) pointHitRadius,
-        float handleRadius = (float) shapeHandleHitRadius) noexcept
+        const CurveBandHit& hit) noexcept
     {
-        const auto hit = hitTestCurveBand (points, axis, selectedPointIndex, mouse, window,
-                                           trackLaneArea, curveBand, pointRadius,
-                                           handleRadius);
-
         if (hit.pointIndex >= 0)
         {
             CurveBandMouseDownDecision decision;
@@ -1373,6 +1391,18 @@ namespace rrs::autolane
         }
 
         return {};
+    }
+
+    inline CurveBandMouseDownDecision decideCurveBandMouseDown (
+        const std::vector<automation::Point>& points, ValueAxis axis, int selectedPointIndex,
+        juce::Point<int> mouse, timeline_view::Window window,
+        juce::Rectangle<int> trackLaneArea, juce::Rectangle<int> curveBand,
+        float pointRadius = (float) pointHitRadius,
+        float handleRadius = (float) shapeHandleHitRadius) noexcept
+    {
+        return decideCurveBandMouseDown (
+            hitTestCurveBand (points, axis, selectedPointIndex, mouse, window,
+                              trackLaneArea, curveBand, pointRadius, handleRadius));
     }
 
     /** True when `mouse` is within `hitRadius` screen px of either of the selected

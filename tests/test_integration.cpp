@@ -331,6 +331,11 @@ namespace
         {
             rrs::render_report::setFailSecondInstallForTests (shouldFail);
         }
+
+        void setMp3TruePeakCeilingOverride (double ceilingDb)
+        {
+            rrs::WavExport::setMp3TruePeakCeilingOverrideForTests (ceilingDb);
+        }
     };
 
     /** Writes a valid 24-bit sine WAV (stereo by default; `numChannels` = 1 for
@@ -15720,6 +15725,283 @@ TEST_CASE ("recording session reopen: a user input track in a concert session su
         // No destructive reconcile happened, so no backup was made.
         CHECK (dir.getChildFile ("studio").findChildFiles (juce::File::findFiles, false,
                                                            "session.tracktionedit.bak-*").isEmpty());
+
+        session.close();
+    }
+}
+
+// Reopen-fix minor B1/B2: a matched manifest row keeps the old row's per-track
+// fields (volume/pan/armed/takes/nextTake/name/engineItemID), and a stale
+// input's enabled/armed/role is NOT carried onto a manifest channel (preset
+// enabled=true stays); only a non-manifest input keeps them.
+TEST_CASE ("recording session reopen: manifest rows keep per-track fields; stale input flags stay off manifest channels")
+{
+    auto dir = scratchDirectory ("recording-reopen-model-fields");
+
+    const juce::StringArray roles { "bd", "tom1", "aux_l" };
+    const std::vector<int> hardware { 1, 3, 9 };
+    ConcertFixtureDir fixture (dir, roles, "", false, 0.4, hardware);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+
+        InputTrackModel stale;
+        stale.setInputs ({ { 1, false, "mic_1", true, -2.5f },
+                           { 2, true, "user_in", true, 1.5f } });
+
+        // Name match (case-insensitive) with a live engine track on the same
+        // hardware: the per-track fields + live engineItemID survive.
+        auto* liveBdTrack = session.getTrack (0);
+        REQUIRE (liveBdTrack != nullptr);
+        liveBdTrack->state.setProperty (juce::Identifier ("rrsInputFirstChannel"), 0, nullptr);
+        liveBdTrack->state.setProperty (juce::Identifier ("rrsInputLayout"), "mono", nullptr);
+
+        TrackBinding rowBd;
+        rowBd.index = 1;
+        rowBd.name = "BD";
+        rowBd.inputHardware = 1;
+        rowBd.volumeDb = -4.5f;
+        rowBd.pan = 0.25f;
+        rowBd.armed = true;
+        rowBd.engineItemID = liveBdTrack->itemID.toString();
+        rowBd.nextTake = 4;
+        rowBd.takes.push_back ({ 2, "old_bd_Take_2.wav", 0.5, 1.5 });
+
+        TrackBinding rowExtra;
+        rowExtra.index = 2;
+        rowExtra.name = "Track 2";
+        rowExtra.inputHardware = 2;
+        rowExtra.armed = false;
+
+        stale.setTracks ({ rowBd, rowExtra });
+        edit->state.setProperty (juce::Identifier ("rrsInputTrackModel"),
+                                 juce::JSON::toString (stale.toVar(), true), nullptr);
+
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE (model.getTracks().size() == (size_t) roles.size());
+
+        const auto& bd = model.getTracks()[0];
+        CHECK (bd.inputHardware == 1);
+        CHECK (bd.name == "BD");
+        CHECK (bd.volumeDb == doctest::Approx (-4.5f));
+        CHECK (bd.pan == doctest::Approx (0.25f));
+        CHECK (bd.armed);
+        CHECK (bd.engineItemID.isNotEmpty());
+        CHECK (bd.nextTake == 4);
+        REQUIRE (bd.takes.size() == 1);
+        CHECK (bd.takes[0].fileName == "old_bd_Take_2.wav");
+        CHECK (bd.takes[0].startSeconds == doctest::Approx (0.5));
+        CHECK (bd.takes[0].endSeconds == doctest::Approx (1.5));
+
+        const auto* manifestInput = model.findInput (1);
+        REQUIRE (manifestInput != nullptr);
+        CHECK (manifestInput->enabled);          // preset kept, stale enabled=false ignored
+        CHECK_FALSE (manifestInput->armed);      // stale armed=true not carried
+        CHECK (manifestInput->role == "bd");     // manifest role kept
+        CHECK (manifestInput->trimDb == doctest::Approx (-2.5f));   // trim kept
+
+        const auto validation = model.validate();
+        CHECK (validation.ok);
+        CHECK (validation.error.isEmpty());
+
+        session.close();
+    }
+}
+
+// Reopen-fix minor B1 review: a HARDWARE-ONLY matched stale row must not rename
+// the manifest channel nor arm it, and its engineItemID is ignored when it does
+// not resolve to a live track on the same hardware channel.
+TEST_CASE ("recording session reopen: hardware-only stale match keeps manifest name, arming and rejects wrong-channel engine binding")
+{
+    auto dir = scratchDirectory ("recording-reopen-hw-only");
+
+    const juce::StringArray roles { "bd", "tom1", "aux_l" };
+    const std::vector<int> hardware { 1, 3, 9 };
+    ConcertFixtureDir fixture (dir, roles, "", false, 0.4, hardware);
+
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    juce::String wrongHardwareTrackID;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+        auto* wrongTrack = session.getTrack (1);   // live track on hardware 6 != bd's 1
+        REQUIRE (wrongTrack != nullptr);
+        wrongTrack->state.setProperty (juce::Identifier ("rrsInputFirstChannel"), 5, nullptr);
+        wrongTrack->state.setProperty (juce::Identifier ("rrsInputLayout"), "mono", nullptr);
+        wrongHardwareTrackID = wrongTrack->itemID.toString();
+
+        InputTrackModel stale;
+        stale.setInputs ({ { 1, true, "mic_1", false, 0.0f } });
+
+        TrackBinding foreign;
+        foreign.index = 1;
+        foreign.name = "foreign name";
+        foreign.inputHardware = 1;          // matches bd ONLY by hardware
+        foreign.volumeDb = -9.0f;
+        foreign.pan = -0.3f;
+        foreign.armed = true;
+        foreign.engineItemID = wrongHardwareTrackID;
+        foreign.nextTake = 3;
+        stale.setTracks ({ foreign });
+
+        edit->state.setProperty (juce::Identifier ("rrsInputTrackModel"),
+                                 juce::JSON::toString (stale.toVar(), true), nullptr);
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE (model.getTracks().size() == (size_t) roles.size());
+        const auto& bd = model.getTracks()[0];
+        CHECK (bd.name == "bd");              // manifest name kept (no hardware-only rename)
+        CHECK_FALSE (bd.armed);               // foreign row's arm not transferred
+        CHECK (bd.volumeDb == doctest::Approx (-9.0f));
+        CHECK (bd.pan == doctest::Approx (-0.3f));
+        CHECK (bd.nextTake == 3);
+        CHECK (bd.engineItemID.isEmpty());    // live track is on another hardware
+        CHECK (bd.engineItemID != wrongHardwareTrackID);
+
+        const auto validation = model.validate();
+        CHECK (validation.ok);
+
+        session.close();
+    }
+}
+
+// Reopen-fix minor B4: a <=2-row foreign stale model must not condemn a user
+// `Track N` input track whose name does not name a stale row; the user track,
+// its clip and model row survive, and the resulting model validates.
+TEST_CASE ("recording session reopen: a user Track-N survives a small stale model (B4)")
+{
+    auto dir = scratchDirectory ("recording-reopen-small-stale-user");
+
+    const juce::StringArray roles { "bd", "tom1", "aux_l" };
+    const std::vector<int> hardware { 1, 3, 9 };
+    ConcertFixtureDir fixture (dir, roles, "", false, 0.4, hardware);
+
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    juce::String userItemID;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+
+        auto userTrack = edit->insertNewAudioTrack (te::TrackInsertPoint::getEndOfTracks (*edit),
+                                                    nullptr, true);
+        REQUIRE (userTrack != nullptr);
+        userTrack->setName ("Track 1");
+        userTrack->state.setProperty (juce::Identifier ("rrsInputTrack"), true, nullptr);
+        userTrack->state.setProperty (juce::Identifier ("rrsInputFirstChannel"), 3, nullptr);
+        userTrack->state.setProperty (juce::Identifier ("rrsInputNumChannels"), 1, nullptr);
+        userTrack->state.setProperty (juce::Identifier ("rrsInputLayout"), "mono", nullptr);
+
+        const auto bdFile = dir.getChildFile ("audiofiles").getChildFile ("01_bd.wav");
+        const te::ClipPosition clipPos {
+            { te::TimePosition(), te::TimeDuration::fromSeconds (0.4) }, {} };
+        REQUIRE (userTrack->insertWaveClip ("User Take", bdFile, clipPos, false) != nullptr);
+        userItemID = userTrack->itemID.toString();
+        userTrack = nullptr;
+
+        // Foreign stale model: only 2 seed rows (the old size<=2 rule condemned
+        // ANY seed-named user track in this shape).
+        InputTrackModel stale;
+        stale.setInputs ({ { 1, true, "mic_1", false, 0.0f },
+                           { 2, true, "mic_2", false, 0.0f } });
+        TrackBinding first;
+        first.index = 1;
+        first.name = "mic_1";
+        first.inputHardware = 1;
+        TrackBinding second;
+        second.index = 2;
+        second.name = "mic_2";
+        second.inputHardware = 2;
+        stale.setTracks ({ first, second });
+        edit->state.setProperty (juce::Identifier ("rrsInputTrackModel"),
+                                 juce::JSON::toString (stale.toVar(), true), nullptr);
+
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        int userIndex = -1;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+            if (auto* track = session.getTrack (i))
+                if (track->itemID.toString() == userItemID)
+                    userIndex = i;
+
+        REQUIRE (userIndex >= 0);
+        CHECK (session.getInputTrackIndices().contains (userIndex));
+
+        const auto clips = session.getClips (userIndex);
+        REQUIRE (clips.size() == 1);
+        CHECK (clips[0].name == "User Take");
+
+        const auto& model = session.getInputTrackModel();
+        bool userRow = false;
+
+        for (auto& row : model.getTracks())
+            if (row.engineItemID == userItemID)
+                userRow = true;
+
+        CHECK (userRow);
+
+        int manifestRows = 0;
+
+        for (auto& row : model.getTracks())
+            for (int hw : hardware)
+                if (row.inputHardware == hw)
+                {
+                    ++manifestRows;
+                    break;
+                }
+
+        CHECK (manifestRows == (int) roles.size());
+
+        const auto validation = model.validate();
+        CHECK (validation.ok);
+        CHECK (validation.error.isEmpty());
 
         session.close();
     }
@@ -34607,6 +34889,92 @@ TEST_CASE ("automation: linked pair Read offset gesture trims the pair curve in 
     dir.deleteRecursively();
 }
 
+// FR-MX-4 minor C4: the mismatched-point-count fallback must compare each
+// MEMBER's current curve (expanded pan), not `canonical` vs `shifted` — a
+// clamped pan member with fewer points has to be rewritten even when the
+// canonical shift is a no-op.
+TEST_CASE ("automation: pair pan offset fallback rewrites a mismatched clamped member (C4)")
+{
+    auto dir = scratchDirectory ("automation-pair-fallback-mismatch");
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getLinkGroups().size() == 1);
+
+    juce::String error;
+    const auto pan = Session::AutomationParameter::Pan;
+    REQUIRE (session.setPairAutomation (0, pan,
+                                        { { 0.0, 0.5f, 0.0f }, { 1.0, 0.5f, 0.0f } },
+                                        error));
+
+    // Give member 1 a different point count (1 point, stale value 0.0) directly on
+    // the engine curve: the fallback branch is now active (base = 2 points).
+    auto* member1 = session.getTrack (1);
+    REQUIRE (member1 != nullptr);
+    auto* panParam = member1->getVolumePlugin() != nullptr
+                         ? member1->getVolumePlugin()->panParam.get() : nullptr;
+    REQUIRE (panParam != nullptr);
+    auto& curve = panParam->getCurve();
+    curve.clear (nullptr);
+    curve.addPoint (te::TimePosition::fromSeconds (0.0), 0.0f, 0.0f, nullptr);
+    REQUIRE (curve.getNumPoints() == 1);
+
+    REQUIRE (session.beginPairAutomationOffsetGesture (0, pan, error));
+    // Zero delta: canonical vs shifted is identical, but member 1 is out of sync
+    // with the pair expansion (+1.0 at shift 0.5) and MUST be rewritten.
+    REQUIRE (session.offsetPairAutomation (0, pan, 0.0f, error, false));
+    REQUIRE (session.endPairAutomationOffsetGesture());
+
+    const auto member1Points = session.getTrackAutomation (1, pan);
+    REQUIRE (member1Points.size() == 2);
+    CHECK (member1Points[0].value == doctest::Approx (1.0f).epsilon (0.001));
+    CHECK (member1Points[1].value == doctest::Approx (1.0f).epsilon (0.001));
+
+    const auto member0Points = session.getTrackAutomation (0, pan);
+    REQUIRE (member0Points.size() == 2);
+    CHECK (member0Points[0].value == doctest::Approx (-0.5f).epsilon (0.001));
+    CHECK (member0Points[1].value == doctest::Approx (-0.5f).epsilon (0.001));
+
+    // C4 review edge: the member whose points ALREADY match the expected curve
+    // but has `bypass=true` must get bypass cleared (points untouched), while
+    // the mismatched member keeps the fallback rewrite path.
+    {
+        auto* member0 = session.getTrack (0);
+        REQUIRE (member0 != nullptr);
+        auto* pan0 = member0->getVolumePlugin() != nullptr
+                         ? member0->getVolumePlugin()->panParam.get() : nullptr;
+        REQUIRE (pan0 != nullptr);
+        auto& curve0 = pan0->getCurve();
+        curve0.bypass = true;
+
+        // Make member 1 mismatched again so the fallback branch is active.
+        curve.clear (nullptr);
+        curve.addPoint (te::TimePosition::fromSeconds (0.0), 0.0f, 0.0f, nullptr);
+        REQUIRE (curve.getNumPoints() == 1);
+        REQUIRE (curve0.getNumPoints() == 2);
+
+        REQUIRE (session.beginPairAutomationOffsetGesture (0, pan, error));
+        REQUIRE (session.offsetPairAutomation (0, pan, 0.0f, error, false));
+        REQUIRE (session.endPairAutomationOffsetGesture());
+
+        CHECK_FALSE (curve0.bypass.get());
+        const auto member0After = session.getTrackAutomation (0, pan);
+        REQUIRE (member0After.size() == 2);
+        CHECK (member0After[0].value == doctest::Approx (-0.5f).epsilon (0.001));
+        CHECK (member0After[1].value == doctest::Approx (-0.5f).epsilon (0.001));
+        const auto member1After = session.getTrackAutomation (1, pan);
+        REQUIRE (member1After.size() == 2);
+        CHECK (member1After[0].value == doctest::Approx (1.0f).epsilon (0.001));
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
 TEST_CASE ("automation: offline render during playback resumes inside an automation pass (P2-1b)")
 {
     AutomationPlayRig rig ("automation-offline-pass");
@@ -46066,6 +46434,18 @@ TEST_CASE ("loop range: set, normalize, clear and the recording guards")
     CHECK (session.getLoopRange().start == doctest::Approx (0.0));
     CHECK (session.getLoopRange().end == doctest::Approx (session.getTimelineLengthSeconds()));
 
+    // m1: repeating the SAME loop range or toggling loop OFF when it is already
+    // off is a no-op — no dirty flag, no undo step.
+    REQUIRE (session.save());
+    CHECK_FALSE (session.hasUnsavedChanges());
+    const auto undoBeforeNoop = session.getEdit()->getUndoManager().getUndoDescriptions().size();
+    REQUIRE (session.setLoopRange (0.0, session.getTimelineLengthSeconds(), error));
+    CHECK_FALSE (session.hasUnsavedChanges());
+    CHECK (session.getEdit()->getUndoManager().getUndoDescriptions().size() == undoBeforeNoop);
+    REQUIRE (session.setLoopEnabled (false, error));
+    CHECK_FALSE (session.hasUnsavedChanges());
+    CHECK (session.getEdit()->getUndoManager().getUndoDescriptions().size() == undoBeforeNoop);
+
     // Non-finite input is refused and the stored range is untouched.
     auto before = session.getLoopRange();
     CHECK_FALSE (session.setLoopRange (std::numeric_limits<double>::quiet_NaN(), 2.0, error));
@@ -50230,6 +50610,572 @@ TEST_CASE ("punch recording: multi-track armed only")
     session.close();
 }
 
+// E8-5c review N1: `close()` mid punch-roll must not leave the prep mutes on
+// disk without their replacing take: it captures/saves the take (same path as the
+// timer tick) so the saved Edit carries the take clip + take record.
+TEST_CASE ("punch close: closing mid-roll captures and saves the take (N1)")
+{
+    PunchProbeRig rig ("punch-close-mid-roll");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 5.0, error));
+    REQUIRE (session.setPunchInOutEnabled (true, error));
+    session.setPositionSeconds (0.0);
+
+    REQUIRE (session.record());
+    rig.pumpSeconds (6.2);           // past the window; no auto-stop tick yet
+    CHECK (session.isRecording());
+    CHECK (session.isModelTakeActive());
+
+    rig.close();                     // close directly while the roll is active
+
+    const auto editFile = rig.dir.getChildFile ("Punch.tracktionedit");
+    auto raw = te::loadEditFromFile (testEngine(), editFile);
+    REQUIRE (raw != nullptr);
+    auto tracks = te::getAudioTracks (*raw);
+    REQUIRE (! tracks.isEmpty());
+    const auto rawClips = tracks.getFirst()->getClips();
+    INFO ("saved clips: " << describeRawClips (tracks.getFirst()));
+
+    int takeClips = 0, mutedBase = 0;
+
+    for (auto* clip : rawClips)
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+            ++takeClips;
+        else if (clip->isMuted())
+            ++mutedBase;
+    }
+
+    CHECK (rawClips.size() == 4);
+    CHECK (takeClips == 1);
+    CHECK (mutedBase == 1);   // the replaced window piece stays muted under the take
+
+    const auto notes = rig.dir.getChildFile ("studio").getChildFile ("notes.json").loadFileAsString();
+    CHECK (notes.contains ("_Take_"));
+}
+
+// E8-5c review N2: `close()` after `stop()` but BEFORE the tick captures the
+// partial take and restores only the uncovered tail — the saved Edit never
+// duplicates the old audio under the take without a take record.
+TEST_CASE ("punch close: closing between stop and tick captures a partial take (N2)")
+{
+    PunchProbeRig rig ("punch-close-between-stop-and-tick");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 5.0, error));
+    REQUIRE (session.setPunchInOutEnabled (true, error));
+    session.setPositionSeconds (0.0);
+
+    REQUIRE (session.record());
+    rig.pumpSeconds (3.0);           // stop inside the window: take [2, 3]
+    CHECK (session.isRecording());
+    session.stop();
+    CHECK_FALSE (session.isRecording());
+
+    // No message loop tick: close immediately.
+    rig.close();
+
+    const auto editFile = rig.dir.getChildFile ("Punch.tracktionedit");
+    auto raw = te::loadEditFromFile (testEngine(), editFile);
+    REQUIRE (raw != nullptr);
+    auto tracks = te::getAudioTracks (*raw);
+    REQUIRE (! tracks.isEmpty());
+    const auto rawClips = tracks.getFirst()->getClips();
+    INFO ("saved clips: " << describeRawClips (tracks.getFirst()));
+
+    int takeClips = 0, oldInWindow = 0;
+
+    for (auto* clip : rawClips)
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+        const bool isTake = wave != nullptr
+                            && wave->getOriginalFile().getFileName().contains ("_Take_");
+        const double s = clip->getPosition().getStart().inSeconds();
+        const double e = clip->getPosition().getEnd().inSeconds();
+
+        if (isTake)
+            ++takeClips;
+
+        if (! isTake && s < 4.95 && e > 2.05)
+            ++oldInWindow;
+    }
+
+    // Old window is split at the take end (3.0): [2,3] covered (muted), [3,5]
+    // unmuted; the take [2,3] replaces the covered piece.
+    REQUIRE (rawClips.size() == 5);
+    CHECK (takeClips == 1);
+    CHECK (oldInWindow == 2);
+
+    bool coveredPieceMuted = false, tailPieceAudible = false, takeAudible = false;
+
+    for (auto* clip : rawClips)
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+        const bool isTake = wave != nullptr
+                            && wave->getOriginalFile().getFileName().contains ("_Take_");
+        const double s = clip->getPosition().getStart().inSeconds();
+        const double e = clip->getPosition().getEnd().inSeconds();
+
+        if (isTake && std::abs (s - 2.0) < 0.05 && std::abs (e - 3.0) < 0.05)
+            takeAudible = ! clip->isMuted();
+
+        if (! isTake && std::abs (s - 2.0) < 0.05 && std::abs (e - 3.0) < 0.05)
+            coveredPieceMuted = clip->isMuted();
+
+        if (! isTake && std::abs (s - 3.0) < 0.05 && std::abs (e - 5.0) < 0.05)
+            tailPieceAudible = ! clip->isMuted();
+    }
+
+    CHECK (takeAudible);
+    CHECK (coveredPieceMuted);
+    CHECK (tailPieceAudible);
+
+    const auto notes = rig.dir.getChildFile ("studio").getChildFile ("notes.json").loadFileAsString();
+    CHECK (notes.contains ("_Take_"));
+}
+
+// E8-5c review N3: coverage is PER TRACK — a full take on track A must not keep
+// track B's prep window muted when B only has a partial take.
+TEST_CASE ("punch recording: punch coverage is per track (N3 multi-track partial)")
+{
+    auto dir = scratchDirectory ("punch-record-multitrack-n3");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("PunchMultiN3.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 3));
+
+    {
+        auto model = session.getInputTrackModel();
+        std::vector<rrs::InputSource> inputs;
+
+        for (int hw = 1; hw <= 3; ++hw)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = "in_" + juce::String (hw);
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (1, "One");
+        model.addTrack (2, "Two");
+        model.addTrack (3, "Three");
+        REQUIRE (model.getTracks().size() == 3);
+        REQUIRE (model.setTrackArmed (1, true));
+        REQUIRE (model.setTrackArmed (2, true));
+        REQUIRE_FALSE (model.getTracks()[2].armed);
+        session.setInputTrackModel (model);
+        REQUIRE (session.applyInputTrackModelToEngine());
+
+        for (int i = 0; i < 400; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        REQUIRE (session.isInputConfigured());
+    }
+
+    auto trackFor = [&] (int modelTrack) -> te::AudioTrack*
+    {
+        for (auto& binding : session.getInputTrackModel().getTracks())
+            if (binding.index == modelTrack)
+                for (int index = 0; index < session.getNumAudioTracks(); ++index)
+                    if (auto* track = session.getTrack (index))
+                        if (track->itemID.toString() == binding.engineItemID)
+                            return track;
+
+        return nullptr;
+    };
+
+    auto* trackOne = trackFor (1);
+    auto* trackTwo = trackFor (2);
+    REQUIRE (trackOne != nullptr);
+    REQUIRE (trackTwo != nullptr);
+
+    const auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 10.0);
+    REQUIRE (tone.existsAsFile());
+
+    auto clipRange = [] (double start, double length)
+    {
+        return te::ClipPosition { { te::TimePosition::fromSeconds (start),
+                                    te::TimeDuration::fromSeconds (length) }, {} };
+    };
+
+    REQUIRE (trackOne->insertWaveClip ("one", tone, clipRange (0.0, 8.0), false) != nullptr);
+    REQUIRE (trackTwo->insertWaveClip ("two", tone, clipRange (0.0, 8.0), false) != nullptr);
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 5.0, error));
+    REQUIRE (session.setPunchInOutEnabled (true, error));
+    session.setPositionSeconds (0.0);
+
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (3, 256);
+    for (int ch = 0; ch < 3; ++ch)
+        for (int s = 0; s < 256; ++s)
+            input.setSample (ch, s, 0.25f);
+
+    for (int b = 0; b < PunchProbeRig::blocksFor (5.4); ++b)
+        player->process (input);
+    CHECK (session.isRecording());
+
+    session.stop();
+
+    // Simulate a PARTIAL take on track B: trim its take clip to [2, 3] before
+    // the tick captures it (track A keeps the full [2, 5] take).
+    int trimmed = 0;
+
+    for (auto* clip : trackTwo->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+        {
+            clip->setEnd (te::TimePosition::fromSeconds (3.0), true);
+            ++trimmed;
+        }
+    }
+
+    REQUIRE (trimmed == 1);
+
+    session.pollModelRecordingForTest();
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks[0].takes.size() == 1);
+    REQUIRE (tracks[1].takes.size() == 1);
+    CHECK (tracks[0].takes[0].startSeconds == doctest::Approx (2.0).epsilon (0.02));
+    CHECK (tracks[0].takes[0].endSeconds == doctest::Approx (5.0).epsilon (0.02));
+    CHECK (tracks[1].takes[0].startSeconds == doctest::Approx (2.0).epsilon (0.02));
+    CHECK (tracks[1].takes[0].endSeconds == doctest::Approx (3.0).epsilon (0.02));
+
+    auto oldMutedInWindow = [] (te::AudioTrack* track)
+    {
+        int muted = 0;
+
+        for (auto* clip : track->getClips())
+        {
+            auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+            if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+                continue;
+
+            const double s = clip->getPosition().getStart().inSeconds();
+            const double e = clip->getPosition().getEnd().inSeconds();
+
+            if (s < 3.0 - 0.01 && e > 2.0 + 0.01 && clip->isMuted())
+                ++muted;
+        }
+
+        return muted;
+    };
+
+    auto oldAudibleTail = [] (te::AudioTrack* track)
+    {
+        for (auto* clip : track->getClips())
+        {
+            auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+            if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+                continue;
+
+            const double s = clip->getPosition().getStart().inSeconds();
+            const double e = clip->getPosition().getEnd().inSeconds();
+
+            if (std::abs (s - 3.0) < 0.05 && std::abs (e - 5.0) < 0.05 && ! clip->isMuted())
+                return true;
+        }
+
+        return false;
+    };
+
+    // Track A: full take -> its old window stays muted under the take.
+    CHECK (oldMutedInWindow (trackOne) == 1);
+    // Track B: partial take [2,3] -> the covered [2,3] stays muted, tail [3,5]
+    // is audible (NOT kept muted by track A's full take).
+    CHECK (oldMutedInWindow (trackTwo) == 1);
+    CHECK (oldAudibleTail (trackTwo));
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+// E8-5c review N4: a punch take shorter than the restore margin (1 µs .. 1 ms)
+// is junk (same threshold as `minClipSeconds`), so the prep window is restored
+// whole instead of staying muted under a microscopic take.
+TEST_CASE ("punch recording: sub-margin punch take is junk and restores the window (N4)")
+{
+    PunchProbeRig rig ("punch-junk-margin");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 5.0, error));
+    REQUIRE (session.setPunchInOutEnabled (true, error));
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+
+    rig.pumpSeconds (3.0);
+    REQUIRE (session.isRecording());
+    session.stop();
+
+    // Shrink the recorded take clip to 0.5 ms (above the old 1e-6 junk floor,
+    // below the 1e-3 restore margin).
+    int shrunk = 0;
+
+    for (auto* clip : track->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+        {
+            clip->setEnd (te::TimePosition::fromSeconds (2.0005), true);
+            ++shrunk;
+        }
+    }
+
+    REQUIRE (shrunk == 1);
+    session.pollModelRecordingForTest();
+
+    CHECK (session.getInputTrackModel().getTracks()[0].takes.empty());
+
+    int takeClips = 0, mutedClips = 0;
+
+    for (auto* clip : track->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+            ++takeClips;
+
+        if (clip->isMuted())
+            ++mutedClips;
+    }
+
+    CHECK (takeClips == 0);   // junk clip dropped
+    CHECK (mutedClips == 0);  // prep window restored whole
+    CHECK (track->getClips().size() == 3);
+
+    rig.close();
+}
+
+// E8-5c review N5: the junk drop is punch-only — a normal (non-punch) tiny take
+// keeps its take record/clip (previous behaviour; no silent orphan file).
+TEST_CASE ("model recording: a tiny non-punch take is recorded, not junk-dropped (N5)")
+{
+    PunchProbeRig rig ("model-tiny-take-nonpunch");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+
+    REQUIRE (session.record());
+    rig.pumpSeconds (3.0);
+    REQUIRE (session.isRecording());
+    session.stop();
+
+    int shrunk = 0;
+    double takeStart = 0.0;
+
+    for (auto* clip : track->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+        {
+            takeStart = clip->getPosition().getStart().inSeconds();
+            clip->setEnd (te::TimePosition::fromSeconds (takeStart + 0.0005), true);
+            ++shrunk;
+        }
+    }
+
+    REQUIRE (shrunk == 1);
+    CHECK_FALSE (session.isPunchInOutEnabled());
+    session.pollModelRecordingForTest();
+
+    const auto& takes = session.getInputTrackModel().getTracks()[0].takes;
+    REQUIRE (takes.size() == 1);
+    CHECK (takes[0].startSeconds == doctest::Approx (takeStart).epsilon (0.02));
+    CHECK (takes[0].endSeconds == doctest::Approx (takeStart + 0.0005).epsilon (0.02));
+
+    int takeClips = 0;
+
+    for (auto* clip : track->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+            ++takeClips;
+    }
+
+    CHECK (takeClips == 1);   // the clip is kept (not dropped)
+
+    rig.close();
+}
+
+// E8-5c review N5 follow-up: a ZERO-LENGTH non-punch take is still junk (dropped
+// like before 0.1.8); the tiny non-zero non-punch take above is kept.
+TEST_CASE ("model recording: a zero-length non-punch take is junk-dropped")
+{
+    PunchProbeRig rig ("model-zero-take-nonpunch");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+
+    REQUIRE (session.record());
+    rig.pumpSeconds (3.0);
+    REQUIRE (session.isRecording());
+    session.stop();
+
+    int shrunk = 0;
+    double takeStart = 0.0;
+
+    for (auto* clip : track->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+        {
+            takeStart = clip->getPosition().getStart().inSeconds();
+            clip->setEnd (te::TimePosition::fromSeconds (takeStart), true);
+            ++shrunk;
+        }
+    }
+
+    REQUIRE (shrunk == 1);
+    CHECK_FALSE (session.isPunchInOutEnabled());
+    session.pollModelRecordingForTest();
+
+    CHECK (session.getInputTrackModel().getTracks()[0].takes.empty());
+
+    int takeClips = 0;
+
+    for (auto* clip : track->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+            ++takeClips;
+    }
+
+    CHECK (takeClips == 0);
+
+    rig.close();
+}
+
+// E8-5c review N6: a failed restore cut insert must not leave a pending empty
+// "Punch in/out" transaction to mislabel the next unrelated edit.
+TEST_CASE ("punch restore: a failed clip-insert leaves no pending Punch transaction (N6)")
+{
+    PunchProbeRig rig ("punch-restore-insert-fail");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* edit = session.getEdit();
+    auto* track = session.getTrack (0);
+    REQUIRE (edit != nullptr);
+    REQUIRE (track != nullptr);
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 5.0, error));
+    REQUIRE (session.setPunchInOutEnabled (true, error));
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+
+    rig.pumpSeconds (3.0);   // partial take [2,3] -> restore needs a cut at 3
+    REQUIRE (session.isRecording());
+    session.stop();
+
+    Session::setPunchClipInsertFailForTests (true);
+    session.pollModelRecordingForTest();
+    Session::setPunchClipInsertFailForTests (false);
+
+    // The take itself was still captured/saved before the failed restore cut.
+    REQUIRE (session.getInputTrackModel().getTracks()[0].takes.size() == 1);
+    CHECK_FALSE (session.hasUnsavedChanges());
+
+    // A direct undoable edit (no explicit beginNewTransaction) must NOT be
+    // labelled "Punch in/out" by a stale pending transaction name.
+    edit->state.setProperty (juce::Identifier ("rrsN6PendingTransactionProbe"), juce::var (1),
+                             &edit->getUndoManager());
+
+    CHECK (edit->getUndoManager().getUndoDescription() != "Punch in/out");
+
+    rig.close();
+}
+
+// E8-5c follow-up: engine `stopRecording(false)` on the PLAYING transport inserts
+// the take clip synchronously and keeps playing; closing from that state still
+// finalizes the pass (capture + save, no muted window without replacement).
+TEST_CASE ("punch close: engine stopRecording on a playing transport then close (follow-up)")
+{
+    PunchProbeRig rig ("punch-stoprecording-playing-close");
+    REQUIRE (rig.prepare (0.0, 8.0));
+    auto& session = *rig.session;
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+
+    juce::String error;
+    REQUIRE (session.setLoopRange (2.0, 5.0, error));
+    REQUIRE (session.setPunchInOutEnabled (true, error));
+    session.setPositionSeconds (0.0);
+
+    REQUIRE (session.record());
+    rig.pumpSeconds (6.3);
+    CHECK (session.isPlaying());
+
+    edit->getTransport().stopRecording (false);
+    CHECK_FALSE (session.isRecording());
+    CHECK (session.isPlaying());
+    CHECK (session.isModelTakeActive());
+
+    rig.close();   // stops the playing transport, captures and saves the take
+
+    const auto editFile = rig.dir.getChildFile ("Punch.tracktionedit");
+    auto raw = te::loadEditFromFile (testEngine(), editFile);
+    REQUIRE (raw != nullptr);
+    auto tracks = te::getAudioTracks (*raw);
+    REQUIRE (! tracks.isEmpty());
+
+    int takeClips = 0, mutedBase = 0;
+
+    for (auto* clip : tracks.getFirst()->getClips())
+    {
+        auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+        if (wave != nullptr && wave->getOriginalFile().getFileName().contains ("_Take_"))
+            ++takeClips;
+        else if (clip->isMuted())
+            ++mutedBase;
+    }
+
+    CHECK (tracks.getFirst()->getClips().size() == 4);
+    CHECK (takeClips == 1);
+    CHECK (mutedBase == 1);
+}
+
 TEST_CASE ("WavExport ignores armed punch in/out")
 {
     auto dir = scratchDirectory ("export-punch-ignored");
@@ -51414,16 +52360,75 @@ TEST_CASE ("WavExport MP3 companion: mastered source, report block, WAV-only off
     CHECK (measuredAgain.truePeakDb == doctest::Approx ((float) mp3Tp).epsilon (0.001));
 
     const auto over = (double) prop (mp3Report, "truePeakOverCeilingDb");
-    CHECK (over >= 0.0);
-    if (mp3Tp > -1.0)
+    const auto expectedPeakStatus = evaluateMp3TruePeak (mp3Tp, -1.0, true);
+    CHECK (over == doctest::Approx (expectedPeakStatus.truePeakOverCeilingDb));
+
+    if (expectedPeakStatus.warning.isEmpty())
     {
-        CHECK (over == doctest::Approx (mp3Tp + 1.0));
-        CHECK (prop (mp3Report, "warning").toString().contains ("ceiling"));
-    }
-    else
-    {
+        // Explicit no-warning assertion when the measured MP3 true peak is at or
+        // below the active -1 dBTP ceiling.
+        CHECK (mp3Tp <= -1.0);
         CHECK (over == doctest::Approx (0.0));
         CHECK (prop (mp3Report, "warning").isVoid());
+    }
+    else
+        CHECK (prop (mp3Report, "warning").toString() == expectedPeakStatus.warning);
+
+    // Deterministic TP/no-warning branch: override ONLY the evaluated ceiling to
+    // 0 dBTP (the render still masters with the default -1 dBTP ceiling), so the
+    // measured MP3 true peak is below the ceiling -> warning must be empty.
+    {
+        RenderTestHooksCleanup hooks;
+        hooks.setMp3TruePeakCeilingOverride (0.0);
+
+        const auto noWarnDest = dir.getChildFile ("tp-no-warning.wav");
+        juce::String noWarnMessage;
+        REQUIRE (render (noWarnDest, mp3, noWarnMessage));
+
+        const auto noWarnReport = juce::JSON::parse (
+            WavExport::reportFileFor (noWarnDest).loadFileAsString());
+        REQUIRE (noWarnReport.getDynamicObject() != nullptr);
+        const auto noWarnMp3 = prop (noWarnReport, "mp3");
+        REQUIRE (noWarnMp3.getDynamicObject() != nullptr);
+        const auto noWarnMeasured = prop (noWarnMp3, "measured");
+        REQUIRE (noWarnMeasured.getDynamicObject() != nullptr);
+        const auto noWarnTp = (double) prop (noWarnMeasured, "truePeakDb");
+        INFO ("tp-no-warning mp3 truePeakDb=" << noWarnTp);
+        CHECK (noWarnTp <= 0.0);
+        CHECK ((double) prop (noWarnMp3, "truePeakOverCeilingDb")
+               == doctest::Approx (0.0));
+        CHECK (prop (noWarnMp3, "warning").isVoid());
+    }
+
+    // Deterministic TP-warning branch: override ONLY the evaluated ceiling to a
+    // low value (the render still masters with the default -1 dBTP ceiling), so
+    // any real MP3 true peak exceeds it regardless of codec overshoot direction.
+    {
+        RenderTestHooksCleanup hooks;
+        hooks.setMp3TruePeakCeilingOverride (-30.0);
+
+        const auto tpDest = dir.getChildFile ("tp-warning.wav");
+        juce::String tpMessage;
+        REQUIRE (render (tpDest, mp3, tpMessage));
+
+        const auto tpReport = juce::JSON::parse (
+            WavExport::reportFileFor (tpDest).loadFileAsString());
+        REQUIRE (tpReport.getDynamicObject() != nullptr);
+        const auto tpMp3 = prop (tpReport, "mp3");
+        REQUIRE (tpMp3.getDynamicObject() != nullptr);
+        const auto tpMeasured = prop (tpMp3, "measured");
+        REQUIRE (tpMeasured.getDynamicObject() != nullptr);
+        const auto tpValue = (double) prop (tpMeasured, "truePeakDb");
+        INFO ("tp-warning mp3 truePeakDb=" << tpValue);
+        CHECK (tpValue > -30.0);
+
+        const auto tpOver = (double) prop (tpMp3, "truePeakOverCeilingDb");
+        CHECK (tpOver > 0.0);
+        CHECK (tpOver == doctest::Approx (tpValue + 30.0).epsilon (0.001));
+
+        const auto tpWarning = prop (tpMp3, "warning").toString();
+        CHECK (tpWarning.contains ("ceiling"));
+        CHECK (tpWarning.contains ("dBTP"));
     }
 
     // ID3 tags round-trip from the installed file.

@@ -268,7 +268,8 @@ namespace rrs
             });
     }
 
-    bool Timeline::updateLoopBandHover (juce::Point<int> position, bool markerHit)
+    bool Timeline::updateLoopBandHover (juce::Point<int> position, bool markerHit,
+                                        bool altDown)
     {
         if (! isEnabled() || session.getEdit() == nullptr)
             return false;
@@ -283,6 +284,7 @@ namespace rrs
         context.enabled = isEnabled();
         context.hasEdit = session.getEdit() != nullptr;
         context.hasLoopRange = session.hasLoopRange();
+        context.altDown = altDown;   // Alt over a handle = move (same as mouseDown)
         context.markerHit = markerHit;
 
         const auto owner = rrs::loopband::resolveGesture (context);
@@ -754,11 +756,18 @@ namespace rrs
 
         // Epic 8 phase 5b: the loop band owns its own cursor/tooltip (handles
         // win over markers; a marker wins over the band body/toggle/create).
-        if (updateLoopBandHover (e.getPosition(), markerDraggable))
+        // Alt over a band handle reports the MOVE cursor (same resolveGesture as
+        // mouseDown, so hover and press never disagree).
+        if (updateLoopBandHover (e.getPosition(), markerDraggable, e.mods.isAltDown()))
             return;
 
         setTooltip (tr (TextKey::Timeline_Tooltip));
 
+        // Disabled timeline: `markerDraggable` was never set (markerHit.kind is
+        // none), so marker zones keep the Normal cursor — deliberate (no marker
+        // edits while disabled). A marker drawn exactly on a loop-band edge is
+        // painted over the handle (markers paint after the band; documented in
+        // the paint order below) — the handle hover still wins by geometry.
         const auto kind = markerHit.kind;
 
         switch (kind)
@@ -887,6 +896,9 @@ namespace rrs
         // Epic 8 phase 5b: the loop band in the ruler's top 6 px strip (2 px
         // inset). Drawn only when the session has a usable range; painted BEFORE
         // the markers so marker flags/lines stay visible on top of the band.
+        // Note: a marker exactly on the band edge is therefore drawn over the
+        // handle (cosmetic, documented in the loop-band spec; hit priority still
+        // gives handles the press).
         // The active loop-playback indicator is the stronger fill plus the
         // solid accent bar along the bottom of the band (UX §7.4).
         if (session.hasLoopRange())
