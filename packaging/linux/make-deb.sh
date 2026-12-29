@@ -35,6 +35,7 @@ VERSION="${2:?usage: make-deb.sh <binary|build-root> <version> <output-dir>}"
 OUTDIR="${3:?usage: make-deb.sh <binary|build-root> <version> <output-dir>}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 # shellcheck source=packaging/linux/lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
@@ -81,7 +82,6 @@ if command -v readelf >/dev/null 2>&1; then
         exit 1
     fi
 fi
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 bash "${REPO_ROOT}/scripts/check-lame-bundle.sh" \
     --lib "${PKG}/usr/lib/raw-radio-studio/libmp3lame.so.0" --binary "${BIN}"
 install -m 0644 "${SCRIPT_DIR}/raw-radio-studio.desktop" \
@@ -106,7 +106,6 @@ done
 # Ship the license texts (AGPLv3 + NOTICE) in the package. NOTICE references the
 # verbatim third-party texts under LICENSES/, so those must be present too —
 # otherwise the package documents licenses that are not actually shipped.
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 DOC_DIR="${PKG}/usr/share/doc/raw-radio-studio"
 [[ -f "${REPO_ROOT}/LICENSE" ]] && cp "${REPO_ROOT}/LICENSE" "${DOC_DIR}/copyright"
 [[ -f "${REPO_ROOT}/NOTICE" ]] && cp "${REPO_ROOT}/NOTICE" "${DOC_DIR}/NOTICE"

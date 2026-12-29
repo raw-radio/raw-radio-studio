@@ -200,6 +200,26 @@ jobs:
         # have been observed to OOM with unbounded `--parallel`.
         run: cmake --build build --config Release --parallel ${{ matrix.parallel }}
 
+      - name: Check LAME bundle invariants
+        # LGPL/legal guard (licenses, vendored tree, mpglib absence, dynamic link
+        # to libmp3lame) — runs on the built artefacts before any test/package.
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          bin="$(find build -path '*raw_radio_studio_artefacts*' -name raw-radio-studio -type f -print -quit)"
+          lib="$(find build -name 'libmp3lame.0.dylib' -print -quit)"
+          if [[ -z "${lib}" ]]; then
+            lib="$(find build -name 'libmp3lame.so.0*' -print -quit)"
+          fi
+          if [[ -n "${bin}" && -x "${bin}" ]]; then
+            args+=(--binary "${bin}")
+          fi
+          if [[ -n "${lib}" && -f "${lib}" ]]; then
+            args+=(--lib "${lib}")
+          fi
+          bash scripts/check-lame-bundle.sh "${args[@]}"
+
       - name: Report ccache statistics
         # Diagnostics only: never let a stats failure redden an otherwise green
         # job (e.g. if ccache was never installed because a prior step failed).
@@ -389,6 +409,21 @@ jobs:
         run: >
           cmake --build build-asan --parallel 12
           --target raw_radio_studio raw_radio_studio_tests raw_radio_studio_integration_tests
+
+      - name: Check LAME bundle invariants (ASan)
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          bin="$(find build-asan -path '*raw_radio_studio_artefacts*' -name raw-radio-studio -type f -print -quit)"
+          lib="$(find build-asan -name 'libmp3lame.so.0*' -print -quit)"
+          if [[ -n "${bin}" && -x "${bin}" ]]; then
+            args+=(--binary "${bin}")
+          fi
+          if [[ -n "${lib}" && -f "${lib}" ]]; then
+            args+=(--lib "${lib}")
+          fi
+          bash scripts/check-lame-bundle.sh "${args[@]}"
 
       - name: Report ccache statistics (ASan)
         if: always()
