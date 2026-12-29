@@ -2985,13 +2985,13 @@ namespace rrs
                                       lastDirectories->rememberFile (LastDirectoryStore::Kind::exportFile, file);
 
                                   const auto mp3Choice = mp3OptionsForExport (session, file);
+                                  // E: beginWavExport re-checks `anyExportBusy()` and
+                                  // shows the MP3 warning itself only once the render
+                                  // actually started (no stale overwrite / race).
                                   beginWavExport (file, {},
                                                   tr (TextKey::Main_Exporting24Bit),
                                                   masteringForSession (session),
-                                                  mp3Choice.options);
-
-                                  if (mp3Choice.warning.isNotEmpty())
-                                      showStatus (mp3Choice.warning, true);
+                                                  mp3Choice.options, mp3Choice.warning);
                               });
     }
 
@@ -3059,17 +3059,15 @@ namespace rrs
                                   beginWavExport (file, { start, end },
                                                   tr (TextKey::Main_ExportingSelectedRegion),
                                                   masteringForSession (session),
-                                                  mp3Choice.options);
-
-                                  if (mp3Choice.warning.isNotEmpty())
-                                      showStatus (mp3Choice.warning, true);
+                                                  mp3Choice.options, mp3Choice.warning);
                               });
     }
 
     void MainComponent::beginWavExport (const juce::File& file, WavExport::RenderRange range,
                                         const juce::String& statusText,
                                         WavExport::Mastering mastering,
-                                        Mp3ExportOptions mp3)
+                                        Mp3ExportOptions mp3,
+                                        const juce::String& warningText)
     {
         if (anyExportBusy() || session.getEdit() == nullptr)
             return;
@@ -3129,6 +3127,12 @@ namespace rrs
                              "Could not start the offline render.");
             return;
         }
+
+        // E: the MP3-tag warning belongs to THIS started export; showing it
+        // after a successful start keeps `statusText` from being overwritten
+        // before/without a render (chooser callback may race `anyExportBusy()`).
+        if (warningText.isNotEmpty())
+            showStatus (warningText, true);
 
         // P4-2 (FR-MST-4): modal progress dialog — the message thread keeps
         // pumping (async modal state), the timer below drives the bar from
@@ -4716,7 +4720,10 @@ namespace rrs
                 }
                 else if (automationDragKind == AutomationDragKind::shape)
                 {
-                    point.curve = automationDragPreviewCurve;
+                    // C8: pure preview-substitution helper (unit-tested).
+                    point = autolane::shapeDragPreviewPoint (point, index,
+                                                             automationDragPoint,
+                                                             automationDragPreviewCurve);
                 }
             }
 
@@ -5203,6 +5210,7 @@ namespace rrs
                 const auto hy = autolane::yForValue (axis, handle.value, band);
                 const bool hovered = hoverHere
                                      && automationHoverShapeCurvePoint == curveIndex
+                                     && automationHoverShapeSelectedPoint == automationSelectedPoint
                                      && automationHoverShapeSide == side
                                      && automationDragKind == AutomationDragKind::none;
                 const bool dragging = dragHere && automationDragKind == AutomationDragKind::shape
@@ -6730,6 +6738,7 @@ namespace rrs
         autolane::HeaderPart newHeader = autolane::HeaderPart::none;
         int newPoint = -1;
         int newShapeCurvePoint = -1;
+        int newShapeSelectedPoint = -1;
         autolane::ShapeHandleSide newShapeSide = autolane::ShapeHandleSide::outgoing;
         bool master = false;
         bool newReadout = false;
@@ -6760,6 +6769,7 @@ namespace rrs
                     const auto bandHit = automationCurveHitAt (lane, master, position);
                     newPoint = bandHit.pointIndex;
                     newShapeCurvePoint = bandHit.shapeHandle;
+                    newShapeSelectedPoint = bandHit.shapeSelectedPoint;
                     newShapeSide = bandHit.shapeSide;
 
                     // P2-1d UX fix: readout of the point / target value under the
@@ -6826,6 +6836,7 @@ namespace rrs
                                  || newHeader != automationHoverHeader
                                  || newPoint != automationHoverPoint
                                  || newShapeCurvePoint != automationHoverShapeCurvePoint
+                                 || newShapeSelectedPoint != automationHoverShapeSelectedPoint
                                  || newShapeSide != automationHoverShapeSide;
         const bool readoutChanged = newReadout != automationHoverReadout
                                     || newReadoutText != automationHoverReadoutText
@@ -6845,6 +6856,7 @@ namespace rrs
         automationHoverHeader = newHeader;
         automationHoverPoint = newPoint;
         automationHoverShapeCurvePoint = newShapeCurvePoint;
+        automationHoverShapeSelectedPoint = newShapeSelectedPoint;
         automationHoverShapeSide = newShapeSide;
         automationHoverReadout = newReadout;
         automationHoverReadoutText = newReadoutText;
@@ -7020,6 +7032,9 @@ namespace rrs
         closeFxPicker();
         cancelAutomationDrag();
         clearAutomationSelection();
+        // C2: the hover-readout cache key does not include the lane parameter —
+        // invalidate it whenever the lane identity changes.
+        automationHoverReadoutHasKey = false;
         persistUiState();
         automationCacheDirty = true;
         refreshAutomationLaneCaches();
@@ -7049,6 +7064,9 @@ namespace rrs
             automationParam = autolane::LaneParam::fx;
             ++automationFxTargetRev;
         }
+
+        // C2: fx target/plugin identity is not part of the hover-readout key.
+        automationHoverReadoutHasKey = false;
     }
 
     void MainComponent::openAutomationLaneForPluginParameter (bool master, int trackIndex,
@@ -7780,9 +7798,9 @@ namespace rrs
             return;
         }
 
-        const auto action = autolane::decideCurveBandMouseDown (
-            lane.points, axis, automationSelectedPointForLane (master), position, window,
-            trackLaneArea, lane.curveBand);
+        // C3: reuse the single hit-test above (popup and drag decision share one
+        // `CurveBandHit` per click).
+        const auto action = autolane::decideCurveBandMouseDown (bandHit);
 
         if (action.action == autolane::CurveBandMouseDownAction::dragPoint)
         {
@@ -7913,10 +7931,9 @@ namespace rrs
         else if (automationDragKind == AutomationDragKind::shape)
         {
             const double dragUp = (double) automationDragStart.y - (double) e.getPosition().y;
-            const int selectedPoint = automationDragHandleSide
-                                              == autolane::ShapeHandleSide::incoming
-                                          ? automationDragPoint + 1
-                                          : automationDragPoint;
+            // C8: pure mapping (in => curve owner + 1, out => owner), unit-tested.
+            const int selectedPoint = autolane::shapeHandleDragSelectedPoint (
+                automationDragPoint, automationDragHandleSide);
             const float curve = autolane::curveForShapeHandleDrag (
                 axis, lane.points, selectedPoint, automationDragHandleSide,
                 automationDragStartCurve, dragUp, lane.curveBand);
@@ -8717,6 +8734,8 @@ namespace rrs
         closeFxPicker();
         clearAutomationSelection();
         cancelAutomationDrag();
+        // C2: the lane identity (track) changed — drop the cached readout key.
+        automationHoverReadoutHasKey = false;
 
         // C3: an open FX window follows the selected track (source preserved;
         // a Clip source re-picks the arrangement's selected audio clip or the first
@@ -9605,6 +9624,7 @@ namespace rrs
             automationHoverHeader = autolane::HeaderPart::none;
             automationHoverPoint = -1;
             automationHoverShapeCurvePoint = -1;
+            automationHoverShapeSelectedPoint = -1;
             automationHoverShapeSide = autolane::ShapeHandleSide::outgoing;
             automationHoverReadout = false;
             automationHoverReadoutText = {};

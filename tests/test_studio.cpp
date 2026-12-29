@@ -17312,6 +17312,69 @@ TEST_CASE ("automation lane: in/out shape handles on the selected point (two whi
     }
 }
 
+// Automation-lane review minors: handle drag wiring helpers (C8), in/out
+// tie-break (C6) and the single-hit decision overload (C3).
+TEST_CASE ("automation lane: shape handle wiring helpers, tie-break and hit-decision overload")
+{
+    using namespace rrs;
+
+    // C8: in-handle drag maps its curve owner back to the selected point (owner+1);
+    // out-handle stays on the owner. The paint preview touches only the curve owner.
+    {
+        CHECK (autolane::shapeHandleDragSelectedPoint (0, autolane::ShapeHandleSide::incoming) == 1);
+        CHECK (autolane::shapeHandleDragSelectedPoint (2, autolane::ShapeHandleSide::incoming) == 3);
+        CHECK (autolane::shapeHandleDragSelectedPoint (0, autolane::ShapeHandleSide::outgoing) == 0);
+        CHECK (autolane::shapeHandleDragSelectedPoint (2, autolane::ShapeHandleSide::outgoing) == 2);
+
+        const automation::Point point { 10.0, -6.0f, 0.2f };
+        const auto atOwner = autolane::shapeDragPreviewPoint (point, 1, 1, 0.75f);
+        CHECK (atOwner.timeSeconds == doctest::Approx (10.0));
+        CHECK (atOwner.value == doctest::Approx (-6.0f));
+        CHECK (atOwner.curve == doctest::Approx (0.75f));
+
+        const auto other = autolane::shapeDragPreviewPoint (point, 0, 1, 0.75f);
+        CHECK (other.timeSeconds == doctest::Approx (10.0));
+        CHECK (other.value == doctest::Approx (-6.0f));
+        CHECK (other.curve == doctest::Approx (0.2f));
+    }
+
+    const juce::Rectangle<int> area { 0, 0, 800, 400 };
+    const juce::Rectangle<int> laneRect { 8, 20, 784, 64 };
+    const auto band = autolane::curveBandFor (laneRect);
+    const auto window = timeline_view::fromLength (100.0);
+    const auto axis = autolane::ValueAxis::volume;
+
+    // C6: coincident in/out handles resolve deterministically to incoming (the
+    // loop tests incoming first and keeps it on an exact distance tie).
+    {
+        const std::vector<automation::Point> points {
+            { 10.0, -6.0f, 0.0f }, { 30.0f, 0.0f, 0.0f }, { 10.0, -6.0f, 0.0f } };
+        const auto inPx = autolane::shapeHandlePixelForSelection (
+            points, axis, 1, autolane::ShapeHandleSide::incoming, window, area, band);
+        const auto outPx = autolane::shapeHandlePixelForSelection (
+            points, axis, 1, autolane::ShapeHandleSide::outgoing, window, area, band);
+        REQUIRE (std::abs (inPx.x - outPx.x) < 0.01f);
+        REQUIRE (std::abs (inPx.y - outPx.y) < 0.01f);
+
+        const juce::Point<int> mouse ((int) std::lround (inPx.x), (int) std::lround (inPx.y));
+        const auto hit = autolane::hitTestCurveBand (points, axis, 1, mouse, window, area, band);
+        CHECK (hit.pointIndex == -1);
+        CHECK (hit.shapeHandle == 0);   // incoming curve owner (previous point)
+        CHECK (hit.shapeSelectedPoint == 1);
+        CHECK (hit.shapeSide == autolane::ShapeHandleSide::incoming);
+
+        // C3: the pre-computed hit yields the same decision as the full helper.
+        const auto fromHit = autolane::decideCurveBandMouseDown (hit);
+        const auto full = autolane::decideCurveBandMouseDown (points, axis, 1, mouse, window,
+                                                              area, band);
+        CHECK (fromHit.action == full.action);
+        CHECK (fromHit.action == autolane::CurveBandMouseDownAction::dragHandle);
+        CHECK (fromHit.pointIndex == full.pointIndex);
+        CHECK (fromHit.selectedPointIndex == full.selectedPointIndex);
+        CHECK (fromHit.handleSide == full.handleSide);
+    }
+}
+
 // P2-2d: plugin-parameter lane model — persist codec, normalized axis, lane target
 // converter, fallback and master-plugin mode rules (all pure).
 TEST_CASE ("automation lane model: plugin target clamp 0..1, persist round-trip, converter to AutomationCurveTarget")

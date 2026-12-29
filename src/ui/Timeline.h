@@ -155,7 +155,8 @@ namespace rrs
         /** Cursor/tooltip for a hovered band/handle position (false when the
             pointer is not claimed by the loop band). `markerHit` mirrors the
             gesture priority: a marker wins over the band body/create/toggle. */
-        bool updateLoopBandHover (juce::Point<int> position, bool markerHit);
+        bool updateLoopBandHover (juce::Point<int> position, bool markerHit,
+                                  bool altDown = false);
 
         /** Remembers `hit` for the press (only a marker with a real engine ID is
             draggable, so a stale/anonymous span still behaves like empty ruler). */

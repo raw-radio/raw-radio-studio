@@ -194,7 +194,8 @@ namespace rrs
         void beginWavExport (const juce::File& file, WavExport::RenderRange range,
                              const juce::String& statusText,
                              WavExport::Mastering mastering,
-                             Mp3ExportOptions mp3 = {});
+                             Mp3ExportOptions mp3 = {},
+                             const juce::String& warningText = {});
 
         /** P4-2 (FR-MST-4): shared completion/cancel cleanup for one WAV export.
             `requestId` guards against a late queued completion after a cancel
@@ -976,6 +977,7 @@ namespace rrs
         autolane::HeaderPart automationHoverHeader = autolane::HeaderPart::none;
         int automationHoverPoint = -1;
         int automationHoverShapeCurvePoint = -1;
+        int automationHoverShapeSelectedPoint = -1;
         autolane::ShapeHandleSide automationHoverShapeSide =
             autolane::ShapeHandleSide::outgoing;
         /** P2-1d UX fix: cached value/time readout under the cursor in the curve
